@@ -1,0 +1,939 @@
+/* ==========================================================================
+   Maze Escape — Settings Menu (Tactile Stone Slab Theme)
+   ========================================================================== */
+
+/* --- Fixed Category Navigation Tab Bar --- */
+.lv-settings-tabs {
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: var(--space-2);
+  padding-bottom: var(--space-3);
+  margin-bottom: 0;
+  border-bottom: 1px solid var(--color-border-stone);
+}
+
+.lv-settings-tab {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: 42px;
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-body);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.2;
+  text-align: center;
+  color: var(--color-text-secondary);
+  background-color: var(--color-bg-chamber);
+  border: 1px solid var(--color-border-stone);
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast),
+    box-shadow var(--transition-fast);
+}
+
+.lv-settings-tab:hover {
+  background-color: var(--color-bg-elevated-hover);
+  border-color: var(--color-border-active);
+  color: var(--color-text-primary);
+}
+
+.lv-settings-tab:focus-visible {
+  outline: 2px solid var(--color-player);
+  outline-offset: 2px;
+}
+
+.lv-settings-tab[aria-selected='true'] {
+  background-color: var(--color-bg-elevated);
+  border-color: var(--color-player);
+  color: var(--color-player-hover);
+  box-shadow:
+    var(--bevel-amber),
+    0 2px 8px rgba(245, 158, 11, 0.15);
+}
+
+.lv-settings-tab__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+}
+
+/* --- Dedicated Scrollable Category Content Container --- */
+.lv-settings-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding-top: var(--space-4);
+  padding-right: var(--space-1);
+}
+
+/* --- Settings Category Panel --- */
+.lv-settings-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.lv-settings-panel__header {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-bottom: var(--space-2);
+}
+
+.lv-settings-panel__description {
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  line-height: var(--leading-normal);
+}
+
+/* --- Settings Groups --- */
+.lv-settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.lv-settings-group__title {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: var(--tracking-wide);
+  text-transform: uppercase;
+  color: var(--color-text-primary);
+  margin-bottom: var(--space-1);
+}
+
+.lv-settings-group__items {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* --- Setting Row --- */
+.lv-setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  background-color: var(--color-bg-recessed);
+  border: 1px solid var(--color-border-stone);
+  border-radius: var(--radius-md);
+  transition: border-color var(--transition-fast);
+}
+
+.lv-setting-row:hover {
+  border-color: var(--color-border-active);
+}
+
+.lv-setting-row__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.lv-setting-row__label {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.lv-setting-row__description {
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  line-height: var(--leading-snug);
+}
+
+.lv-setting-row__control {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+/* --- Range Slider Control --- */
+.lv-setting-slider {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 180px;
+}
+
+.lv-setting-slider__input {
+  flex: 1;
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--color-wall-bevel);
+  outline: none;
+  cursor: pointer;
+  transition: background var(--transition-fast);
+}
+
+.lv-setting-slider__input:hover {
+  background: var(--color-border-active);
+}
+
+.lv-setting-slider__input:focus-visible {
+  outline: 2px solid var(--color-player);
+  outline-offset: 2px;
+}
+
+.lv-setting-slider__input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--color-player);
+  box-shadow: var(--bevel-amber), 0 2px 4px rgba(6, 9, 14, 0.7);
+  cursor: pointer;
+  transition:
+    transform var(--transition-press),
+    box-shadow var(--transition-fast);
+}
+
+.lv-setting-slider__input::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: none;
+  background: var(--color-player);
+  box-shadow: var(--bevel-amber), 0 2px 4px rgba(6, 9, 14, 0.7);
+  cursor: pointer;
+}
+
+.lv-setting-slider__input::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+  box-shadow: var(--glow-player);
+}
+
+.lv-setting-slider__value {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--color-player-hover);
+  background-color: var(--color-bg-elevated);
+  border: 1px solid var(--color-border-stone);
+  border-radius: var(--radius-xs);
+  padding: 0.2rem 0.5rem;
+  min-width: 48px;
+  text-align: center;
+}
+
+/* --- Segmented Button Group --- */
+.lv-setting-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background-color: var(--color-bg-elevated);
+  border: 1px solid var(--color-border-stone);
+  border-radius: var(--radius-sm);
+}
+
+.lv-setting-segmented__btn {
+  border: none;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-family: var(--font-body);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  padding: 0.35rem 0.65rem;
+  min-height: 34px;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color var(--transition-fast),
+    color var(--transition-fast),
+    box-shadow var(--transition-fast);
+}
+
+.lv-setting-segmented__btn:hover:not([aria-pressed='true']) {
+  background-color: var(--color-ghost-hover);
+  color: var(--color-text-primary);
+}
+
+.lv-setting-segmented__btn:focus-visible {
+  outline: 2px solid var(--color-player);
+  outline-offset: 1px;
+}
+
+.lv-setting-segmented__btn[aria-pressed='true'] {
+  background-color: var(--color-player);
+  color: var(--color-text-inverse);
+  box-shadow: var(--bevel-amber);
+}
+
+/* --- Keybind Reference & Customization Grid --- */
+.lv-setting-row--keybinds {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-3);
+}
+
+.lv-keybind-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.lv-keybind-header__actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.lv-keybind-restore-btn {
+  border: 1px solid var(--color-border-active);
+  background-color: var(--color-bg-elevated);
+  color: var(--color-text-primary);
+  border-radius: var(--radius-xs);
+  font-family: var(--font-body);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  padding: 0.35rem 0.7rem;
+  min-height: 30px;
+  cursor: pointer;
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.lv-keybind-restore-btn:hover:not(:disabled) {
+  border-color: var(--color-player);
+  color: var(--color-player-hover);
+  background-color: var(--color-bg-elevated-hover);
+}
+
+.lv-keybind-restore-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.lv-keybind-reset-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  background-color: var(--color-bg-chamber);
+  border: 1px solid var(--color-player);
+  border-radius: var(--radius-sm);
+}
+
+.lv-keybind-reset-confirm__text {
+  font-size: var(--text-xs);
+  color: var(--color-text-primary);
+}
+
+.lv-keybind-reset-confirm__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+.lv-keybind-sections {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.lv-keybind-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.lv-keybind-section__title {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-weight: 700;
+  letter-spacing: var(--tracking-wide);
+  text-transform: uppercase;
+  color: var(--color-text-secondary);
+  padding-left: 2px;
+}
+
+.lv-keybind-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+
+.lv-keybind-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background-color: var(--color-bg-chamber);
+  border: 1px solid var(--color-border-stone);
+  border-radius: var(--radius-sm);
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.lv-keybind-item--listening {
+  border-color: var(--color-player);
+  background-color: rgba(245, 158, 11, 0.08);
+}
+
+.lv-keybind-item--customized {
+  border-color: var(--color-border-active);
+}
+
+.lv-keybind-item__action {
+  font-size: var(--text-xs);
+  color: var(--color-text-primary);
+  font-weight: 500;
+}
+
+.lv-keybind-item__keys {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.lv-keybind-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.2rem 0.55rem;
+  min-width: 28px;
+  min-height: 26px;
+  background-color: var(--color-bg-elevated);
+  border: 1px solid var(--color-player);
+  border-radius: var(--radius-xs);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-weight: 700;
+  color: var(--color-player-hover);
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(6, 9, 14, 0.4);
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.lv-keybind-btn:hover {
+  background-color: var(--color-bg-elevated-hover);
+}
+
+.lv-keybind-btn:focus-visible {
+  outline: 2px solid var(--color-player);
+  outline-offset: 2px;
+}
+
+.lv-keybind-btn--listening {
+  background-color: var(--color-player);
+  color: var(--color-text-inverse);
+}
+
+.lv-keybind-reset {
+  border: 1px solid var(--color-border-stone);
+  background: transparent;
+  color: var(--color-text-secondary);
+  border-radius: var(--radius-xs);
+  font-size: var(--text-2xs);
+  padding: 0.15rem 0.4rem;
+  min-height: 24px;
+  cursor: pointer;
+}
+
+.lv-keybind-reset:hover {
+  border-color: var(--color-border-active);
+  color: var(--color-text-primary);
+}
+
+.lv-keybind-feedback {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  padding: var(--space-2) var(--space-3);
+  background-color: rgba(239, 68, 68, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.75);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  color: var(--color-player-hover);
+}
+
+.lv-keybind-feedback__message {
+  flex: 1;
+  min-width: 180px;
+}
+
+.lv-keybind-feedback__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+/* --- Settings Footer & Restore Defaults Confirmation --- */
+.lv-settings-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  width: 100%;
+}
+
+.lv-settings-reset-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  background-color: var(--color-bg-recessed);
+  border: 1px solid var(--color-player);
+  border-radius: var(--radius-sm);
+}
+
+.lv-settings-reset-confirm__text {
+  font-size: var(--text-xs);
+  color: var(--color-text-primary);
+  line-height: var(--leading-snug);
+}
+
+.lv-settings-reset-confirm__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+/* --- Responsive Layout for Mobile & Landscape --- */
+@media (max-width: 640px) {
+  .lv-settings-tabs {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: var(--space-1);
+    padding-bottom: var(--space-2);
+  }
+
+  .lv-settings-tab {
+    flex: 1 1 0;
+    min-width: 0;
+    flex-direction: column;
+    justify-content: center;
+    gap: 0.2rem;
+    min-height: 44px;
+    padding: 0.35rem 0.2rem;
+    font-size: clamp(0.65rem, 2.9vw, 0.75rem);
+    line-height: 1.15;
+    white-space: normal;
+    overflow-wrap: break-word;
+  }
+
+  .lv-settings-tab__icon {
+    width: 14px;
+    height: 14px;
+  }
+
+  .lv-setting-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-3);
+  }
+
+  .lv-setting-row__control {
+    width: 100%;
+    justify-content: stretch;
+  }
+
+  .lv-setting-slider {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .lv-setting-segmented {
+    width: 100%;
+    display: flex;
+  }
+
+  .lv-setting-segmented__btn {
+    flex: 1;
+    min-height: 40px;
+    text-align: center;
+  }
+
+  .lv-keybind-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .lv-settings-footer,
+  .lv-settings-reset-confirm {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .lv-settings-reset-confirm__actions {
+    justify-content: flex-end;
+  }
+}
+
+@media (max-height: 540px) and (orientation: landscape) {
+  .lv-settings-tabs {
+    padding-bottom: var(--space-2);
+  }
+
+  .lv-settings-content {
+    padding-top: var(--space-3);
+  }
+}
+
+/* --- Integrated Start Screen Pages (Settings, How to Play, About / Credits) --- */
+.lv-start-screen--page {
+  align-items: stretch;
+  justify-content: flex-start;
+  padding: 0;
+  overflow: hidden;
+}
+
+.lv-start-page {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+
+.lv-start-page__inner {
+  width: 100%;
+  max-width: var(--container-max-ultrawide, 72rem);
+  min-height: 100%;
+  margin: 0 auto;
+  padding: clamp(1.5rem, 3.5vw, 2.75rem) clamp(1rem, 3vw, 2rem) var(--space-8);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.lv-start-page__header {
+  flex-shrink: 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding-bottom: var(--space-4);
+  border-bottom: 1px solid var(--color-border-stone);
+}
+
+.lv-start-page__heading {
+  min-width: 0;
+}
+
+.lv-start-page__title {
+  font-family: var(--font-display);
+  font-size: clamp(1.5rem, 3vw, 2.1rem);
+  font-weight: 700;
+  letter-spacing: var(--tracking-wide);
+  color: var(--color-text-primary);
+  line-height: 1.15;
+  margin: 0;
+}
+
+.lv-start-page__subtitle {
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+  margin: var(--space-1) 0 0;
+}
+
+.lv-start-page__body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  gap: var(--space-4);
+}
+
+.lv-start-page__content {
+  display: flex;
+  flex-direction: column;
+}
+
+.lv-settings-view {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.lv-settings-view--embedded {
+  flex: none;
+  overflow: visible;
+  width: 100%;
+  height: auto;
+  min-height: 0;
+}
+
+.lv-settings-view--embedded .lv-settings-tabs {
+  padding-bottom: var(--space-3);
+}
+
+.lv-settings-view--embedded .lv-settings-content {
+  flex: none;
+  min-height: auto;
+  overflow: visible;
+  padding-top: var(--space-4);
+  padding-right: 0;
+}
+
+.lv-settings-view--embedded .lv-setting-row,
+.lv-settings-view--embedded .lv-toggle,
+.lv-settings-view--embedded .lv-settings-reset-confirm {
+  background-color: rgba(12, 17, 26, 0.88);
+}
+
+.lv-settings-view--embedded .lv-keybind-item {
+  background-color: rgba(15, 22, 34, 0.9);
+}
+
+.lv-settings-footer-wrapper {
+  flex-shrink: 0;
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--color-border-stone);
+}
+
+/* --- Start Screen Info Pages (How to Play & About / Credits) --- */
+.lv-start-info-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  color: var(--color-text-primary);
+}
+
+.lv-start-info-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-4);
+  background-color: rgba(12, 17, 26, 0.88);
+  border: 1px solid var(--color-border-stone);
+  border-radius: var(--radius-md);
+}
+
+.lv-start-info-section__title {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  letter-spacing: var(--tracking-wide);
+  text-transform: uppercase;
+  color: var(--color-player-hover);
+}
+
+.lv-start-info-section__body {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+  color: var(--color-text-secondary);
+}
+
+.lv-start-info-section__body strong {
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+
+@media (max-width: 640px) {
+  .lv-start-page__inner {
+    padding: var(--space-4) var(--space-3) var(--space-6);
+    gap: var(--space-4);
+  }
+
+  .lv-start-page__header {
+    gap: var(--space-3);
+    padding-bottom: var(--space-3);
+  }
+
+  .lv-start-page__title {
+    font-size: clamp(1.3rem, 5.5vw, 1.65rem);
+  }
+
+  .lv-start-page__subtitle {
+    font-size: var(--text-xs);
+  }
+
+  .lv-settings-footer-wrapper {
+    margin-top: var(--space-3);
+    padding-top: var(--space-3);
+  }
+
+  .lv-start-info-section {
+    padding: var(--space-3);
+  }
+}
+
+@media (max-height: 540px) and (orientation: landscape) {
+  .lv-start-page__inner {
+    padding: var(--space-4) var(--space-5) var(--space-6);
+    gap: var(--space-4);
+  }
+
+  .lv-start-page__header {
+    padding-bottom: var(--space-3);
+  }
+}
+
+/* --- Pause Menu Sub-View Short-Viewport & Narrow-Desktop Hardening --- */
+.lv-start-screen--pause.lv-start-screen--page {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  padding: 0;
+  overflow: hidden;
+}
+
+.lv-start-screen--pause .lv-start-page {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.lv-start-screen--pause .lv-start-page__inner {
+  min-height: 100%;
+  min-width: 0;
+  padding-bottom: var(--space-8);
+}
+
+.lv-start-screen--pause .lv-start-page__body,
+.lv-start-screen--pause .lv-start-page__content {
+  min-height: 0;
+  min-width: 0;
+}
+
+@media (max-width: 780px) {
+  .lv-start-screen--pause .lv-settings-tabs {
+    flex-wrap: wrap;
+    padding-bottom: var(--space-2);
+  }
+
+  .lv-start-screen--pause .lv-settings-tab {
+    flex: 1 1 calc(50% - var(--space-2));
+    white-space: normal;
+  }
+
+  .lv-start-screen--pause .lv-setting-row {
+    flex-wrap: wrap;
+    gap: var(--space-3);
+  }
+
+  .lv-start-screen--pause .lv-setting-row__copy {
+    min-width: min(220px, 100%);
+    flex: 1 1 220px;
+  }
+
+  .lv-start-screen--pause .lv-setting-row__control {
+    max-width: 100%;
+  }
+
+  .lv-start-screen--pause .lv-setting-segmented {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+
+  .lv-start-screen--pause .lv-keybind-reset-confirm,
+  .lv-start-screen--pause .lv-settings-reset-confirm {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-height: 760px) {
+  .lv-start-screen--pause .lv-start-page__inner {
+    padding: clamp(0.95rem, 2.2vh, 1.45rem) clamp(1rem, 3vw, 2rem) var(--space-8);
+    gap: var(--space-4);
+  }
+
+  .lv-start-screen--pause .lv-start-page__header {
+    padding-bottom: var(--space-3);
+  }
+
+  .lv-start-screen--pause .lv-start-page__title {
+    font-size: clamp(1.3rem, 2.5vw, 1.85rem);
+  }
+
+  .lv-start-screen--pause .lv-settings-view--embedded .lv-settings-tabs {
+    padding-bottom: var(--space-2);
+  }
+
+  .lv-start-screen--pause .lv-settings-view--embedded .lv-settings-content {
+    padding-top: var(--space-3);
+  }
+
+  .lv-start-screen--pause .lv-settings-footer-wrapper {
+    margin-top: var(--space-3);
+    padding-top: var(--space-3);
+  }
+}
+
+@media (max-height: 600px) {
+  .lv-start-screen--pause .lv-start-page__inner {
+    padding: var(--space-3) clamp(0.85rem, 2.5vw, 1.75rem) var(--space-6);
+    gap: var(--space-3);
+  }
+
+  .lv-start-screen--pause .lv-start-page__header {
+    gap: var(--space-3);
+    padding-bottom: var(--space-2);
+  }
+
+  .lv-start-screen--pause .lv-start-page__title {
+    font-size: clamp(1.15rem, 2.2vw, 1.5rem);
+  }
+
+  .lv-start-screen--pause .lv-settings-tab {
+    min-height: 36px;
+    padding: 0.35rem 0.6rem;
+  }
+
+  .lv-start-screen--pause .lv-settings-panel {
+    gap: var(--space-4);
+  }
+}
+
