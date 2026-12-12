@@ -215,6 +215,7 @@ export class PlayerController {
     this._currentCell = { row: 0, col: 0 };
     this._rotationMode = this.config.rotationMode;
     this._turnSpeed = this.config.freeLookTurnSpeed;
+    this._movementLocked = Boolean(resolvedOptions.movementLocked);
 
     // Pre-allocated scratch buffers for zero-allocation update() calls.
     this._basisScratch = {
@@ -452,6 +453,38 @@ export class PlayerController {
     return this._turnSpeed;
   }
 
+  get isMovementLocked() {
+    return this._movementLocked;
+  }
+
+  setMovementLocked(locked) {
+    if (this._disposed) return false;
+    const nextLocked = Boolean(locked);
+    if (nextLocked !== this._movementLocked) {
+      this._movementLocked = nextLocked;
+      if (nextLocked) {
+        this.resetInput();
+      }
+    }
+    return this._movementLocked;
+  }
+
+  setPosition(x, y = this._position.y, z = this._position.z) {
+    if (this._disposed) return this._position;
+    if (Number.isFinite(x)) this._position.x = x;
+    if (Number.isFinite(y)) this._position.y = y;
+    if (Number.isFinite(z)) this._position.z = z;
+    if (this._playerGroup?.position) {
+      this._playerGroup.position.set(
+        this._position.x,
+        this._position.y,
+        this._position.z
+      );
+    }
+    this._syncCurrentCell();
+    return this._position;
+  }
+
   setYaw(yawRad) {
     if (this._disposed) return this._yaw;
     if (typeof yawRad === 'number' && Number.isFinite(yawRad)) {
@@ -617,6 +650,16 @@ export class PlayerController {
       this._actualSpeed = 0;
       this._moveDirection.x = 0;
       this._moveDirection.z = 0;
+      return this._populateUpdateResult(false, false);
+    }
+
+    if (this._movementLocked || options?.movementLocked) {
+      this._moved = false;
+      this._isSprinting = false;
+      this._actualSpeed = 0;
+      this._moveDirection.x = 0;
+      this._moveDirection.z = 0;
+      this._stepStaminaRegen(dt);
       return this._populateUpdateResult(false, false);
     }
 
@@ -908,6 +951,7 @@ export class PlayerController {
     if (this._disposed) return;
 
     this.resetInput();
+    this._movementLocked = false;
     this._stamina = this.config.maxStamina;
     this._isExhausted = false;
     this._recoveryTimer = 0;
@@ -940,6 +984,7 @@ export class PlayerController {
     if (this._disposed) return false;
     this._disposed = true;
     this._initialized = false;
+    this._movementLocked = false;
     this.resetInput();
     this._playerGroup = null;
     this._maze = null;

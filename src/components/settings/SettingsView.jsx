@@ -22,6 +22,7 @@ import {
   TYPOGRAPHY,
 } from '../../theme/tokens';
 import {
+  CAMERA_MODE_OPTIONS,
   GRAPHICS_PRESET_OPTIONS,
   SCARE_INTENSITY_OPTIONS,
   SETTINGS_TABS,
@@ -628,6 +629,50 @@ function SettingsViewInner({ onClose, initialTab = 'audio' }) {
             testID="setting-gameplay-reduced-motion"
           />
 
+          <Text style={styles.sectionHeading}>Camera &amp; Perspective</Text>
+
+          <SettingsSegmentedRow
+            title="Camera Perspective"
+            description="Switches between over-the-shoulder Third Person (default) and immersive First Person view."
+            value={gameplay.cameraMode}
+            options={CAMERA_MODE_OPTIONS}
+            onValueChange={(val) =>
+              updateSetting('gameplay', 'cameraMode', val)
+            }
+            scopeTag="Live"
+            scopeActive
+            testID="setting-gameplay-camera-mode"
+          />
+
+          <SettingsSegmentedRow
+            title="Third-Person Camera Mode"
+            description="Chooses whether touch look orbits freely around your explorer (Free Look) or steers over-the-shoulder facing (Character Follow)."
+            value={gameplay.thirdPersonCameraMode}
+            options={THIRD_PERSON_CAMERA_OPTIONS}
+            onValueChange={(val) =>
+              updateSetting('gameplay', 'thirdPersonCameraMode', val)
+            }
+            scopeTag="Live"
+            scopeActive
+            testID="setting-gameplay-third-person"
+          />
+
+          <SettingsSliderRow
+            title="Vertical Field of View (FOV)"
+            description="Sets base camera perspective angle (55°–85° in 5° steps)."
+            value={gameplay.fieldOfView}
+            min={55}
+            max={85}
+            step={5}
+            formatValue={formatFovDegrees}
+            onValueChange={(val) =>
+              updateSetting('gameplay', 'fieldOfView', val)
+            }
+            scopeTag="Live"
+            scopeActive
+            testID="setting-gameplay-fov"
+          />
+
           <Text style={styles.sectionHeading}>
             Campaign & Horror Preferences
           </Text>
@@ -675,35 +720,6 @@ function SettingsViewInner({ onClose, initialTab = 'audio' }) {
             }
             scopeTag="Gameplay Pending"
             testID="setting-gameplay-camera-shake"
-          />
-
-          <SettingsSliderRow
-            title="Vertical Field of View (FOV)"
-            description="Sets base camera perspective angle (55°–85° in 5° steps)."
-            value={gameplay.fieldOfView}
-            min={55}
-            max={85}
-            step={5}
-            formatValue={formatFovDegrees}
-            onValueChange={(val) =>
-              updateSetting('gameplay', 'fieldOfView', val)
-            }
-            scopeTag="Live"
-            scopeActive
-            testID="setting-gameplay-fov"
-          />
-
-          <SettingsSegmentedRow
-            title="Third-Person Camera Mode"
-            description="Chooses whether touch look orbits freely around your explorer (Free Look) or steers over-the-shoulder facing (Character Follow)."
-            value={gameplay.thirdPersonCameraMode}
-            options={THIRD_PERSON_CAMERA_OPTIONS}
-            onValueChange={(val) =>
-              updateSetting('gameplay', 'thirdPersonCameraMode', val)
-            }
-            scopeTag="Live"
-            scopeActive
-            testID="setting-gameplay-third-person"
           />
         </View>
       ) : null}

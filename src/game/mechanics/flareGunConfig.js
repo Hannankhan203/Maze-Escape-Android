@@ -1,4 +1,6 @@
 import { createRng } from '../../utils/rng.js'
+import { CELL_TYPES } from '../generation/mazeConfig.js'
+import { CELL_SIZE, WALL_HEIGHT } from '../world/worldCoords.js'
 
 /**
  * Central Flare Gun configuration, combat physics tuning, pickup reward/scarcity schedule,
@@ -90,7 +92,25 @@ export const FLARE_MUZZLE_FORWARD_OFFSET = 0.34
 export const FLARE_MUZZLE_RIGHT_OFFSET = 0.13
 export const FLARE_MUZZLE_DOWN_OFFSET = 0.09
 export const FLARE_AIM_LOOKAHEAD_DISTANCE = 18.0
+export const FLARE_AIM_RAY_DISTANCE = 48.0
+export const FLARE_ADS_FOV_REDUCTION_DEG = 5.5
+export const FLARE_ADS_REDUCED_MOTION_FOV_DEG = 1.5
+export const FLARE_AIM_IN_RATE = 14.0
+export const FLARE_AIM_OUT_RATE = 12.0
+export const FLARE_RECOIL_DECAY_RATE = 10.5
 export const MAX_ACTIVE_FLARE_LIGHTS = 2
+
+export const FP_WEAPON_CAMERA_SCALE = 0.38
+export const WEAPON_RIGHT_WRIST_SOCKET_POS = Object.freeze({
+  x: -0.018,
+  y: -0.085,
+  z: -0.014,
+})
+export const WEAPON_RIGHT_WRIST_SOCKET_ROT = Object.freeze({
+  x: -Math.PI / 2,
+  y: 0,
+  z: 0,
+})
 
 export const WEAPON_SLOTS = Object.freeze({
   EMPTY_HANDS: 'empty_hands',
@@ -256,6 +276,7 @@ export const FLARE_FEEDBACK_TYPES = Object.freeze({
   RELOAD_COMMITTED: 'flare_reload_committed',
   RELOAD_COMPLETED: 'flare_reload_completed',
   RELOAD_CANCELED: 'flare_reload_canceled',
+  BLOCKED_BY_WALL: 'flare_blocked_wall',
   BLOCKED_HIDING: 'flare_blocked_hiding',
   BLOCKED_HAZARD: 'flare_blocked_hazard',
   ENEMY_INCAPACITATED: 'enemy_incapacitated',
@@ -730,4 +751,350 @@ export function getEnemyFlareHitDimensions(enemyType, baseRadius = 0.52) {
   const numericRadius = Number.isFinite(Number(baseRadius)) ? Number(baseRadius) : 0.52
   const radius = Math.max(FLARE_MIN_HIT_RADIUS, numericRadius * FLARE_HIT_RADIUS_MULTIPLIER)
   return { height, radius }
+}
+
+const RAY_NORMAL_SCRATCH = { nx: 0, ny: 0, nz: 0 }
+
+function intersectRayAabb(
+  ox,
+  oy,
+  oz,
+  dx,
+  dy,
+  dz,
+  minX,
+  minY,
+  minZ,
+  maxX,
+  maxY,
+  maxZ,
+  maxDist,
+  normalOut
+) {
+  let tMin = 0
+  let tMax = maxDist
+  let hitNx = 0
+  let hitNy = 0
+  let hitNz = 0
+  let insideX = false
+  let insideY = false
+  let insideZ = false
+
+  if (Math.abs(dx) < 1e-8) {
+    if (ox < minX || ox > maxX) return -1
+    insideX = true
+  } else {
+    const invD = 1 / dx
+    let t1 = (minX - ox) * invD
+    let t2 = (maxX - ox) * invD
+    let nx = -1
+    if (t1 > t2) {
+      const tmp = t1
+      t1 = t2
+      t2 = tmp
+      nx = 1
+    }
+    if (t1 > tMin) {
+      tMin = t1
+      hitNx = nx
+      hitNy = 0
+      hitNz = 0
+    }
+    if (t2 < tMax) {
+      tMax = t2
+    }
+    if (tMin > tMax) return -1
+  }
+
+  if (Math.abs(dy) < 1e-8) {
+    if (oy < minY || oy > maxY) return -1
+    insideY = true
+  } else {
+    const invD = 1 / dy
+    let t1 = (minY - oy) * invD
+    let t2 = (maxY - oy) * invD
+    let ny = -1
+    if (t1 > t2) {
+      const tmp = t1
+      t1 = t2
+      t2 = tmp
+      ny = 1
+    }
+    if (t1 > tMin) {
+      tMin = t1
+      hitNx = 0
+      hitNy = ny
+      hitNz = 0
+    }
+    if (t2 < tMax) {
+      tMax = t2
+    }
+    if (tMin > tMax) return -1
+  }
+
+  if (Math.abs(dz) < 1e-8) {
+    if (oz < minZ || oz > maxZ) return -1
+    insideZ = true
+  } else {
+    const invD = 1 / dz
+    let t1 = (minZ - oz) * invD
+    let t2 = (maxZ - oz) * invD
+    let nz = -1
+    if (t1 > t2) {
+      const tmp = t1
+      t1 = t2
+      t2 = tmp
+      nz = 1
+    }
+    if (t1 > tMin) {
+      tMin = t1
+      hitNx = 0
+      hitNy = 0
+      hitNz = nz
+    }
+    if (t2 < tMax) {
+      tMax = t2
+    }
+    if (tMin > tMax) return -1
+  }
+
+  if (tMin === 0 && hitNx === 0 && hitNy === 0 && hitNz === 0) {
+    // Origin starts inside inflated box bounds
+    if (
+      ox >= minX &&
+      ox <= maxX &&
+      oy >= minY &&
+      oy <= maxY &&
+      oz >= minZ &&
+      oz <= maxZ
+    ) {
+      normalOut.nx = insideX ? 0 : -dx
+      normalOut.ny = insideY ? 0 : -dy
+      normalOut.nz = insideZ ? 0 : -dz
+      return 0
+    }
+    return -1
+  }
+
+  if (tMin < 0 || tMin > maxDist) return -1
+  normalOut.nx = hitNx
+  normalOut.ny = hitNy
+  normalOut.nz = hitNz
+  return tMin
+}
+
+/**
+ * Traces a 3D ray or swept sphere against maze floor, ceiling, solid wall cells,
+ * and outer maze bounds without allocating temporary objects when `out` is passed.
+ * Returns the populated hit object on impact within `maxDistance`, or `null`.
+ */
+export function traceMazeEnvironmentRay(
+  origin,
+  direction,
+  maxDistance,
+  maze,
+  radius = 0,
+  out = null
+) {
+  if (out && typeof out === 'object') {
+    out.hit = false
+  }
+  if (!origin || !direction || !Number.isFinite(maxDistance) || maxDistance <= 0) {
+    return null
+  }
+
+  const ox = Number(origin.x) || 0
+  const oy = Number(origin.y) || 0
+  const oz = Number(origin.z) || 0
+
+  const rawDx = Number(direction.x) || 0
+  const rawDy = Number(direction.y) || 0
+  const rawDz = Number(direction.z) || 0
+  const dirLen = Math.hypot(rawDx, rawDy, rawDz)
+  if (dirLen <= 1e-8) {
+    return null
+  }
+
+  const dx = rawDx / dirLen
+  const dy = rawDy / dirLen
+  const dz = rawDz / dirLen
+  const r = Number.isFinite(radius) && radius > 0 ? radius : 0
+
+  let bestDist = maxDistance
+  let bestType = null
+  let bestNx = 0
+  let bestNy = 0
+  let bestNz = 0
+
+  // 1. Floor & ceiling planes (shrunk inward by sphere radius)
+  const floorY = r
+  const ceilingY = Math.max(floorY + 0.1, WALL_HEIGHT - r)
+
+  if (oy <= floorY && dy <= 0) {
+    bestDist = 0
+    bestType = 'floor'
+    bestNx = 0
+    bestNy = 1
+    bestNz = 0
+  } else if (dy < -1e-7) {
+    const tFloor = (floorY - oy) / dy
+    if (tFloor >= 0 && tFloor <= bestDist) {
+      bestDist = tFloor
+      bestType = 'floor'
+      bestNx = 0
+      bestNy = 1
+      bestNz = 0
+    }
+  }
+
+  if (oy >= ceilingY && dy >= 0) {
+    bestDist = 0
+    bestType = 'ceiling'
+    bestNx = 0
+    bestNy = -1
+    bestNz = 0
+  } else if (dy > 1e-7) {
+    const tCeil = (ceilingY - oy) / dy
+    if (tCeil >= 0 && tCeil <= bestDist) {
+      bestDist = tCeil
+      bestType = 'ceiling'
+      bestNx = 0
+      bestNy = -1
+      bestNz = 0
+    }
+  }
+
+  // 2. Solid maze wall cells & outer perimeter via 2D DDA + inflated AABB slab test
+  const grid = maze?.grid
+  const rows = Array.isArray(grid) ? grid.length : 0
+  const cols = rows > 0 && Array.isArray(grid[0]) ? grid[0].length : 0
+
+  if (rows > 0 && cols > 0 && bestDist > 0) {
+    const originX = -(cols * CELL_SIZE) / 2
+    const originZ = -(rows * CELL_SIZE) / 2
+
+    const minWallY = -r
+    const maxWallY = WALL_HEIGHT + r
+
+    const testCellWall = (row, col) => {
+      const isSolid =
+        row < 0 ||
+        row >= rows ||
+        col < 0 ||
+        col >= cols ||
+        grid[row][col] !== CELL_TYPES.PATH
+      if (!isSolid) return
+
+      const cellMinX = originX + col * CELL_SIZE - r
+      const cellMaxX = originX + (col + 1) * CELL_SIZE + r
+      const cellMinZ = originZ + row * CELL_SIZE - r
+      const cellMaxZ = originZ + (row + 1) * CELL_SIZE + r
+
+      const tHit = intersectRayAabb(
+        ox,
+        oy,
+        oz,
+        dx,
+        dy,
+        dz,
+        cellMinX,
+        minWallY,
+        cellMinZ,
+        cellMaxX,
+        maxWallY,
+        cellMaxZ,
+        bestDist,
+        RAY_NORMAL_SCRATCH
+      )
+      if (tHit >= 0 && tHit <= bestDist) {
+        bestDist = tHit
+        bestType = 'wall'
+        bestNx = RAY_NORMAL_SCRATCH.nx
+        bestNy = RAY_NORMAL_SCRATCH.ny
+        bestNz = RAY_NORMAL_SCRATCH.nz
+      }
+    }
+
+    let col = Math.floor((ox - originX) / CELL_SIZE)
+    let row = Math.floor((oz - originZ) / CELL_SIZE)
+
+    // Always test start neighborhood (handles inflated corners right near origin)
+    if (r > 0) {
+      for (let dr = -1; dr <= 1; dr += 1) {
+        for (let dc = -1; dc <= 1; dc += 1) {
+          testCellWall(row + dr, col + dc)
+        }
+      }
+    } else {
+      testCellWall(row, col)
+    }
+
+    const stepCol = dx > 1e-8 ? 1 : dx < -1e-8 ? -1 : 0
+    const stepRow = dz > 1e-8 ? 1 : dz < -1e-8 ? -1 : 0
+
+    const tDeltaX = stepCol !== 0 ? Math.abs(CELL_SIZE / dx) : Infinity
+    const tDeltaZ = stepRow !== 0 ? Math.abs(CELL_SIZE / dz) : Infinity
+
+    let tMaxX = Infinity
+    if (stepCol > 0) {
+      tMaxX = (originX + (col + 1) * CELL_SIZE - ox) / dx
+    } else if (stepCol < 0) {
+      tMaxX = (originX + col * CELL_SIZE - ox) / dx
+    }
+
+    let tMaxZ = Infinity
+    if (stepRow > 0) {
+      tMaxZ = (originZ + (row + 1) * CELL_SIZE - oz) / dz
+    } else if (stepRow < 0) {
+      tMaxZ = (originZ + row * CELL_SIZE - oz) / dz
+    }
+
+    const maxSteps = rows + cols + 8
+    for (let step = 0; step < maxSteps; step += 1) {
+      let nextT
+      if (tMaxX < tMaxZ) {
+        nextT = tMaxX
+        tMaxX += tDeltaX
+        col += stepCol
+      } else {
+        nextT = tMaxZ
+        tMaxZ += tDeltaZ
+        row += stepRow
+      }
+
+      if (nextT - r > bestDist) {
+        break
+      }
+
+      if (r > 0) {
+        for (let dr = -1; dr <= 1; dr += 1) {
+          for (let dc = -1; dc <= 1; dc += 1) {
+            testCellWall(row + dr, col + dc)
+          }
+        }
+      } else {
+        testCellWall(row, col)
+      }
+
+      if (row < -1 || row > rows || col < -1 || col > cols) {
+        break
+      }
+    }
+  }
+
+  if (!bestType) {
+    return null
+  }
+
+  const target = out && typeof out === 'object' ? out : {}
+  target.hit = true
+  target.distance = bestDist
+  target.hitType = bestType
+  target.x = ox + dx * bestDist
+  target.y = oy + dy * bestDist
+  target.z = oz + dz * bestDist
+  target.nx = bestNx
+  target.ny = bestNy
+  target.nz = bestNz
+  return target
 }

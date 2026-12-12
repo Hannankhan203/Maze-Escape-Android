@@ -172,6 +172,18 @@ export class CameraRig {
       cameraCollisionRadius: Number.isFinite(options.cameraCollisionRadius)
         ? clamp(options.cameraCollisionRadius, 0.15, 0.8)
         : CAMERA_RIG_DEFAULTS.cameraCollisionRadius,
+      freeLookTargetHeight: Number.isFinite(options.freeLookTargetHeight)
+        ? options.freeLookTargetHeight
+        : CAMERA_RIG_DEFAULTS.freeLookTargetHeight,
+      freeLookMinY: Number.isFinite(options.freeLookMinY)
+        ? options.freeLookMinY
+        : CAMERA_RIG_DEFAULTS.freeLookMinY,
+      freeLookMinPitch: Number.isFinite(options.freeLookMinPitch)
+        ? options.freeLookMinPitch
+        : CAMERA_RIG_DEFAULTS.freeLookMinPitch,
+      freeLookMaxPitch: Number.isFinite(options.freeLookMaxPitch)
+        ? options.freeLookMaxPitch
+        : CAMERA_RIG_DEFAULTS.freeLookMaxPitch,
       minFloorY: Number.isFinite(options.minFloorY)
         ? Math.max(0.12, options.minFloorY)
         : CAMERA_RIG_DEFAULTS.minFloorY,
@@ -215,7 +227,11 @@ export class CameraRig {
       ? normalizeAngle(options.initialOrbitYaw)
       : 0;
     this._orbitPitch = Number.isFinite(options.initialOrbitPitch)
-      ? clamp(options.initialOrbitPitch, this.config.minPitch, this.config.maxPitch)
+      ? clamp(
+          options.initialOrbitPitch,
+          this._getFreeLookMinPitch(),
+          this._getFreeLookMaxPitch()
+        )
       : -0.11;
     this._followYaw = Number.isFinite(options.initialFollowYaw)
       ? normalizeAngle(options.initialFollowYaw)
@@ -247,6 +263,22 @@ export class CameraRig {
     this._currentShoulderOffset = this.config.shoulderOffset;
     this._distanceTransitionActive = false;
 
+    // Special first-person & camera-state overrides (hiding, arrival, hazard clearance, shake, ADS)
+    this._hidingState = null;
+    this._fpHazardEyeOffsetY = 0;
+    this._arrivalCameraOffset = {
+      active: false,
+      backOffset: 0,
+      eyeOffsetY: 0,
+      pitchOffset: 0,
+      followDistanceCap: null,
+      shoulderWeight: 1,
+    };
+    this._weaponAimWeight = 0;
+    this._weaponAimReducedMotion = false;
+    this._shakePitch = 0;
+    this._shakeRoll = 0;
+
     // Smooth TP <-> FP transition state (0.35s smoothstep + slerp, interrupt-safe).
     this._transitioning = false;
     this._transitionElapsed = 0;
@@ -257,12 +289,16 @@ export class CameraRig {
     this._fpSettleDuration = this.config.firstPersonSettleDuration;
     this._fpSettleElapsed = this._fpSettleDuration;
     this._fpSettling = false;
+    this._fpLastSpecialPose = false;
 
     // Pre-allocated scratch math objects (zero per-frame garbage allocations).
     this._targetPos = new THREE.Vector3();
     this._targetLookAt = new THREE.Vector3();
     this._targetEuler = new THREE.Euler(0, 0, 0, 'YXZ');
     this._targetQuat = new THREE.Quaternion();
+    this._shakeEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+    this._shakeQuat = new THREE.Quaternion();
+    this._rollAxis = new THREE.Vector3(0, 0, 1);
     this._lookMatrix = new THREE.Matrix4();
     this._up = new THREE.Vector3(0, 1, 0);
     this._safeOffsets = {
@@ -279,6 +315,30 @@ export class CameraRig {
     };
 
     this.isDisposed = false;
+  }
+
+  _getFreeLookMinPitch() {
+    return Number.isFinite(this.config.freeLookMinPitch)
+      ? this.config.freeLookMinPitch
+      : -(Math.PI / 2 - 0.015);
+  }
+
+  _getFreeLookMaxPitch() {
+    return Number.isFinite(this.config.freeLookMaxPitch)
+      ? this.config.freeLookMaxPitch
+      : Math.PI / 2 - 0.015;
+  }
+
+  _getFreeLookMinY() {
+    return Number.isFinite(this.config.freeLookMinY)
+      ? clamp(this.config.freeLookMinY, 0.08, 0.8)
+      : 0.16;
+  }
+
+  _getMaxThirdPersonHeight() {
+    return Number.isFinite(this.config.maxCameraHeight)
+      ? clamp(this.config.maxCameraHeight, 1.0, 2.75)
+      : 2.75;
   }
 
   /**
@@ -438,43 +498,72 @@ export class CameraRig {
     }
 
     const prevMode = this._mode;
+    const hs = this._hidingState;
 
     if (
       nextMode === CAMERA_MODES.FIRST_PERSON &&
       prevMode !== CAMERA_MODES.FIRST_PERSON
     ) {
-      const srcYaw =
+      if (
+        hs?.active &&
+        hs.tpInteriorFrontView &&
         this._thirdPersonMode === THIRD_PERSON_CAMERA_MODES.FREE_LOOK
-          ? this._orbitYaw
-          : this._followYaw;
-      const srcPitch =
-        this._thirdPersonMode === THIRD_PERSON_CAMERA_MODES.FREE_LOOK
-          ? this._orbitPitch
-          : this._followPitch;
-      this._fpYaw = normalizeAngle(srcYaw);
-      this._fpPitch = clamp(
-        srcPitch,
-        this.config.firstPersonMinPitch,
-        this.config.firstPersonMaxPitch
-      );
+      ) {
+        // In tpInteriorFrontView free-look, _orbitYaw looks inward from the corridor;
+        // preserve outward FP gaze inside the hiding spot rather than staring at the back wall.
+        if (Number.isFinite(hs.centerYaw)) {
+          this._fpYaw = normalizeAngle(hs.centerYaw);
+        }
+        this._fpPitch = clamp(
+          this._followPitch,
+          this.config.firstPersonMinPitch,
+          this.config.firstPersonMaxPitch
+        );
+      } else {
+        const srcYaw =
+          this._thirdPersonMode === THIRD_PERSON_CAMERA_MODES.FREE_LOOK
+            ? this._orbitYaw
+            : this._followYaw;
+        const srcPitch =
+          this._thirdPersonMode === THIRD_PERSON_CAMERA_MODES.FREE_LOOK
+            ? this._orbitPitch
+            : this._followPitch;
+        this._fpYaw = normalizeAngle(srcYaw);
+        this._fpPitch = clamp(
+          srcPitch,
+          this.config.firstPersonMinPitch,
+          this.config.firstPersonMaxPitch
+        );
+      }
+      this._clampHidingAngles();
     } else if (
       nextMode === CAMERA_MODES.THIRD_PERSON &&
       prevMode !== CAMERA_MODES.THIRD_PERSON
     ) {
-      // Preserve current viewing direction into the active third-person angles
-      // while retaining the player's thirdPersonMode and distancePreset.
-      this._orbitYaw = this._fpYaw;
-      this._orbitPitch = clamp(
-        this._fpPitch,
-        this.config.minPitch,
-        this.config.maxPitch
-      );
+      if (hs?.active && hs.tpInteriorFrontView && Number.isFinite(hs.wallYaw)) {
+        // Orient free-look orbit from the open corridor looking inward toward the spot
+        // rather than behind the backing wall.
+        this._orbitYaw = hs.wallYaw;
+        this._orbitPitch = clamp(
+          -0.14,
+          this._getFreeLookMinPitch(),
+          this._getFreeLookMaxPitch()
+        );
+      } else {
+        this._orbitYaw = this._fpYaw;
+        this._orbitPitch = clamp(
+          this._fpPitch,
+          this._getFreeLookMinPitch(),
+          this._getFreeLookMaxPitch()
+        );
+      }
       this._followYaw = this._fpYaw;
       this._followPitch = clamp(
         this._fpPitch,
         this.config.minPitch,
         this.config.maxPitch
       );
+      this._clampHidingAngles();
     }
 
     if (options?.immediate) {
@@ -555,51 +644,75 @@ export class CameraRig {
     this.config.thirdPersonMode = normalized;
 
     if (prevMode !== normalized) {
+      const hs = this._hidingState;
       if (
         normalized === THIRD_PERSON_CAMERA_MODES.CHARACTER_FOLLOW &&
         !options?.preserveFollowAngles
       ) {
-        const srcYaw =
-          this._mode === CAMERA_MODES.FIRST_PERSON
-            ? this._fpYaw
-            : this._orbitYaw;
-        const srcPitch =
-          this._mode === CAMERA_MODES.FIRST_PERSON
-            ? this._fpPitch
-            : this._orbitPitch;
-        this._followYaw = Number.isFinite(options?.followYaw)
-          ? normalizeAngle(options.followYaw)
-          : srcYaw;
-        this._followPitch = clamp(
-          Number.isFinite(options?.followPitch)
-            ? options.followPitch
-            : srcPitch,
-          this.config.minPitch,
-          this.config.maxPitch
-        );
+        if (hs?.active && hs.tpInteriorFrontView && Number.isFinite(hs.centerYaw)) {
+          this._followYaw = Number.isFinite(options?.followYaw)
+            ? normalizeAngle(options.followYaw)
+            : normalizeAngle(hs.centerYaw);
+          this._followPitch = clamp(
+            Number.isFinite(options?.followPitch)
+              ? options.followPitch
+              : this._fpPitch,
+            this.config.minPitch,
+            this.config.maxPitch
+          );
+        } else {
+          const srcYaw =
+            this._mode === CAMERA_MODES.FIRST_PERSON
+              ? this._fpYaw
+              : this._orbitYaw;
+          const srcPitch =
+            this._mode === CAMERA_MODES.FIRST_PERSON
+              ? this._fpPitch
+              : this._orbitPitch;
+          this._followYaw = Number.isFinite(options?.followYaw)
+            ? normalizeAngle(options.followYaw)
+            : srcYaw;
+          this._followPitch = clamp(
+            Number.isFinite(options?.followPitch)
+              ? options.followPitch
+              : srcPitch,
+            this.config.minPitch,
+            this.config.maxPitch
+          );
+        }
       } else if (
         normalized === THIRD_PERSON_CAMERA_MODES.FREE_LOOK &&
         !options?.preserveOrbitAngles
       ) {
-        const srcYaw =
-          this._mode === CAMERA_MODES.FIRST_PERSON
-            ? this._fpYaw
-            : this._followYaw;
-        const srcPitch =
-          this._mode === CAMERA_MODES.FIRST_PERSON
-            ? this._fpPitch
-            : this._followPitch;
-        this._orbitYaw = Number.isFinite(options?.orbitYaw)
-          ? normalizeAngle(options.orbitYaw)
-          : srcYaw;
-        this._orbitPitch = clamp(
-          Number.isFinite(options?.orbitPitch)
-            ? options.orbitPitch
-            : srcPitch,
-          this.config.minPitch,
-          this.config.maxPitch
-        );
+        if (hs?.active && hs.tpInteriorFrontView && Number.isFinite(hs.wallYaw)) {
+          this._orbitYaw = hs.wallYaw;
+          this._orbitPitch = clamp(
+            -0.14,
+            this._getFreeLookMinPitch(),
+            this._getFreeLookMaxPitch()
+          );
+        } else {
+          const srcYaw =
+            this._mode === CAMERA_MODES.FIRST_PERSON
+              ? this._fpYaw
+              : this._followYaw;
+          const srcPitch =
+            this._mode === CAMERA_MODES.FIRST_PERSON
+              ? this._fpPitch
+              : this._followPitch;
+          this._orbitYaw = Number.isFinite(options?.orbitYaw)
+            ? normalizeAngle(options.orbitYaw)
+            : srcYaw;
+          this._orbitPitch = clamp(
+            Number.isFinite(options?.orbitPitch)
+              ? options.orbitPitch
+              : srcPitch,
+            this._getFreeLookMinPitch(),
+            this._getFreeLookMaxPitch()
+          );
+        }
       }
+      this._clampHidingAngles();
     }
 
     if (options?.immediate && this._mode === CAMERA_MODES.THIRD_PERSON) {
@@ -943,16 +1056,367 @@ export class CameraRig {
       this.config.targetHeight = state.targetHeight;
     }
 
+    this._fpHazardEyeOffsetY = 0;
     this._distanceTransitionActive = false;
     this._transitioning = false;
     this._transitionElapsed = 0;
     this._transitionFromMode = null;
     this._fpSettling = false;
     this._fpSettleElapsed = this._fpSettleDuration;
+    this._fpLastSpecialPose = Boolean(
+      this._hidingState?.active || this._arrivalCameraOffset?.active
+    );
+    this._clampHidingAngles();
     if (options.immediate !== false) {
       this.update(0, { immediate: true });
     }
     return this.getState();
+  }
+
+  _clampHidingAngles() {
+    const hs = this._hidingState;
+    if (!hs?.active) return;
+
+    const minPitch = Number.isFinite(hs.minPitch)
+      ? hs.minPitch
+      : this.config.minPitch;
+    const maxPitch = Number.isFinite(hs.maxPitch)
+      ? hs.maxPitch
+      : this.config.maxPitch;
+    const freeMinPitch = hs.tpFreeLookMinFloorY
+      ? Math.max(this._getFreeLookMinPitch(), -0.45)
+      : Math.max(this._getFreeLookMinPitch(), minPitch - 0.18);
+    const freeMaxPitch = hs.tpFreeLookMinFloorY
+      ? Math.min(this._getFreeLookMaxPitch(), 0.08)
+      : Math.min(this._getFreeLookMaxPitch(), maxPitch + 0.18);
+
+    if (hs.transitionOnly) {
+      if (
+        hs.tpInteriorFrontView &&
+        this.isFreeLookActive() &&
+        Number.isFinite(hs.wallYaw)
+      ) {
+        this._orbitPitch = clamp(this._orbitPitch, freeMinPitch, freeMaxPitch);
+        const orbitArc = Number.isFinite(hs.tpFreeLookOrbitArc)
+          ? hs.tpFreeLookOrbitArc
+          : Math.PI * 0.42;
+        const orbitDiff = Math.atan2(
+          Math.sin(this._orbitYaw - hs.wallYaw),
+          Math.cos(this._orbitYaw - hs.wallYaw)
+        );
+        this._orbitYaw = normalizeAngle(
+          hs.wallYaw + clamp(orbitDiff, -orbitArc, orbitArc)
+        );
+      }
+      return;
+    }
+
+    const fpMinPitch = Math.max(this.config.firstPersonMinPitch, minPitch);
+    const fpMaxPitch = Math.min(this.config.firstPersonMaxPitch, maxPitch);
+    this._fpPitch = clamp(this._fpPitch, fpMinPitch, fpMaxPitch);
+    this._followPitch = clamp(this._followPitch, minPitch, maxPitch);
+    this._orbitPitch = clamp(this._orbitPitch, freeMinPitch, freeMaxPitch);
+
+    if (Number.isFinite(hs.centerYaw) && Number.isFinite(hs.yawHalfArc)) {
+      const fpDiff = Math.atan2(
+        Math.sin(this._fpYaw - hs.centerYaw),
+        Math.cos(this._fpYaw - hs.centerYaw)
+      );
+      this._fpYaw = normalizeAngle(
+        hs.centerYaw + clamp(fpDiff, -hs.yawHalfArc, hs.yawHalfArc)
+      );
+
+      const followDiff = Math.atan2(
+        Math.sin(this._followYaw - hs.centerYaw),
+        Math.cos(this._followYaw - hs.centerYaw)
+      );
+      this._followYaw = normalizeAngle(
+        hs.centerYaw + clamp(followDiff, -hs.yawHalfArc, hs.yawHalfArc)
+      );
+
+      if (this.isFreeLookActive()) {
+        const orbitCenter =
+          hs.tpInteriorFrontView && Number.isFinite(hs.wallYaw)
+            ? hs.wallYaw
+            : hs.centerYaw;
+        const orbitDiff = Math.atan2(
+          Math.sin(this._orbitYaw - orbitCenter),
+          Math.cos(this._orbitYaw - orbitCenter)
+        );
+        const orbitArc = hs.tpInteriorFrontView
+          ? Number.isFinite(hs.tpFreeLookOrbitArc)
+            ? hs.tpFreeLookOrbitArc
+            : Math.PI * 0.42
+          : Math.min(Math.PI * 0.92, hs.yawHalfArc + 0.35);
+        this._orbitYaw = normalizeAngle(
+          orbitCenter + clamp(orbitDiff, -orbitArc, orbitArc)
+        );
+      } else if (!hs.tpInteriorFrontView) {
+        this._orbitYaw =
+          this._mode === CAMERA_MODES.FIRST_PERSON
+            ? this._fpYaw
+            : this._followYaw;
+      }
+    }
+  }
+
+  setHidingState(pose = null) {
+    if (this.isDisposed) return null;
+    if (!pose || !pose.active) {
+      return this.clearHidingState();
+    }
+    const wasTpFront = Boolean(this._hidingState?.tpInteriorFrontView);
+    const tpInteriorFrontView = Boolean(
+      pose.tpInteriorFrontView ||
+        pose.tpCrawlspaceFrontView ||
+        pose.tpMachineryFrontView ||
+        pose.tpStorageShelvesFrontView
+    );
+    this._hidingState = {
+      ...pose,
+      active: true,
+      tpInteriorFrontView,
+    };
+    if (
+      tpInteriorFrontView &&
+      !wasTpFront &&
+      Number.isFinite(this._hidingState.wallYaw)
+    ) {
+      this._orbitYaw = normalizeAngle(this._hidingState.wallYaw);
+      this._orbitPitch = clamp(
+        -0.14,
+        this._getFreeLookMinPitch(),
+        this._getFreeLookMaxPitch()
+      );
+    }
+    if (!this._hidingState.transitionOnly && Number.isFinite(this._hidingState.centerYaw)) {
+      this._fpYaw = normalizeAngle(this._hidingState.centerYaw);
+      this._followYaw = normalizeAngle(this._hidingState.centerYaw);
+    }
+    this._clampHidingAngles();
+    return this.getHidingState();
+  }
+
+  /**
+   * Zero-allocation in-place update of active hiding camera heights/distance
+   * during continuous vertical climbing/descending transitions.
+   */
+  updateHidingPoseHeights(
+    eyeHeight,
+    followHeight,
+    followDistance,
+    freeLookTargetHeight,
+    tpViewHeight,
+    tpViewTargetHeight,
+    tpViewDistance,
+    tpViewSideOffset,
+    fpEyeHeight,
+    fpForwardOffset
+  ) {
+    if (this.isDisposed || !this._hidingState?.active) return false;
+    if (Number.isFinite(eyeHeight)) {
+      this._hidingState.eyeHeight = eyeHeight;
+    }
+    if (Number.isFinite(followHeight)) {
+      this._hidingState.followHeight = followHeight;
+    }
+    if (Number.isFinite(followDistance)) {
+      this._hidingState.followDistance = followDistance;
+    }
+    if (Number.isFinite(freeLookTargetHeight)) {
+      this._hidingState.freeLookTargetHeight = freeLookTargetHeight;
+    }
+    if (Number.isFinite(tpViewHeight)) {
+      this._hidingState.tpViewHeight = tpViewHeight;
+    }
+    if (Number.isFinite(tpViewTargetHeight)) {
+      this._hidingState.tpViewTargetHeight = tpViewTargetHeight;
+    }
+    if (Number.isFinite(tpViewDistance)) {
+      this._hidingState.tpViewDistance = tpViewDistance;
+    }
+    if (Number.isFinite(tpViewSideOffset)) {
+      this._hidingState.tpViewSideOffset = tpViewSideOffset;
+    }
+    if (Number.isFinite(fpEyeHeight)) {
+      this._hidingState.fpEyeHeight = fpEyeHeight;
+    }
+    if (Number.isFinite(fpForwardOffset)) {
+      this._hidingState.fpForwardOffset = fpForwardOffset;
+    }
+    return true;
+  }
+
+  clearHidingState() {
+    if (this.isDisposed) return null;
+    const wasActive = Boolean(this._hidingState?.active);
+    this._hidingState = null;
+    if (wasActive && this._mode === CAMERA_MODES.FIRST_PERSON) {
+      this._fpSettling = true;
+      this._fpSettleElapsed = 0;
+    }
+    this._fpPitch = clamp(
+      this._fpPitch,
+      this.config.firstPersonMinPitch,
+      this.config.firstPersonMaxPitch
+    );
+    this._followPitch = clamp(
+      this._followPitch,
+      this.config.minPitch,
+      this.config.maxPitch
+    );
+    this._orbitPitch = clamp(
+      this._orbitPitch,
+      this._getFreeLookMinPitch(),
+      this._getFreeLookMaxPitch()
+    );
+    return null;
+  }
+
+  getHidingState() {
+    return this._hidingState ? { ...this._hidingState } : null;
+  }
+
+  /**
+   * Configures a zero-allocation arrival framing offset (used during scripted
+   * elevator/arrival handoff into normal gameplay).
+   */
+  setArrivalCameraPose(pose = null) {
+    if (this.isDisposed || !this._arrivalCameraOffset) return null;
+    if (!pose || !pose.active) {
+      return this.clearArrivalCameraPose();
+    }
+    const target = this._arrivalCameraOffset;
+    target.active = true;
+    target.backOffset = Number.isFinite(pose.backOffset)
+      ? Math.max(0, pose.backOffset)
+      : 0;
+    target.eyeOffsetY = Number.isFinite(pose.eyeOffsetY) ? pose.eyeOffsetY : 0;
+    target.pitchOffset = Number.isFinite(pose.pitchOffset) ? pose.pitchOffset : 0;
+    target.followDistanceCap = Number.isFinite(pose.followDistanceCap)
+      ? Math.max(0.45, pose.followDistanceCap)
+      : null;
+    target.shoulderWeight = Number.isFinite(pose.shoulderWeight)
+      ? clamp(pose.shoulderWeight, 0, 1)
+      : 1;
+    return this.getArrivalCameraPose();
+  }
+
+  clearArrivalCameraPose() {
+    if (!this._arrivalCameraOffset) return null;
+    const wasActive = Boolean(this._arrivalCameraOffset.active);
+    this._arrivalCameraOffset.active = false;
+    this._arrivalCameraOffset.backOffset = 0;
+    this._arrivalCameraOffset.eyeOffsetY = 0;
+    this._arrivalCameraOffset.pitchOffset = 0;
+    this._arrivalCameraOffset.followDistanceCap = null;
+    this._arrivalCameraOffset.shoulderWeight = 1;
+    if (wasActive && this._mode === CAMERA_MODES.FIRST_PERSON) {
+      this._fpSettling = true;
+      this._fpSettleElapsed = 0;
+    }
+    return null;
+  }
+
+  getArrivalCameraPose() {
+    if (!this._arrivalCameraOffset?.active) return null;
+    return { ...this._arrivalCameraOffset };
+  }
+
+  setFirstPersonHazardEyeOffset(offsetY = 0) {
+    if (this.isDisposed) return 0;
+    this._fpHazardEyeOffsetY = Number.isFinite(offsetY)
+      ? clamp(offsetY, -1.1, 0.2)
+      : 0;
+    return this._fpHazardEyeOffsetY;
+  }
+
+  getFirstPersonHazardEyeOffset() {
+    return this._fpHazardEyeOffsetY;
+  }
+
+  setLookDirection(yaw, pitch = undefined) {
+    if (this.isDisposed) return;
+    const preserveCupboardOrbit =
+      Boolean(this._hidingState?.active) &&
+      Boolean(this._hidingState?.tpInteriorFrontView) &&
+      Number.isFinite(this._hidingState?.wallYaw) &&
+      this._mode === CAMERA_MODES.THIRD_PERSON &&
+      this.isFreeLookActive();
+
+    if (Number.isFinite(yaw)) {
+      const normalizedYaw = normalizeAngle(yaw);
+      this._fpYaw = normalizedYaw;
+      this._followYaw = normalizedYaw;
+      if (preserveCupboardOrbit) {
+        this._orbitYaw = normalizeAngle(this._hidingState.wallYaw);
+      } else {
+        this._orbitYaw = normalizedYaw;
+      }
+    }
+    if (Number.isFinite(pitch)) {
+      this._fpPitch = clamp(
+        pitch,
+        this.config.firstPersonMinPitch,
+        this.config.firstPersonMaxPitch
+      );
+      this._followPitch = clamp(
+        pitch,
+        this.config.minPitch,
+        this.config.maxPitch
+      );
+      if (!preserveCupboardOrbit) {
+        this._orbitPitch = clamp(
+          pitch,
+          this._getFreeLookMinPitch(),
+          this._getFreeLookMaxPitch()
+        );
+      }
+    }
+    this._clampHidingAngles();
+  }
+
+  setCharacterYaw(yaw) {
+    if (this.isDisposed || !Number.isFinite(yaw)) return;
+    const normalizedYaw = normalizeAngle(yaw);
+    this._playerYaw = normalizedYaw;
+    if (this._mode === CAMERA_MODES.FIRST_PERSON) {
+      this._fpYaw = normalizedYaw;
+    } else if (!this.isFreeLookActive()) {
+      this._followYaw = normalizedYaw;
+    }
+    this._clampHidingAngles();
+  }
+
+  setWeaponAimWeight(weight = 0, options = null) {
+    if (this.isDisposed) return 0;
+    this._weaponAimWeight = Number.isFinite(weight) ? clamp(weight, 0, 1) : 0;
+    if (options && typeof options.reducedMotion === 'boolean') {
+      this._weaponAimReducedMotion = options.reducedMotion;
+    }
+    return this._weaponAimWeight;
+  }
+
+  getWeaponAimWeight() {
+    return this._weaponAimWeight;
+  }
+
+  setShakePitch(pitch = 0) {
+    if (this.isDisposed) return;
+    this._shakePitch = Number.isFinite(pitch) ? pitch : 0;
+  }
+
+  getShakePitch() {
+    return this._shakePitch;
+  }
+
+  setShakeRoll(roll = 0) {
+    if (this.isDisposed) return;
+    this._shakeRoll = Number.isFinite(roll) ? roll : 0;
+  }
+
+  getShakeRoll() {
+    return this._shakeRoll;
   }
 
   /**
@@ -991,6 +1455,7 @@ export class CameraRig {
           this.config.firstPersonMaxPitch
         );
       }
+      this._clampHidingAngles();
       return;
     }
 
@@ -1001,8 +1466,8 @@ export class CameraRig {
       if (dy !== 0) {
         this._orbitPitch = clamp(
           this._orbitPitch - dy * sensitivity,
-          this.config.minPitch,
-          this.config.maxPitch
+          this._getFreeLookMinPitch(),
+          this._getFreeLookMaxPitch()
         );
       }
     } else {
@@ -1017,6 +1482,7 @@ export class CameraRig {
         );
       }
     }
+    this._clampHidingAngles();
   }
 
   /**
@@ -1151,11 +1617,25 @@ export class CameraRig {
   }
 
   _computeSafeFollowOffsets(px, pz, forwardX, forwardZ, rightX, rightZ) {
-    const idealDist = Math.max(
+    const baseDist = Math.max(
       this.config.minOrbitDistance,
       this.config.followDistance
     );
-    const idealShoulder = this.config.shoulderOffset;
+    const adsAllowed =
+      !this._hidingState?.active &&
+      !this._arrivalCameraOffset?.active &&
+      this._weaponAimWeight > 1e-4;
+    const effectiveAds = adsAllowed
+      ? this._weaponAimWeight * (this._weaponAimReducedMotion ? 0.35 : 1.0)
+      : 0;
+    const idealDist =
+      effectiveAds > 1e-4
+        ? Math.max(0.72, baseDist * (1 - 0.18 * effectiveAds))
+        : baseDist;
+    const idealShoulder =
+      effectiveAds > 1e-4
+        ? this.config.shoulderOffset + 0.14 * effectiveAds
+        : this.config.shoulderOffset;
     const out = this._safeOffsets;
 
     if (!this._maze?.grid) {
@@ -1258,13 +1738,75 @@ export class CameraRig {
     const px = this._playerPos.x;
     const py = this._playerPos.y;
     const pz = this._playerPos.z;
-    const eyeHeight = this.config.eyeHeight;
-    const fpForwardOffset = this.config.firstPersonForwardOffset;
-    const fwdX = -Math.sin(this._fpYaw);
-    const fwdZ = -Math.cos(this._fpYaw);
-    const fpX = px + fwdX * fpForwardOffset;
-    const fpY = py + eyeHeight;
-    const fpZ = pz + fwdZ * fpForwardOffset;
+    const hidingPose = this._hidingState?.active ? this._hidingState : null;
+    const arrivalPose = this._arrivalCameraOffset?.active
+      ? this._arrivalCameraOffset
+      : null;
+
+    const effectiveEyeHeight =
+      hidingPose && Number.isFinite(hidingPose.fpEyeHeight)
+        ? hidingPose.fpEyeHeight
+        : hidingPose && Number.isFinite(hidingPose.eyeHeight)
+          ? hidingPose.eyeHeight
+          : this.config.eyeHeight;
+
+    let fpX = px;
+    let fpY = hidingPose?.tpInteriorFrontView
+      ? effectiveEyeHeight
+      : py + effectiveEyeHeight;
+    let fpZ = pz;
+
+    if (arrivalPose) {
+      const backOffset = arrivalPose.backOffset || 0;
+      if (backOffset > 1e-4) {
+        const fwdX = -Math.sin(this._fpYaw);
+        const fwdZ = -Math.cos(this._fpYaw);
+        const candX = px - fwdX * backOffset;
+        const candZ = pz - fwdZ * backOffset;
+        const clearFrac = this._maze?.grid
+          ? this._sweepClearFraction(
+              px,
+              pz,
+              candX,
+              candZ,
+              this.config.cameraCollisionRadius
+            )
+          : 1;
+        fpX = px + (candX - px) * clearFrac;
+        fpZ = pz + (candZ - pz) * clearFrac;
+      }
+      fpY += arrivalPose.eyeOffsetY || 0;
+    } else if (hidingPose) {
+      const hidingFpForwardOffset = Number.isFinite(hidingPose.fpForwardOffset)
+        ? hidingPose.fpForwardOffset
+        : 0;
+      if (hidingFpForwardOffset !== 0) {
+        const wallYaw = Number.isFinite(hidingPose.wallYaw)
+          ? hidingPose.wallYaw
+          : Number.isFinite(hidingPose.centerYaw)
+            ? hidingPose.centerYaw
+            : this._fpYaw;
+        // Spot local +Z points outward toward corridor opening: world (+sin(wallYaw), +cos(wallYaw)).
+        const outX = Math.sin(wallYaw);
+        const outZ = Math.cos(wallYaw);
+        fpX += outX * hidingFpForwardOffset;
+        fpZ += outZ * hidingFpForwardOffset;
+      }
+      if (this._fpHazardEyeOffsetY !== 0) {
+        fpY = Math.max(py + 0.35, fpY + this._fpHazardEyeOffsetY);
+      }
+    } else {
+      const fpForwardOffset = this.config.firstPersonForwardOffset;
+      if (fpForwardOffset !== 0) {
+        const fwdX = -Math.sin(this._fpYaw);
+        const fwdZ = -Math.cos(this._fpYaw);
+        fpX += fwdX * fpForwardOffset;
+        fpZ += fwdZ * fpForwardOffset;
+      }
+      if (this._fpHazardEyeOffsetY !== 0) {
+        fpY = Math.max(py + 0.35, fpY + this._fpHazardEyeOffsetY);
+      }
+    }
 
     if (typeof out.set === 'function') {
       out.set(fpX, fpY, fpZ);
@@ -1280,21 +1822,446 @@ export class CameraRig {
     const px = this._playerPos.x;
     const py = this._playerPos.y;
     const pz = this._playerPos.z;
+    const hidingPose = this._hidingState?.active ? this._hidingState : null;
+    const arrivalPose = this._arrivalCameraOffset?.active
+      ? this._arrivalCameraOffset
+      : null;
+
+    const effectiveEyeHeight =
+      hidingPose && Number.isFinite(hidingPose.eyeHeight)
+        ? hidingPose.eyeHeight
+        : this.config.eyeHeight;
+    const effectiveFollowHeight =
+      hidingPose && Number.isFinite(hidingPose.followHeight)
+        ? hidingPose.followHeight
+        : this.config.followHeight;
+    const effectiveFollowDistance =
+      hidingPose && Number.isFinite(hidingPose.followDistance)
+        ? hidingPose.followDistance
+        : this.config.followDistance;
+    const effectiveFreeLookTargetHeight =
+      hidingPose && Number.isFinite(hidingPose.freeLookTargetHeight)
+        ? hidingPose.freeLookTargetHeight
+        : this.config.freeLookTargetHeight;
+
+    const isFloorHatchTp =
+      this._mode === CAMERA_MODES.THIRD_PERSON &&
+      hidingPose?.spotType === 'floor_hatch';
+    const tpBaseY = isFloorHatchTp ? Math.max(0, py) : py;
 
     if (this._mode === CAMERA_MODES.FIRST_PERSON) {
-      this._currentFollowDistance = this.config.followDistance;
+      this._currentFollowDistance = effectiveFollowDistance;
       this._currentShoulderOffset = this.config.shoulderOffset;
       this._computeFirstPersonEyePosition(this._targetPos);
-      this._targetEuler.set(this._fpPitch, this._fpYaw, 0, 'YXZ');
+      let fpPitch = this._fpPitch;
+      if (arrivalPose) {
+        fpPitch = clamp(
+          fpPitch + (arrivalPose.pitchOffset || 0),
+          this.config.firstPersonMinPitch,
+          this.config.firstPersonMaxPitch
+        );
+      }
+      this._targetEuler.set(fpPitch, this._fpYaw, 0, 'YXZ');
+      this._targetQuat.setFromEuler(this._targetEuler);
+    } else if (this.isFreeLookActive()) {
+      const targetHeight = clamp(
+        Number.isFinite(effectiveFreeLookTargetHeight)
+          ? effectiveFreeLookTargetHeight
+          : 1.05,
+        0.35,
+        1.8
+      );
+      const pivotY = tpBaseY + targetHeight;
+
+      const cosPitch = Math.cos(this._orbitPitch);
+      const sinPitch = Math.sin(this._orbitPitch);
+      const sinYaw = Math.sin(this._orbitYaw);
+      const cosYaw = Math.cos(this._orbitYaw);
+
+      const rayX = sinYaw * cosPitch;
+      const rayY = -sinPitch;
+      const rayZ = cosYaw * cosPitch;
+
+      const uncappedDist = Math.max(0.5, effectiveFollowDistance);
+      const idealDist =
+        arrivalPose && Number.isFinite(arrivalPose.followDistanceCap)
+          ? Math.min(uncappedDist, Math.max(0.45, arrivalPose.followDistanceCap))
+          : uncappedDist;
+      const camRadius = this.config.cameraCollisionRadius;
+      const shaftElevOffset =
+        tpBaseY > 2.15
+          ? Math.max(0, tpBaseY - 0.06)
+          : tpBaseY < -0.15
+            ? tpBaseY
+            : 0;
+      const maxHeight =
+        tpBaseY > 2.15
+          ? this._getMaxThirdPersonHeight() + shaftElevOffset
+          : hidingPose && tpBaseY > 0
+            ? Math.min(
+                2.84,
+                Math.max(
+                  this._getMaxThirdPersonHeight(),
+                  this._getMaxThirdPersonHeight() + tpBaseY * 0.43,
+                  tpBaseY + 0.92
+                )
+              )
+            : this._getMaxThirdPersonHeight() + Math.max(0, shaftElevOffset);
+      const baseFreeFloorY = Number.isFinite(hidingPose?.tpFreeLookMinFloorY)
+        ? Math.max(this._getFreeLookMinY(), hidingPose.tpFreeLookMinFloorY)
+        : this._getFreeLookMinY();
+      const minFloorY = isFloorHatchTp
+        ? Math.max(0.42, baseFreeFloorY)
+        : tpBaseY < -0.15
+          ? tpBaseY + 0.16
+          : tpBaseY > 2.15
+            ? baseFreeFloorY + Math.max(0, tpBaseY - 0.06)
+            : hidingPose && tpBaseY > 0.15
+              ? baseFreeFloorY +
+                Math.min(1.05, Math.max(0, (tpBaseY - 0.15) * 0.52))
+              : baseFreeFloorY + (tpBaseY > 0.25 ? Math.max(0, tpBaseY - 0.06) : 0);
+
+      let safeDist = idealDist;
+      const minFrontFreeDist = hidingPose?.tpInteriorFrontView ? 0.52 : 0.35;
+      if (this._maze?.grid) {
+        if (rayY < -1e-4) {
+          const tFloor = Math.max(minFrontFreeDist, (minFloorY - pivotY) / rayY);
+          safeDist = Math.min(safeDist, tFloor);
+        } else if (rayY > 1e-4) {
+          const tCeil = Math.max(minFrontFreeDist, (maxHeight - pivotY) / rayY);
+          safeDist = Math.min(safeDist, tCeil);
+        }
+
+        const candX = px + rayX * safeDist;
+        const candZ = pz + rayZ * safeDist;
+        let sweepOriginX = px;
+        let sweepOriginZ = pz;
+        if (
+          hidingPose?.tpInteriorFrontView &&
+          Number.isFinite(hidingPose.wallYaw)
+        ) {
+          const outX = Math.sin(hidingPose.wallYaw);
+          const outZ = Math.cos(hidingPose.wallYaw);
+          if (rayX * outX + rayZ * outZ > 0.05) {
+            const spotCX = Number.isFinite(hidingPose.spotCenterX)
+              ? hidingPose.spotCenterX
+              : px;
+            const spotCZ = Number.isFinite(hidingPose.spotCenterZ)
+              ? hidingPose.spotCenterZ
+              : pz;
+            const playerOutDot = (px - spotCX) * outX + (pz - spotCZ) * outZ;
+            const sweepOriginAlongOut = Math.max(0.34, playerOutDot);
+            sweepOriginX = spotCX + outX * sweepOriginAlongOut;
+            sweepOriginZ = spotCZ + outZ * sweepOriginAlongOut;
+          }
+        }
+        const wallFrac = this._sweepClearFraction(
+          sweepOriginX,
+          sweepOriginZ,
+          candX,
+          candZ,
+          camRadius
+        );
+        const originDx = sweepOriginX - px;
+        const originDz = sweepOriginZ - pz;
+        const resolvedX = sweepOriginX + (candX - sweepOriginX) * wallFrac;
+        const resolvedZ = sweepOriginZ + (candZ - sweepOriginZ) * wallFrac;
+        const horizRayLen = Math.hypot(rayX, rayZ);
+        if (wallFrac < 1 && horizRayLen > 1e-4) {
+          const resolvedDist = Math.hypot(resolvedX - px, resolvedZ - pz);
+          safeDist = Math.max(
+            minFrontFreeDist,
+            Math.min(safeDist, resolvedDist / horizRayLen)
+          );
+        } else if (wallFrac < 1 && Math.hypot(originDx, originDz) < 1e-4) {
+          safeDist = Math.max(minFrontFreeDist, safeDist * wallFrac);
+        }
+      }
+      if (py > 2.15) {
+        const horizLen = Math.hypot(rayX, rayZ) * safeDist;
+        const maxShaftRadius = Math.max(0.45, 1.48 - camRadius);
+        if (horizLen > maxShaftRadius) {
+          safeDist *= maxShaftRadius / horizLen;
+        }
+      }
+
+      if (deltaSec <= 0) {
+        this._currentFollowDistance = safeDist;
+        this._distanceTransitionActive = false;
+      } else {
+        const shrinkRate = this._distanceTransitionActive
+          ? 11.0
+          : this.config.distanceShrinkRate;
+        const expandRate = this._distanceTransitionActive
+          ? 11.0
+          : this.config.distanceExpandRate;
+        const distRate =
+          safeDist < this._currentFollowDistance ? shrinkRate : expandRate;
+        const distAlpha = 1 - Math.exp(-distRate * deltaSec);
+        this._currentFollowDistance +=
+          (safeDist - this._currentFollowDistance) * distAlpha;
+        if (Math.abs(safeDist - this._currentFollowDistance) <= 0.01) {
+          this._distanceTransitionActive = false;
+        }
+      }
+      this._currentShoulderOffset = 0;
+
+      let activeDist = this._currentFollowDistance;
+      if (this._maze?.grid) {
+        if (rayY < -1e-4) {
+          const tFloor = Math.max(minFrontFreeDist, (minFloorY - pivotY) / rayY);
+          if (activeDist > tFloor) activeDist = tFloor;
+        } else if (rayY > 1e-4) {
+          const tCeil = Math.max(minFrontFreeDist, (maxHeight - pivotY) / rayY);
+          if (activeDist > tCeil) activeDist = tCeil;
+        }
+
+        let armOriginX = px;
+        let armOriginZ = pz;
+        if (
+          hidingPose?.tpInteriorFrontView &&
+          Number.isFinite(hidingPose.wallYaw)
+        ) {
+          const outX = Math.sin(hidingPose.wallYaw);
+          const outZ = Math.cos(hidingPose.wallYaw);
+          if (rayX * outX + rayZ * outZ > 0.05) {
+            const spotCX = Number.isFinite(hidingPose.spotCenterX)
+              ? hidingPose.spotCenterX
+              : px;
+            const spotCZ = Number.isFinite(hidingPose.spotCenterZ)
+              ? hidingPose.spotCenterZ
+              : pz;
+            const playerOutDot = (px - spotCX) * outX + (pz - spotCZ) * outZ;
+            const sweepOriginAlongOut = Math.max(0.34, playerOutDot);
+            armOriginX = spotCX + outX * sweepOriginAlongOut;
+            armOriginZ = spotCZ + outZ * sweepOriginAlongOut;
+          }
+        }
+        const armEndX = px + rayX * activeDist;
+        const armEndZ = pz + rayZ * activeDist;
+        const armClear = this._sweepClearFraction(
+          armOriginX,
+          armOriginZ,
+          armEndX,
+          armEndZ,
+          camRadius
+        );
+        if (armClear < 1) {
+          const horizRayLen = Math.hypot(rayX, rayZ);
+          if (armOriginX !== px || armOriginZ !== pz) {
+            const rx = armOriginX + (armEndX - armOriginX) * armClear;
+            const rz = armOriginZ + (armEndZ - armOriginZ) * armClear;
+            if (horizRayLen > 1e-4) {
+              activeDist = Math.max(
+                minFrontFreeDist,
+                Math.min(activeDist, Math.hypot(rx - px, rz - pz) / horizRayLen)
+              );
+            }
+          } else {
+            activeDist = Math.max(minFrontFreeDist, activeDist * armClear);
+          }
+        }
+      }
+      if (py > 2.15) {
+        const horizLen = Math.hypot(rayX, rayZ) * activeDist;
+        const maxShaftRadius = Math.max(0.45, 1.48 - camRadius);
+        if (horizLen > maxShaftRadius) {
+          activeDist *= maxShaftRadius / horizLen;
+        }
+      } else if (!isFloorHatchTp && py < -0.15) {
+        const candCamY = pivotY + rayY * activeDist;
+        if (candCamY < 0.12) {
+          const horizLen = Math.hypot(rayX, rayZ) * activeDist;
+          const maxPitRadius = 0.46;
+          if (horizLen > maxPitRadius) {
+            activeDist *= maxPitRadius / horizLen;
+          }
+        }
+      }
+      this._currentFollowDistance = activeDist;
+
+      const camX = px + rayX * activeDist;
+      const camY = clamp(pivotY + rayY * activeDist, minFloorY, maxHeight);
+      const camZ = pz + rayZ * activeDist;
+
+      this._targetPos.set(camX, camY, camZ);
+      this._targetLookAt.set(px, pivotY, pz);
+
+      this._targetEuler.set(this._orbitPitch, this._orbitYaw, 0, 'YXZ');
       this._targetQuat.setFromEuler(this._targetEuler);
     } else if (
-      this._thirdPersonMode === THIRD_PERSON_CAMERA_MODES.CHARACTER_FOLLOW
+      hidingPose?.tpInteriorFrontView &&
+      Number.isFinite(hidingPose.wallYaw)
     ) {
+      // Corridor front vantage for interior hiding spots: frame from open corridor looking inward.
+      const wallYaw = hidingPose.wallYaw;
+      const outX = Math.sin(wallYaw);
+      const outZ = Math.cos(wallYaw);
+      const tanX = Math.cos(wallYaw);
+      const tanZ = -Math.sin(wallYaw);
+
+      const camRadius = this.config.cameraCollisionRadius;
+      const maxHeight = this._getMaxThirdPersonHeight();
+      const minFollowFloorY = 0.42;
+      const idealDist = Number.isFinite(hidingPose.tpViewDistance)
+        ? hidingPose.tpViewDistance
+        : 1.52;
+      const baseSide = Number.isFinite(hidingPose.tpViewSideOffset)
+        ? hidingPose.tpViewSideOffset
+        : 0.36;
+      const yawDiff = hidingPose.transitionOnly
+        ? 0
+        : clamp(
+            Math.atan2(
+              Math.sin(this._followYaw - (hidingPose.centerYaw ?? 0)),
+              Math.cos(this._followYaw - (hidingPose.centerYaw ?? 0))
+            ),
+            -0.45,
+            0.45
+          );
+      const idealSide = baseSide - yawDiff * 0.42;
+
+      const spotCX = Number.isFinite(hidingPose.spotCenterX)
+        ? hidingPose.spotCenterX
+        : px;
+      const spotCZ = Number.isFinite(hidingPose.spotCenterZ)
+        ? hidingPose.spotCenterZ
+        : pz;
+      const playerOutDot = (px - spotCX) * outX + (pz - spotCZ) * outZ;
+      const sweepOriginAlongOut = Math.max(0.34, playerOutDot);
+      const doorOriginX = spotCX + outX * sweepOriginAlongOut;
+      const doorOriginZ = spotCZ + outZ * sweepOriginAlongOut;
+      const idealCamX = px + outX * idealDist + tanX * idealSide;
+      const idealCamZ = pz + outZ * idealDist + tanZ * idealSide;
+
+      let safeDist = idealDist;
+      let safeSide = idealSide;
+      if (this._maze?.grid) {
+        const fullFrac = this._sweepClearFraction(
+          doorOriginX,
+          doorOriginZ,
+          idealCamX,
+          idealCamZ,
+          camRadius
+        );
+        if (fullFrac < 0.999) {
+          const centerCamX = px + outX * idealDist;
+          const centerCamZ = pz + outZ * idealDist;
+          const centerFrac = this._sweepClearFraction(
+            doorOriginX,
+            doorOriginZ,
+            centerCamX,
+            centerCamZ,
+            camRadius
+          );
+          if (centerFrac > fullFrac) {
+            const rx = doorOriginX + (centerCamX - doorOriginX) * centerFrac;
+            const rz = doorOriginZ + (centerCamZ - doorOriginZ) * centerFrac;
+            safeDist = Math.max(0.45, (rx - px) * outX + (rz - pz) * outZ);
+            safeSide = idealSide * Math.max(0, fullFrac * 0.65);
+          } else {
+            const rx = doorOriginX + (idealCamX - doorOriginX) * fullFrac;
+            const rz = doorOriginZ + (idealCamZ - doorOriginZ) * fullFrac;
+            safeDist = Math.max(0.45, (rx - px) * outX + (rz - pz) * outZ);
+            safeSide = (rx - px) * tanX + (rz - pz) * tanZ;
+          }
+        }
+      }
+
+      if (deltaSec <= 0) {
+        this._currentFollowDistance = safeDist;
+        this._currentShoulderOffset = safeSide;
+        this._distanceTransitionActive = false;
+      } else {
+        const dampAlpha = 1 - Math.exp(-12.0 * deltaSec);
+        this._currentFollowDistance +=
+          (safeDist - this._currentFollowDistance) * dampAlpha;
+        this._currentShoulderOffset +=
+          (safeSide - this._currentShoulderOffset) * dampAlpha;
+      }
+
+      let camX =
+        px +
+        outX * this._currentFollowDistance +
+        tanX * this._currentShoulderOffset;
+      let camZ =
+        pz +
+        outZ * this._currentFollowDistance +
+        tanZ * this._currentShoulderOffset;
+
+      if (this._maze?.grid) {
+        const verifyFrac = this._sweepClearFraction(
+          doorOriginX,
+          doorOriginZ,
+          camX,
+          camZ,
+          camRadius
+        );
+        if (verifyFrac < 1) {
+          camX = doorOriginX + (camX - doorOriginX) * verifyFrac;
+          camZ = doorOriginZ + (camZ - doorOriginZ) * verifyFrac;
+        }
+      }
+
+      const viewHeight = Number.isFinite(hidingPose.tpViewHeight)
+        ? hidingPose.tpViewHeight
+        : 1.32;
+      const camY = clamp(
+        py + viewHeight - Math.sin(this._followPitch) * 0.25,
+        minFollowFloorY,
+        maxHeight
+      );
+      this._targetPos.set(camX, camY, camZ);
+
+      const targetY = clamp(
+        py +
+          (Number.isFinite(hidingPose.tpViewTargetHeight)
+            ? hidingPose.tpViewTargetHeight
+            : 0.88),
+        py < -0.15 ? py + 0.15 : 0.35,
+        maxHeight
+      );
+      this._targetLookAt.set(px, targetY, pz);
+      this._lookMatrix.lookAt(this._targetPos, this._targetLookAt, this._up);
+      this._targetQuat.setFromRotationMatrix(this._lookMatrix);
+    } else {
       const forwardX = -Math.sin(this._followYaw);
       const forwardZ = -Math.cos(this._followYaw);
       const rightX = Math.cos(this._followYaw);
       const rightZ = -Math.sin(this._followYaw);
       const camRadius = this.config.cameraCollisionRadius;
+
+      const shaftElevOffset =
+        tpBaseY > 2.15
+          ? Math.max(0, tpBaseY - 0.06)
+          : hidingPose && tpBaseY > 0.15
+            ? Math.min(1.05, Math.max(0, (tpBaseY - 0.15) * 0.52))
+            : tpBaseY > 0.25
+              ? Math.max(0, tpBaseY - 0.06)
+              : 0;
+      const maxHeight =
+        tpBaseY > 2.15
+          ? this._getMaxThirdPersonHeight() + shaftElevOffset
+          : hidingPose && tpBaseY > 0
+            ? Math.min(
+                2.84,
+                Math.max(
+                  this._getMaxThirdPersonHeight(),
+                  this._getMaxThirdPersonHeight() + tpBaseY * 0.43,
+                  tpBaseY + 0.92
+                )
+              )
+            : this._getMaxThirdPersonHeight() + shaftElevOffset;
+      const minFollowFloorY = isFloorHatchTp
+        ? 0.42
+        : tpBaseY < -0.15
+          ? tpBaseY + 0.2
+          : 0.35 + shaftElevOffset;
+      const minLookFloorY = isFloorHatchTp
+        ? 0.2
+        : tpBaseY < -0.15
+          ? tpBaseY + 0.15
+          : 0.2 + shaftElevOffset;
 
       const safeOffsets = this._computeSafeFollowOffsets(
         px,
@@ -1304,6 +2271,23 @@ export class CameraRig {
         rightX,
         rightZ
       );
+      if (hidingPose) {
+        safeOffsets.followDistance = Math.min(
+          safeOffsets.followDistance,
+          effectiveFollowDistance
+        );
+      }
+      if (arrivalPose) {
+        if (Number.isFinite(arrivalPose.followDistanceCap)) {
+          safeOffsets.followDistance = Math.min(
+            safeOffsets.followDistance,
+            Math.max(0.45, arrivalPose.followDistanceCap)
+          );
+        }
+        if (Number.isFinite(arrivalPose.shoulderWeight)) {
+          safeOffsets.shoulderOffset *= clamp(arrivalPose.shoulderWeight, 0, 1);
+        }
+      }
 
       if (deltaSec <= 0) {
         this._currentFollowDistance = safeOffsets.followDistance;
@@ -1360,13 +2344,24 @@ export class CameraRig {
           this._currentShoulderOffset *= armClear;
         }
       }
+      if (tpBaseY > 2.15) {
+        const offX = camX - px;
+        const offZ = camZ - pz;
+        const horizLen = Math.hypot(offX, offZ);
+        const maxShaftRadius = Math.max(0.45, 1.48 - camRadius);
+        if (horizLen > maxShaftRadius) {
+          const clampScale = maxShaftRadius / horizLen;
+          camX = px + offX * clampScale;
+          camZ = pz + offZ * clampScale;
+        }
+      }
 
       const camY = clamp(
-        py +
-          this.config.followHeight -
+        tpBaseY +
+          effectiveFollowHeight -
           Math.sin(this._followPitch) * (this._currentFollowDistance * 0.45),
-        this.config.minFloorY + 0.13,
-        this.config.maxCameraHeight
+        minFollowFloorY,
+        maxHeight
       );
       this._targetPos.set(camX, camY, camZ);
 
@@ -1386,83 +2381,16 @@ export class CameraRig {
       const lookZ = pz + (idealLookZ - pz) * lookClear;
       const effectiveLookAhead = lookAheadDistance * lookClear;
       const lookY = clamp(
-        py +
-          this.config.targetHeight * 1.25 +
+        tpBaseY +
+          effectiveEyeHeight * 0.8 +
           Math.sin(this._followPitch) * (effectiveLookAhead * 0.6),
-        this.config.minFloorY,
-        this.config.maxCameraHeight
+        minLookFloorY,
+        maxHeight
       );
       this._targetLookAt.set(lookX, lookY, lookZ);
 
       this._lookMatrix.lookAt(this._targetPos, this._targetLookAt, this._up);
       this._targetQuat.setFromRotationMatrix(this._lookMatrix);
-    } else {
-      const pivotY = clamp(
-        py + this.config.targetHeight,
-        this.config.minFloorY + 0.1,
-        this.config.maxCameraHeight - 0.1
-      );
-
-      const cosPitch = Math.cos(this._orbitPitch);
-      const sinPitch = Math.sin(this._orbitPitch);
-      const sinYaw = Math.sin(this._orbitYaw);
-      const cosYaw = Math.cos(this._orbitYaw);
-
-      // Forward vector from camera toward player target; orbit ray is -forward.
-      const rayX = sinYaw * cosPitch;
-      const rayY = -sinPitch;
-      const rayZ = cosYaw * cosPitch;
-
-      const idealDist = this.config.followDistance;
-      const safeDist = this._computeSafeOrbitDistance(
-        px,
-        pivotY,
-        pz,
-        rayX,
-        rayY,
-        rayZ,
-        idealDist
-      );
-
-      if (deltaSec <= 0) {
-        this._currentFollowDistance = safeDist;
-        this._distanceTransitionActive = false;
-      } else {
-        const shrinkRate = this._distanceTransitionActive
-          ? 11.0
-          : this.config.distanceShrinkRate;
-        const expandRate = this._distanceTransitionActive
-          ? 11.0
-          : this.config.distanceExpandRate;
-        const distRate =
-          safeDist < this._currentFollowDistance ? shrinkRate : expandRate;
-        const distAlpha = 1 - Math.exp(-distRate * deltaSec);
-        this._currentFollowDistance +=
-          (safeDist - this._currentFollowDistance) * distAlpha;
-        if (Math.abs(safeDist - this._currentFollowDistance) <= 0.01) {
-          this._distanceTransitionActive = false;
-        }
-      }
-
-      // Re-clamp active distance against immediate floor/ceiling/wall constraints
-      // so sudden swipes toward a wall never momentarily penetrate geometry.
-      const activeDist = Math.min(this._currentFollowDistance, safeDist);
-      this._currentFollowDistance = activeDist;
-
-      const camX = px + rayX * activeDist;
-      const camY = clamp(
-        pivotY + rayY * activeDist,
-        this.config.minFloorY,
-        this.config.maxCameraHeight
-      );
-      const camZ = pz + rayZ * activeDist;
-
-      this._targetPos.set(camX, camY, camZ);
-      this._targetLookAt.set(px, pivotY, pz);
-
-      // Pole-safe YXZ Euler orientation pointing directly along forward toward target.
-      this._targetEuler.set(this._orbitPitch, this._orbitYaw, 0, 'YXZ');
-      this._targetQuat.setFromEuler(this._targetEuler);
     }
 
     if (this._transitioning && deltaSec > 0) {
@@ -1494,6 +2422,12 @@ export class CameraRig {
         this._transitionFromMode = null;
       }
     }
+
+    if (this._shakePitch !== 0 || this._shakeRoll !== 0) {
+      this._shakeEuler.set(this._shakePitch, 0, this._shakeRoll, 'YXZ');
+      this._shakeQuat.setFromEuler(this._shakeEuler);
+      this._targetQuat.multiply(this._shakeQuat);
+    }
   }
 
   /**
@@ -1510,12 +2444,17 @@ export class CameraRig {
 
     this._computeTargetPose(immediate ? 0 : dt);
 
+    const isSpecialFpPose = Boolean(
+      this._hidingState?.active || this._arrivalCameraOffset?.active
+    );
+
     if (immediate) {
       this._transitioning = false;
       this._transitionElapsed = 0;
       this._transitionFromMode = null;
       this._fpSettling = false;
       this._fpSettleElapsed = this._fpSettleDuration;
+      this._fpLastSpecialPose = isSpecialFpPose;
       this.camera.position.copy(this._targetPos);
       this.camera.quaternion.copy(this._targetQuat);
       return;
@@ -1528,7 +2467,16 @@ export class CameraRig {
     const posAlpha = posRate <= 0 ? 1 : 1 - Math.exp(-posRate * dt);
     const rotAlpha = rotRate <= 0 ? 1 : 1 - Math.exp(-rotRate * dt);
 
-    if (this._mode === CAMERA_MODES.FIRST_PERSON && !this._transitioning) {
+    if (
+      this._mode === CAMERA_MODES.FIRST_PERSON &&
+      !this._transitioning &&
+      !isSpecialFpPose
+    ) {
+      if (this._fpLastSpecialPose && !this._fpSettling) {
+        this._fpSettling = true;
+        this._fpSettleElapsed = 0;
+      }
+
       const settleDur =
         Number.isFinite(this.config.firstPersonSettleDuration) &&
         this.config.firstPersonSettleDuration > 0
@@ -1573,32 +2521,146 @@ export class CameraRig {
       }
     } else {
       this.camera.position.lerp(this._targetPos, posAlpha);
+    }
+    this._fpLastSpecialPose = isSpecialFpPose;
 
-      // Hard post-lerp safety verification in third-person (and TP transitions):
-      // keep camera strictly above floor, below ceiling/vents, and outside solid walls.
-      if (this._mode === CAMERA_MODES.THIRD_PERSON) {
-        this.camera.position.y = clamp(
-          this.camera.position.y,
-          this.config.minFloorY,
-          this.config.maxCameraHeight
-        );
+    // Hard post-lerp safety verification in third-person:
+    // keep camera strictly above floor, below ceiling/vents, and outside solid walls.
+    if (this._mode === CAMERA_MODES.THIRD_PERSON) {
+      const py = this._playerPos.y;
+      const hidingPose = this._hidingState?.active ? this._hidingState : null;
+      const isFloorHatchTp = hidingPose?.spotType === 'floor_hatch';
+      const tpBaseY = isFloorHatchTp ? Math.max(0, py) : py;
+      const shaftElevOffset =
+        tpBaseY > 2.15
+          ? Math.max(0, tpBaseY - 0.06)
+          : hidingPose && tpBaseY > 0.25
+            ? Math.min(1.05, Math.max(0, tpBaseY * 0.48))
+            : tpBaseY > 0.25
+              ? Math.max(0, tpBaseY - 0.06)
+              : 0;
+      const maxHeight =
+        tpBaseY > 2.15
+          ? this._getMaxThirdPersonHeight() + shaftElevOffset
+          : hidingPose && tpBaseY > 0.45
+            ? Math.min(
+                2.84,
+                Math.max(this._getMaxThirdPersonHeight(), tpBaseY + 0.92)
+              )
+            : this._getMaxThirdPersonHeight() + shaftElevOffset;
 
+      if (this.isFreeLookActive()) {
         if (this._maze?.grid) {
-          const px = this._playerPos.x;
-          const pz = this._playerPos.z;
+          const baseFreeFloorY = Number.isFinite(hidingPose?.tpFreeLookMinFloorY)
+            ? Math.max(this._getFreeLookMinY(), hidingPose.tpFreeLookMinFloorY)
+            : this._getFreeLookMinY();
+          const minFloorY = isFloorHatchTp
+            ? Math.max(0.42, baseFreeFloorY)
+            : tpBaseY < -0.15
+              ? tpBaseY + 0.16
+              : baseFreeFloorY + shaftElevOffset;
+          this.camera.position.y = clamp(
+            this.camera.position.y,
+            minFloorY,
+            maxHeight
+          );
+          const camRadius = this.config.cameraCollisionRadius;
+          let sweepX = this._playerPos.x;
+          let sweepZ = this._playerPos.z;
+          if (
+            hidingPose?.tpInteriorFrontView &&
+            Number.isFinite(hidingPose.wallYaw)
+          ) {
+            const outX = Math.sin(hidingPose.wallYaw);
+            const outZ = Math.cos(hidingPose.wallYaw);
+            const relX = this.camera.position.x - this._playerPos.x;
+            const relZ = this.camera.position.z - this._playerPos.z;
+            if (relX * outX + relZ * outZ > 0.05) {
+              sweepX =
+                (Number.isFinite(hidingPose.spotCenterX)
+                  ? hidingPose.spotCenterX
+                  : this._playerPos.x) +
+                outX * 0.34;
+              sweepZ =
+                (Number.isFinite(hidingPose.spotCenterZ)
+                  ? hidingPose.spotCenterZ
+                  : this._playerPos.z) +
+                outZ * 0.34;
+            }
+          }
           const camClear = this._sweepClearFraction(
-            px,
-            pz,
+            sweepX,
+            sweepZ,
             this.camera.position.x,
             this.camera.position.z,
-            this.config.cameraCollisionRadius
+            camRadius
           );
           if (camClear < 1) {
             this.camera.position.x =
-              px + (this.camera.position.x - px) * camClear;
+              sweepX + (this.camera.position.x - sweepX) * camClear;
             this.camera.position.z =
-              pz + (this.camera.position.z - pz) * camClear;
+              sweepZ + (this.camera.position.z - sweepZ) * camClear;
           }
+        }
+      } else {
+        const minFollowFloorY = isFloorHatchTp
+          ? 0.42
+          : tpBaseY < -0.15
+            ? tpBaseY + 0.2
+            : 0.35 + shaftElevOffset;
+        this.camera.position.y = clamp(
+          this.camera.position.y,
+          minFollowFloorY,
+          maxHeight
+        );
+        if (this._maze?.grid) {
+          const camRadius = this.config.cameraCollisionRadius;
+          let sweepX = this._playerPos.x;
+          let sweepZ = this._playerPos.z;
+          if (
+            hidingPose?.tpInteriorFrontView &&
+            Number.isFinite(hidingPose.wallYaw)
+          ) {
+            const outX = Math.sin(hidingPose.wallYaw);
+            const outZ = Math.cos(hidingPose.wallYaw);
+            const spotCX = Number.isFinite(hidingPose.spotCenterX)
+              ? hidingPose.spotCenterX
+              : this._playerPos.x;
+            const spotCZ = Number.isFinite(hidingPose.spotCenterZ)
+              ? hidingPose.spotCenterZ
+              : this._playerPos.z;
+            const playerOutDot =
+              (this._playerPos.x - spotCX) * outX +
+              (this._playerPos.z - spotCZ) * outZ;
+            const sweepOriginAlongOut = Math.max(0.34, playerOutDot);
+            sweepX = spotCX + outX * sweepOriginAlongOut;
+            sweepZ = spotCZ + outZ * sweepOriginAlongOut;
+          }
+          const camClear = this._sweepClearFraction(
+            sweepX,
+            sweepZ,
+            this.camera.position.x,
+            this.camera.position.z,
+            camRadius
+          );
+          if (camClear < 1) {
+            this.camera.position.x =
+              sweepX + (this.camera.position.x - sweepX) * camClear;
+            this.camera.position.z =
+              sweepZ + (this.camera.position.z - sweepZ) * camClear;
+          }
+        }
+      }
+      if (this._playerPos.y > 2.15) {
+        const camRadius = this.config.cameraCollisionRadius;
+        const maxShaftRadius = Math.max(0.45, 1.48 - camRadius);
+        const offX = this.camera.position.x - this._playerPos.x;
+        const offZ = this.camera.position.z - this._playerPos.z;
+        const horizLen = Math.hypot(offX, offZ);
+        if (horizLen > maxShaftRadius) {
+          const clampScale = maxShaftRadius / horizLen;
+          this.camera.position.x = this._playerPos.x + offX * clampScale;
+          this.camera.position.z = this._playerPos.z + offZ * clampScale;
         }
       }
     }
@@ -1619,6 +2681,9 @@ export class CameraRig {
     this._transitionFromMode = null;
     this._fpSettling = false;
     this._fpSettleElapsed = this._fpSettleDuration;
+    this._fpLastSpecialPose = Boolean(
+      this._hidingState?.active || this._arrivalCameraOffset?.active
+    );
     this.update(0, { immediate: true });
   }
 
@@ -1630,11 +2695,21 @@ export class CameraRig {
     this.isDisposed = true;
     this.camera = null;
     this._maze = null;
+    this._hidingState = null;
+    this._arrivalCameraOffset = null;
+    this._fpHazardEyeOffsetY = 0;
+    this._shakePitch = 0;
+    this._shakeRoll = 0;
+    this._weaponAimWeight = 0;
+    this._weaponAimReducedMotion = false;
     this._playerPos = null;
     this._targetPos = null;
     this._targetLookAt = null;
     this._targetEuler = null;
     this._targetQuat = null;
+    this._shakeEuler = null;
+    this._shakeQuat = null;
+    this._rollAxis = null;
     this._lookMatrix = null;
     this._up = null;
     this._transitionFromMode = null;

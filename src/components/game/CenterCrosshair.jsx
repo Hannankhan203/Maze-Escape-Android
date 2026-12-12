@@ -18,6 +18,9 @@ import {
  * Strictly `pointerEvents="none"` so touch-look dragging across the center-right
  * viewport is never intercepted. Visually reflects:
  *   - NORMAL: subtle contrast-backed center dot
+ *   - VALID_TARGET: teal/cyan highlight dot + interaction prompt caption
+ *   - CARRYING: emerald highlight dot + carrying/placing caption
+ *   - INVALID_PLACEMENT: crimson dot + blocked-action caption
  *   - WEAPON_READY: 4-tick tactical reticle + center pip
  *   - WEAPON_AIMING: tightened ADS focus sight
  *   - WEAPON_NEEDS_RELOAD: amber warning reticle + concise RELOAD / RELOADING... caption
@@ -49,6 +52,8 @@ export default function CenterCrosshair({
   const isReady = targetState === CROSSHAIR_TARGET_STATES.WEAPON_READY;
   const isNeedsReload =
     targetState === CROSSHAIR_TARGET_STATES.WEAPON_NEEDS_RELOAD;
+  const isValidTarget = targetState === CROSSHAIR_TARGET_STATES.VALID_TARGET;
+  const isCarrying = targetState === CROSSHAIR_TARGET_STATES.CARRYING;
   const isInvalid =
     targetState === CROSSHAIR_TARGET_STATES.INVALID_PLACEMENT;
   const isWeaponReticle = isAiming || isReady || isNeedsReload;
@@ -75,11 +80,15 @@ export default function CenterCrosshair({
       ? styles.pipWarning
       : isInvalid
         ? styles.pipDanger
-        : isReady
-          ? isEmptyClip
-            ? styles.pipDimmed
-            : styles.pipReady
-          : styles.pipNormal;
+        : isValidTarget
+          ? styles.pipValidTarget
+          : isCarrying
+            ? styles.pipCarrying
+            : isReady
+              ? isEmptyClip
+                ? styles.pipDimmed
+                : styles.pipReady
+              : styles.pipNormal;
 
   const hintLabel = feedback.hintText || feedback.hintKey || null;
 
@@ -154,18 +163,27 @@ export default function CenterCrosshair({
               ? styles.hintBadgeWarning
               : isInvalid
                 ? styles.hintBadgeDanger
-                : null,
+                : isValidTarget
+                  ? styles.hintBadgeValidTarget
+                  : isCarrying
+                    ? styles.hintBadgeCarrying
+                    : null,
           ]}
           testID={`${testID}-hint`}
         >
           <Text
+            numberOfLines={1}
             style={[
               styles.hintText,
               isNeedsReload
                 ? styles.hintTextWarning
                 : isInvalid
                   ? styles.hintTextDanger
-                  : null,
+                  : isValidTarget
+                    ? styles.hintTextValidTarget
+                    : isCarrying
+                      ? styles.hintTextCarrying
+                      : null,
             ]}
           >
             {hintLabel}
@@ -202,6 +220,16 @@ const styles = StyleSheet.create({
     width: 5,
     height: 5,
     backgroundColor: 'rgba(241, 245, 249, 0.72)',
+  },
+  pipValidTarget: {
+    width: 6,
+    height: 6,
+    backgroundColor: COLORS.cyan,
+  },
+  pipCarrying: {
+    width: 6,
+    height: 6,
+    backgroundColor: COLORS.exitGlow,
   },
   pipReady: {
     width: 5,
@@ -252,6 +280,14 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: COLORS.borderActive,
   },
+  hintBadgeValidTarget: {
+    borderColor: COLORS.infoBorder,
+    backgroundColor: 'rgba(8, 28, 36, 0.86)',
+  },
+  hintBadgeCarrying: {
+    borderColor: COLORS.successBorder,
+    backgroundColor: 'rgba(8, 28, 22, 0.86)',
+  },
   hintBadgeWarning: {
     borderColor: COLORS.warningBorder,
     backgroundColor: 'rgba(24, 18, 10, 0.86)',
@@ -267,6 +303,12 @@ const styles = StyleSheet.create({
     letterSpacing: 1.1,
     color: COLORS.textPrimary,
     includeFontPadding: false,
+  },
+  hintTextValidTarget: {
+    color: COLORS.infoText,
+  },
+  hintTextCarrying: {
+    color: COLORS.successText,
   },
   hintTextWarning: {
     color: COLORS.playerGlow,

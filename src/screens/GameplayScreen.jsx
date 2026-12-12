@@ -104,11 +104,24 @@ export default function GameplayScreen({
   const { width: windowWidth } = useWindowDimensions();
   const settingsContext = useSettingsOptional();
 
-  const [cameraMode, setCameraMode] = useState(DEFAULT_CAMERA_MODE);
+  const persistedCameraMode = normalizeCameraMode(
+    settingsContext?.gameplay?.cameraMode,
+    DEFAULT_CAMERA_MODE
+  );
+  const [cameraMode, setCameraMode] = useState(() => persistedCameraMode);
+  const cameraModeRef = useRef(cameraMode);
+  cameraModeRef.current = cameraMode;
+  const persistedCameraModeRef = useRef(persistedCameraMode);
+  const prevPersistedCameraModeRef = useRef(persistedCameraMode);
+  persistedCameraModeRef.current = persistedCameraMode;
+  const updateSettingFnRef = useRef(settingsContext?.updateSetting || null);
+  updateSettingFnRef.current = settingsContext?.updateSetting || null;
+
   const [isPauseMenuOpen, setIsPauseMenuOpen] = useState(false);
   const [isSprintPressed, setIsSprintPressed] = useState(false);
   const [staminaHud, setStaminaHud] = useState(() => buildStaminaHudSnapshot());
   const [weaponHud, setWeaponHud] = useState(() => buildInitialWeaponHud());
+  const [specialCameraState, setSpecialCameraState] = useState(null);
   const [weaponFeedbackMessage, setWeaponFeedbackMessage] = useState(null);
   const [isAppActive, setIsAppActive] = useState(
     () => !AppState.currentState || AppState.currentState === 'active'
@@ -551,6 +564,25 @@ export default function GameplayScreen({
     setWeaponHud(nextWeaponSnapshot);
   }, []);
 
+  const handleSpecialCameraStateChange = useCallback((nextSpecialState) => {
+    setSpecialCameraState(
+      nextSpecialState && typeof nextSpecialState === 'object'
+        ? nextSpecialState
+        : null
+    );
+  }, []);
+
+  const handleViewportCameraModeChange = useCallback((nextMode) => {
+    const normalized = normalizeCameraMode(nextMode, DEFAULT_CAMERA_MODE);
+    setCameraMode(normalized);
+    if (
+      updateSettingFnRef.current &&
+      persistedCameraModeRef.current !== normalized
+    ) {
+      updateSettingFnRef.current('gameplay', 'cameraMode', normalized);
+    }
+  }, []);
+
   const handleWeaponFeedback = useCallback((feedback) => {
     if (!feedback || typeof feedback !== 'object') {
       return;
@@ -558,6 +590,10 @@ export default function GameplayScreen({
     let nextMessage = null;
     if (feedback.type === FLARE_FEEDBACK_TYPES.BLOCKED_BY_WALL) {
       nextMessage = 'MUZZLE BLOCKED';
+    } else if (feedback.type === FLARE_FEEDBACK_TYPES.BLOCKED_HIDING) {
+      nextMessage = 'UNAVAILABLE WHILE HIDING';
+    } else if (feedback.type === FLARE_FEEDBACK_TYPES.BLOCKED_HAZARD) {
+      nextMessage = 'HANDS BUSY';
     } else if (feedback.type === FLARE_FEEDBACK_TYPES.EMPTY) {
       nextMessage = 'NO FLARES LEFT';
     } else if (feedback.type === FLARE_FEEDBACK_TYPES.NEEDS_RELOAD) {
@@ -585,6 +621,7 @@ export default function GameplayScreen({
     touchRouter.resetAll();
     resetAllControlInputs();
     clearWeaponFeedback();
+    setSpecialCameraState(null);
     setStaminaHud(buildStaminaHudSnapshot());
     setWeaponHud(buildInitialWeaponHud());
   }, [clearWeaponFeedback, resetAllControlInputs, touchRouter]);
@@ -594,6 +631,7 @@ export default function GameplayScreen({
       touchRouter.resetAll();
       resetAllControlInputs();
       clearWeaponFeedback();
+      setSpecialCameraState(null);
       setStaminaHud(buildStaminaHudSnapshot());
       setWeaponHud(buildInitialWeaponHud());
       if (typeof onViewportError === 'function') {
@@ -711,13 +749,56 @@ export default function GameplayScreen({
     }
   }, [isTransitioning]);
 
+  useEffect(() => {
+    if (prevPersistedCameraModeRef.current === persistedCameraMode) {
+      return;
+    }
+    prevPersistedCameraModeRef.current = persistedCameraMode;
+
+    if (cameraModeRef.current === persistedCameraMode) {
+      return;
+    }
+
+    const bridge = viewportBridgeRef.current;
+    if (!bridge || typeof bridge.setCameraMode !== 'function') {
+      setCameraMode(persistedCameraMode);
+      return;
+    }
+
+    bridge.setWeaponAiming?.(false);
+    const activeMode = bridge.setCameraMode(persistedCameraMode, {
+      immediate: Boolean(isTransitioning),
+    });
+    setCameraMode(normalizeCameraMode(activeMode, persistedCameraMode));
+  }, [isTransitioning, persistedCameraMode]);
+
   const handleSelectCameraMode = useCallback(
     (nextMode) => {
       if (controlsBlocked) return;
       const normalized = normalizeCameraMode(nextMode, DEFAULT_CAMERA_MODE);
-      viewportBridgeRef.current?.setWeaponAiming?.(false);
-      viewportBridgeRef.current?.setCameraMode?.(normalized);
-      setCameraMode(normalized);
+      const bridge = viewportBridgeRef.current;
+      if (!bridge || typeof bridge.setCameraMode !== 'function') {
+        setCameraMode(normalized);
+        if (
+          updateSettingFnRef.current &&
+          persistedCameraModeRef.current !== normalized
+        ) {
+          updateSettingFnRef.current('gameplay', 'cameraMode', normalized);
+        }
+        return;
+      }
+
+      bridge.setWeaponAiming?.(false);
+      const activeMode = bridge.setCameraMode(normalized);
+      const resolvedActive = normalizeCameraMode(activeMode, normalized);
+      setCameraMode(resolvedActive);
+      if (
+        resolvedActive === normalized &&
+        updateSettingFnRef.current &&
+        persistedCameraModeRef.current !== resolvedActive
+      ) {
+        updateSettingFnRef.current('gameplay', 'cameraMode', resolvedActive);
+      }
     },
     [controlsBlocked]
   );
@@ -793,6 +874,8 @@ export default function GameplayScreen({
           onStaminaChange={handleStaminaChange}
           onWeaponStateChange={handleWeaponStateChange}
           onWeaponFeedback={handleWeaponFeedback}
+          onSpecialCameraStateChange={handleSpecialCameraStateChange}
+          onCameraModeChange={handleViewportCameraModeChange}
           onReady={onViewportReady}
           onContextLost={handleViewportContextLost}
           onError={handleViewportError}
@@ -1002,6 +1085,7 @@ export default function GameplayScreen({
       <CenterCrosshair
         visible={isCrosshairVisible}
         weaponState={weaponHud}
+        stealthState={specialCameraState?.stealthState}
         reloadKeyLabel="RELOAD"
         reducedMotion={renderConfig.reducedMotion}
       />

@@ -75,7 +75,7 @@ export const DEFAULT_GRAPHICS_SETTINGS = Object.freeze({
 });
 
 export const DEFAULT_GAMEPLAY_SETTINGS = Object.freeze({
-  cameraMode: CAMERA_MODES.FIRST_PERSON,
+  cameraMode: CAMERA_MODES.THIRD_PERSON,
   thirdPersonCameraMode: DEFAULT_THIRD_PERSON_CAMERA_MODE,
   fieldOfView: 65,
   cameraShake: true,

@@ -52,9 +52,9 @@ function clampAxis(value) {
  * Responsibilities:
  * - Mounts a single native GLView surface sized to its container.
  * - Creates and owns one NativeSceneSession per GL context.
- * - Exposes a non-re-rendering ref/imperative bridge for gameplay movement input
- *   and player/camera state inspection.
- * - Preserves player & camera state across WebGL context loss and scene rebuilds.
+ * - Exposes a non-re-rendering ref/imperative bridge for gameplay movement,
+ *   camera mode/distance, and flare gun aiming/firing/reloading controls.
+ * - Preserves player, camera, and weapon state across WebGL context loss and scene rebuilds.
  * - Handles layout resize, AppState foreground/background transitions,
  *   external pause state, and GL context loss cleanly.
  * - Guarantees deterministic disposal on unmount or context replacement.
@@ -70,6 +70,10 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     externalTouchCoordinator = false,
     onLookRegionLayout = null,
     onStaminaChange = null,
+    onWeaponStateChange = null,
+    onWeaponFeedback = null,
+    onSpecialCameraStateChange = null,
+    onCameraModeChange = null,
     onReady = null,
     onMovementBridgeReady = null,
     onContextLost = null,
@@ -130,6 +134,10 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   const onMovementBridgeReadyRef = useRef(onMovementBridgeReady);
   const onLookRegionLayoutRef = useRef(onLookRegionLayout);
   const onStaminaChangeRef = useRef(onStaminaChange);
+  const onWeaponStateChangeRef = useRef(onWeaponStateChange);
+  const onWeaponFeedbackRef = useRef(onWeaponFeedback);
+  const onSpecialCameraStateChangeRef = useRef(onSpecialCameraStateChange);
+  const onCameraModeChangeRef = useRef(onCameraModeChange);
   const lookRegionBoundsRef = useRef(null);
   const gestureRef = useRef({
     activeTouchId: null,
@@ -148,6 +156,10 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   onMovementBridgeReadyRef.current = onMovementBridgeReady;
   onLookRegionLayoutRef.current = onLookRegionLayout;
   onStaminaChangeRef.current = onStaminaChange;
+  onWeaponStateChangeRef.current = onWeaponStateChange;
+  onWeaponFeedbackRef.current = onWeaponFeedback;
+  onSpecialCameraStateChangeRef.current = onSpecialCameraStateChange;
+  onCameraModeChangeRef.current = onCameraModeChange;
 
   const effectivePaused = Boolean(isPaused || !isAppActive);
   const interactionBlocked = Boolean(effectivePaused || isInteractionDisabled);
@@ -277,6 +289,134 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     return configRef.current.cameraRig.distancePreset;
   }, []);
 
+  const equipWeaponSlot = useCallback((slot) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.equipWeaponSlot(slot);
+    }
+    return null;
+  }, []);
+
+  const toggleFlareGun = useCallback(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.toggleFlareGun();
+    }
+    return null;
+  }, []);
+
+  const setWeaponAiming = useCallback((aiming) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.setWeaponAiming(aiming);
+    }
+    return false;
+  }, []);
+
+  const fireFlareGun = useCallback(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.fireFlareGun();
+    }
+    return { fired: false, reason: 'unavailable' };
+  }, []);
+
+  const reloadFlareGun = useCallback(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.reloadFlareGun();
+    }
+    return { started: false, reason: 'unavailable' };
+  }, []);
+
+  const getWeaponState = useCallback(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.getWeaponState();
+    }
+    return persistedStateRef.current?.weapon || null;
+  }, []);
+
+  const setHidingState = useCallback((poseOrConfig = null, overrides = null) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.setHidingState(poseOrConfig, overrides);
+    }
+    return null;
+  }, []);
+
+  const updateHidingPoseHeights = useCallback((...args) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.updateHidingPoseHeights(...args);
+    }
+    return false;
+  }, []);
+
+  const clearHidingState = useCallback(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.clearHidingState();
+    }
+    return null;
+  }, []);
+
+  const setHazardInteractionState = useCallback((state = null) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.setHazardInteractionState(state);
+    }
+    return null;
+  }, []);
+
+  const clearHazardInteractionState = useCallback(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.clearHazardInteractionState();
+    }
+    return null;
+  }, []);
+
+  const setArrivalCameraPose = useCallback((pose = null) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.setArrivalCameraPose(pose);
+    }
+    return null;
+  }, []);
+
+  const clearArrivalCameraPose = useCallback(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.clearArrivalCameraPose();
+    }
+    return null;
+  }, []);
+
+  const setStealthInteractionState = useCallback((state = null) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.setStealthInteractionState(state);
+    }
+    return null;
+  }, []);
+
+  const getSpecialCameraState = useCallback(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.getSpecialCameraState();
+    }
+    return null;
+  }, []);
+
+  const canSwitchCameraMode = useCallback(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.canSwitchCameraMode();
+    }
+    return true;
+  }, []);
+
   const beginLookTouch = useCallback((identifier, x, y) => {
     const session = sessionRef.current;
     if (
@@ -385,8 +525,24 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       setCameraMode,
       toggleCameraMode,
       getCameraMode,
+      canSwitchCameraMode,
       setThirdPersonMode,
       cycleCameraDistance,
+      setHidingState,
+      updateHidingPoseHeights,
+      clearHidingState,
+      setHazardInteractionState,
+      clearHazardInteractionState,
+      setArrivalCameraPose,
+      clearArrivalCameraPose,
+      setStealthInteractionState,
+      getSpecialCameraState,
+      equipWeaponSlot,
+      toggleFlareGun,
+      setWeaponAiming,
+      fireFlareGun,
+      reloadFlareGun,
+      getWeaponState,
       beginLookTouch,
       moveLookTouch,
       endLookTouch,
@@ -404,8 +560,24 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       setCameraMode,
       toggleCameraMode,
       getCameraMode,
+      canSwitchCameraMode,
       setThirdPersonMode,
       cycleCameraDistance,
+      setHidingState,
+      updateHidingPoseHeights,
+      clearHidingState,
+      setHazardInteractionState,
+      clearHazardInteractionState,
+      setArrivalCameraPose,
+      clearArrivalCameraPose,
+      setStealthInteractionState,
+      getSpecialCameraState,
+      equipWeaponSlot,
+      toggleFlareGun,
+      setWeaponAiming,
+      fireFlareGun,
+      reloadFlareGun,
+      getWeaponState,
       beginLookTouch,
       moveLookTouch,
       endLookTouch,
@@ -573,7 +745,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     };
   }, [disposeActiveSession]);
 
-  // Pause rendering and clear movement input when Android/iOS moves the app into background/inactive state.
+  // Pause rendering and clear movement/ADS input when Android/iOS moves the app into background/inactive state.
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
       if (!isMountedRef.current) return;
@@ -581,6 +753,10 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       if (!nextActive) {
         resetCameraGesture();
         resetMovementInput();
+        const activeSession = sessionRef.current;
+        if (activeSession && !activeSession.isDisposed) {
+          activeSession.setWeaponAiming(false);
+        }
       }
       setIsAppActive(nextActive);
     });
@@ -592,11 +768,15 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     };
   }, [resetCameraGesture, resetMovementInput]);
 
-  // Reset any in-flight swipe gesture or movement input when interaction is blocked.
+  // Reset any in-flight swipe gesture, ADS hold, or movement input when interaction is blocked.
   useEffect(() => {
     if (interactionBlocked) {
       resetCameraGesture();
       resetMovementInput();
+      const activeSession = sessionRef.current;
+      if (activeSession && !activeSession.isDisposed) {
+        activeSession.setWeaponAiming(false);
+      }
     }
   }, [interactionBlocked, resetCameraGesture, resetMovementInput]);
 
@@ -692,7 +872,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       }
 
       // Prevent duplicate renderers or render loops if Expo supplies a new GL context,
-      // while preserving player/camera state if replacing a live session.
+      // while preserving player/camera/weapon state if replacing a live session.
       disposeActiveSession({ preserveState: Boolean(sessionRef.current) });
       const activeInitToken = initTokenRef.current;
       setViewportError(null);
@@ -729,6 +909,38 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
             }
             if (typeof onStaminaChangeRef.current === 'function') {
               onStaminaChangeRef.current(staminaSnapshot);
+            }
+          },
+          onWeaponStateChange: (weaponSnapshot) => {
+            if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
+              return;
+            }
+            if (typeof onWeaponStateChangeRef.current === 'function') {
+              onWeaponStateChangeRef.current(weaponSnapshot);
+            }
+          },
+          onWeaponFeedback: (weaponFeedback) => {
+            if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
+              return;
+            }
+            if (typeof onWeaponFeedbackRef.current === 'function') {
+              onWeaponFeedbackRef.current(weaponFeedback);
+            }
+          },
+          onSpecialCameraStateChange: (specialCameraState) => {
+            if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
+              return;
+            }
+            if (typeof onSpecialCameraStateChangeRef.current === 'function') {
+              onSpecialCameraStateChangeRef.current(specialCameraState);
+            }
+          },
+          onCameraModeChange: (nextCameraMode) => {
+            if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
+              return;
+            }
+            if (typeof onCameraModeChangeRef.current === 'function') {
+              onCameraModeChangeRef.current(nextCameraMode);
             }
           },
           onFirstFrame: () => {

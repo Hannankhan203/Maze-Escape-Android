@@ -132,6 +132,8 @@ export class PlayerAnimator {
     this.state = PLAYER_ANIM_STATES.IDLE;
     this.walkWeight = 0;
     this.sprintWeight = 0;
+    this.crouchWeight = 0;
+    this.interactionArmWeight = 0;
     this.stridePhase = 0;
     this.idlePhase = 0;
     this._idleWeightPhase = 0;
@@ -226,6 +228,8 @@ export class PlayerAnimator {
       state: this.state,
       walkWeight: this.walkWeight,
       sprintWeight: this.sprintWeight,
+      crouchWeight: this.crouchWeight,
+      interactionArmWeight: this.interactionArmWeight,
       stridePhase: this.stridePhase,
       idlePhase: this.idlePhase,
       reducedMotion: this.reducedMotion,
@@ -311,6 +315,8 @@ export class PlayerAnimator {
     this.state = PLAYER_ANIM_STATES.IDLE;
     this.walkWeight = 0;
     this.sprintWeight = 0;
+    this.crouchWeight = 0;
+    this.interactionArmWeight = 0;
     this.stridePhase = 0;
     this.idlePhase = 0;
     this._idleWeightPhase = 0;
@@ -435,6 +441,35 @@ export class PlayerAnimator {
     const loco = clamp(this.walkWeight + this.sprintWeight, 0, 1);
     const sprintRatio = loco > 1e-5 ? clamp(this.sprintWeight / loco, 0, 1) : 0;
     const idleWeight = 1 - loco;
+
+    const targetCrouch = Number.isFinite(motionState?.crouchWeight)
+      ? clamp(motionState.crouchWeight, 0, 1)
+      : 0;
+    const targetInteractionArms = Number.isFinite(
+      motionState?.interactionArmWeight
+    )
+      ? clamp(motionState.interactionArmWeight, 0, 1)
+      : 0;
+
+    if (dt > 0) {
+      const crouchAlpha = 1 - Math.exp(-12.0 * dt);
+      const armAlpha = 1 - Math.exp(-14.0 * dt);
+      this.crouchWeight += (targetCrouch - this.crouchWeight) * crouchAlpha;
+      this.interactionArmWeight +=
+        (targetInteractionArms - this.interactionArmWeight) * armAlpha;
+      if (Math.abs(targetCrouch - this.crouchWeight) < 1e-4) {
+        this.crouchWeight = targetCrouch;
+      }
+      if (Math.abs(targetInteractionArms - this.interactionArmWeight) < 1e-4) {
+        this.interactionArmWeight = targetInteractionArms;
+      }
+    } else {
+      this.crouchWeight = targetCrouch;
+      this.interactionArmWeight = targetInteractionArms;
+    }
+
+    const crouchW = this.crouchWeight;
+    const interactionArmW = this.interactionArmWeight;
 
     const fpEmbodiedActive = Boolean(motionState?.fpEmbodiedActive);
     const activeLeanScale = fpEmbodiedActive
@@ -591,7 +626,7 @@ export class PlayerAnimator {
     const leftStanceBell = smoothUnitBell(Math.max(0, -leftC));
     const leftContact = clamp(0.78 - 0.78 * leftC, 0, 1);
 
-    const leftHipX =
+    const leftHipBaseX =
       (hipSweepWave * legAmp +
         cfg.sprintHipDrive * sprintRatio * leftSwingBell * loco * gaitScale +
         leftIdleHipX * idleWeight) ||
@@ -601,7 +636,7 @@ export class PlayerAnimator {
       swingKnee * leftSwingBell +
       stanceKnee * (0.65 * leftStanceBell + 0.5 * leftLoadingYield)
     );
-    const leftKneeX =
+    const leftKneeBaseX =
       clamp(lerp(leftIdleKneeX, leftLocoKneeX, loco), -1.75, 0) || 0;
     const leftPushCurve = Math.pow(Math.max(0, -leftS), 0.85);
     const leftTargetWorldPitch =
@@ -609,13 +644,13 @@ export class PlayerAnimator {
         ? heelStrikePitch * leftS * (1 - 0.35 * leftLoadingYield)
         : pushOffPitch * leftPushCurve;
     const leftStanceAnkleX =
-      leftTargetWorldPitch - (pelvisX + leftHipX + leftKneeX);
+      leftTargetWorldPitch - (pelvisX + leftHipBaseX + leftKneeBaseX);
     const leftLocoAnkleX = clamp(
       lerp(swingAnkleDorsi, leftStanceAnkleX, leftContact),
       -0.64,
       0.52
     );
-    const leftAnkleX = lerp(leftIdleAnkleX, leftLocoAnkleX, loco) || 0;
+    const leftAnkleBaseX = lerp(leftIdleAnkleX, leftLocoAnkleX, loco) || 0;
 
     // Right Leg
     const rightS = -strideSin;
@@ -629,7 +664,7 @@ export class PlayerAnimator {
     const rightStanceBell = smoothUnitBell(Math.max(0, -rightC));
     const rightContact = clamp(0.78 - 0.78 * rightC, 0, 1);
 
-    const rightHipX =
+    const rightHipBaseX =
       (-hipSweepWave * legAmp +
         cfg.sprintHipDrive * sprintRatio * rightSwingBell * loco * gaitScale +
         rightIdleHipX * idleWeight) ||
@@ -639,7 +674,7 @@ export class PlayerAnimator {
       swingKnee * rightSwingBell +
       stanceKnee * (0.65 * rightStanceBell + 0.5 * rightLoadingYield)
     );
-    const rightKneeX =
+    const rightKneeBaseX =
       clamp(lerp(rightIdleKneeX, rightLocoKneeX, loco), -1.75, 0) || 0;
     const rightPushCurve = Math.pow(Math.max(0, -rightS), 0.85);
     const rightTargetWorldPitch =
@@ -647,13 +682,28 @@ export class PlayerAnimator {
         ? heelStrikePitch * rightS * (1 - 0.35 * rightLoadingYield)
         : pushOffPitch * rightPushCurve;
     const rightStanceAnkleX =
-      rightTargetWorldPitch - (pelvisX + rightHipX + rightKneeX);
+      rightTargetWorldPitch - (pelvisX + rightHipBaseX + rightKneeBaseX);
     const rightLocoAnkleX = clamp(
       lerp(swingAnkleDorsi, rightStanceAnkleX, rightContact),
       -0.64,
       0.52
     );
-    const rightAnkleX = lerp(rightIdleAnkleX, rightLocoAnkleX, loco) || 0;
+    const rightAnkleBaseX = lerp(rightIdleAnkleX, rightLocoAnkleX, loco) || 0;
+
+    // Crouch kinematic overlay (keeps boot soles grounded via computeBootMinRelY)
+    const crouchLeftHipX = 0.88;
+    const crouchLeftKneeX = -1.66;
+    const crouchLeftAnkleX = -(pelvisX + crouchLeftHipX + crouchLeftKneeX);
+    const crouchRightHipX = 0.96;
+    const crouchRightKneeX = -1.74;
+    const crouchRightAnkleX = -(pelvisX + crouchRightHipX + crouchRightKneeX);
+
+    const leftHipX = lerp(leftHipBaseX, crouchLeftHipX, crouchW);
+    const leftKneeX = lerp(leftKneeBaseX, crouchLeftKneeX, crouchW);
+    const leftAnkleX = lerp(leftAnkleBaseX, crouchLeftAnkleX, crouchW);
+    const rightHipX = lerp(rightHipBaseX, crouchRightHipX, crouchW);
+    const rightKneeX = lerp(rightKneeBaseX, crouchRightKneeX, crouchW);
+    const rightAnkleX = lerp(rightAnkleBaseX, crouchRightAnkleX, crouchW);
 
     // --- Grounding & Pelvis Height ---
     const leftBootMinY = computeBootMinRelY(
@@ -990,6 +1040,28 @@ export class PlayerAnimator {
       }
     }
 
+    // World-space interaction arm pose (FP_INTERACTION_ARMS / hazard handling when no TP weapon out)
+    if (interactionArmW > 1e-4 && tpDrawBlend <= 1e-4) {
+      const workWave =
+        (Math.sin(this.idlePhase * 1.45) * 0.045) *
+        (this.reducedMotion ? 0 : 1);
+      lShoulderX = lerp(lShoulderX, 1.04 + workWave, interactionArmW);
+      lShoulderY = lerp(lShoulderY, 0.22, interactionArmW);
+      lShoulderZ = lerp(lShoulderZ, -0.06, interactionArmW);
+      lElbowX = lerp(lElbowX, 0.56 - workWave * 0.5, interactionArmW);
+      lElbowY = lerp(lElbowY, -0.14, interactionArmW);
+      lWristX = lerp(lWristX, -0.1, interactionArmW);
+      lWristZ = lerp(lWristZ, 0.22, interactionArmW);
+
+      rShoulderX = lerp(rShoulderX, 1.06 - workWave, interactionArmW);
+      rShoulderY = lerp(rShoulderY, -0.22, interactionArmW);
+      rShoulderZ = lerp(rShoulderZ, 0.06, interactionArmW);
+      rElbowX = lerp(rElbowX, 0.54 + workWave * 0.5, interactionArmW);
+      rElbowY = lerp(rElbowY, 0.14, interactionArmW);
+      rWristX = lerp(rWristX, -0.1, interactionArmW);
+      rWristZ = lerp(rWristZ, -0.22, interactionArmW);
+    }
+
     if (leftShoulder) {
       if (leftShoulder.position) {
         leftShoulder.position.x = this._restLeftShoulderX;
@@ -1031,18 +1103,19 @@ export class PlayerAnimator {
     }
 
     // --- Spine, Neck & Head Stabilization ---
+    const crouchedSpineLean = spineLean - 0.14 * crouchW * activeLeanScale;
     if (spine) {
       if (spine.position) {
         spine.position.y =
           this._restSpineY +
           idleBreathChest * cfg.idleChestBreathLift * idleWeight;
       }
-      spine.rotation.x = spineLean;
+      spine.rotation.x = crouchedSpineLean;
       spine.rotation.y = spineTwist;
       spine.rotation.z = spineRoll;
     }
 
-    const totalLean = pelvisX + spineLean;
+    const totalLean = pelvisX + crouchedSpineLean;
     const totalYaw = pelvisY + locoSpineTwist;
     const totalRoll = pelvisZ + spineRoll;
     const fpNeckLookFollow = fpEmbodiedActive ? fpLookYawDelta * 0.25 : 0;
@@ -1053,7 +1126,8 @@ export class PlayerAnimator {
       neck.rotation.x =
         (-totalLean * 0.42 -
           idleBreathChest * 0.008 * idleWeight +
-          stepNod * 0.4) ||
+          stepNod * 0.4 +
+          0.05 * crouchW) ||
         0;
       neck.rotation.y = (-totalYaw * 0.46 + fpNeckLookFollow) || 0;
       neck.rotation.z = (-totalRoll * 0.46) || 0;
@@ -1062,7 +1136,8 @@ export class PlayerAnimator {
       head.rotation.x =
         (-totalLean * (cfg.headCounterPitchFactor * 0.85) +
           idleBreathChest * 0.006 * idleWeight +
-          stepNod * 0.6) ||
+          stepNod * 0.6 +
+          0.04 * crouchW) ||
         0;
       head.rotation.y = (-totalYaw * 0.46 + idleHeadScan + fpNeckLookFollow) || 0;
       head.rotation.z = (-totalRoll * 0.46 + idleHeadTilt) || 0;

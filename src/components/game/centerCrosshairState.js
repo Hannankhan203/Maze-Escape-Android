@@ -185,7 +185,8 @@ export function resolveCrosshairFeedbackState(
   if (
     weaponState &&
     weaponState.equippedSlot === WEAPON_SLOTS.FLARE_GUN &&
-    !stealthState?.isHiding
+    !stealthState?.isHiding &&
+    !stealthState?.isHazardActive
   ) {
     const baseWeaponFeedback = {
       rubbleState,

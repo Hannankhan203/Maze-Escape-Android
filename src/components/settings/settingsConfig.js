@@ -9,6 +9,7 @@
 
 import { Dimensions, PixelRatio } from 'react-native';
 import {
+  CAMERA_MODES,
   DEFAULT_KEY_BINDINGS,
   HORROR_INTENSITY_LEVELS,
   KEY_BINDING_ACTION_ORDER,
@@ -34,6 +35,17 @@ export const TOUCH_CONTROL_OPTIONS = Object.freeze([
   { value: TOUCH_CONTROL_MODES[0], label: 'Auto' },
   { value: TOUCH_CONTROL_MODES[1], label: 'Always On' },
   { value: TOUCH_CONTROL_MODES[2], label: 'Hidden' },
+]);
+
+export const CAMERA_MODE_OPTIONS = Object.freeze([
+  {
+    value: CAMERA_MODES.THIRD_PERSON,
+    label: 'Third Person',
+  },
+  {
+    value: CAMERA_MODES.FIRST_PERSON,
+    label: 'First Person',
+  },
 ]);
 
 export const THIRD_PERSON_CAMERA_OPTIONS = Object.freeze([
