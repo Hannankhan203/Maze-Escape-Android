@@ -53,9 +53,21 @@ export const THIRD_PERSON_CAMERA_DISTANCES = Object.freeze({
 
 export const DEFAULT_THIRD_PERSON_CAMERA_DISTANCE = 'medium';
 
+export const THIRD_PERSON_CAMERA_MODES = Object.freeze({
+  CHARACTER_FOLLOW: 'character-follow',
+  FREE_LOOK: 'free-look',
+});
+
+export const DEFAULT_THIRD_PERSON_CAMERA_MODE =
+  THIRD_PERSON_CAMERA_MODES.FREE_LOOK;
+
 export const CAMERA_RIG_DEFAULTS = Object.freeze({
+  thirdPersonMode: DEFAULT_THIRD_PERSON_CAMERA_MODE,
   distancePreset: DEFAULT_THIRD_PERSON_CAMERA_DISTANCE,
   followDistance: THIRD_PERSON_CAMERA_DISTANCES.medium,
+  followHeight: 2.2,
+  shoulderOffset: 0.45,
+  lookAheadDistance: 6.0,
   minOrbitDistance: 0.55,
   targetHeight: 1.05,
   minPitchDeg: -55,
@@ -225,6 +237,19 @@ export function normalizeQualityPreset(preset) {
   return DEFAULT_RENDER_QUALITY_PRESET;
 }
 
+export function normalizeThirdPersonCameraMode(
+  mode,
+  fallback = DEFAULT_THIRD_PERSON_CAMERA_MODE
+) {
+  if (
+    mode === THIRD_PERSON_CAMERA_MODES.CHARACTER_FOLLOW ||
+    mode === THIRD_PERSON_CAMERA_MODES.FREE_LOOK
+  ) {
+    return mode;
+  }
+  return fallback;
+}
+
 export function clampCameraFov(fov) {
   const numeric = Number(fov);
   if (!Number.isFinite(numeric)) {
@@ -335,6 +360,12 @@ export function resolveRenderConfig(options = {}) {
   )
     ? rawDistancePreset
     : DEFAULT_THIRD_PERSON_CAMERA_DISTANCE;
+  const thirdPersonMode = normalizeThirdPersonCameraMode(
+    options.thirdPersonMode ??
+      options.thirdPersonCameraMode ??
+      options.cameraRig?.thirdPersonMode,
+    CAMERA_RIG_DEFAULTS.thirdPersonMode
+  );
   const invertY = Boolean(
     typeof options.invertY === 'boolean'
       ? options.invertY
@@ -359,6 +390,7 @@ export function resolveRenderConfig(options = {}) {
     }),
     cameraRig: Object.freeze({
       ...CAMERA_RIG_DEFAULTS,
+      thirdPersonMode,
       distancePreset,
       followDistance: THIRD_PERSON_CAMERA_DISTANCES[distancePreset],
       invertY,

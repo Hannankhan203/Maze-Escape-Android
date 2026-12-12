@@ -426,19 +426,20 @@ function SettingsViewInner({ onClose, initialTab = 'audio' }) {
 
           <SettingsSegmentedRow
             title="Touch Controls Overlay"
-            description="Controls virtual movement pad and action button visibility when Android gameplay is active."
+            description="Controls virtual joystick and sprint button visibility during 3D exploration (camera look remains active)."
             value={controls.touchControls}
             options={TOUCH_CONTROL_OPTIONS}
             onValueChange={(val) =>
               updateSetting('controls', 'touchControls', val)
             }
-            scopeTag="Gameplay Pending"
+            scopeTag="Live"
+            scopeActive
             testID="setting-controls-touch-mode"
           />
 
           <SettingsSliderRow
             title="Touch Look Sensitivity"
-            description="Adjusts touch camera drag speed (0.5x to 5.0x) for upcoming 3D exploration."
+            description="Adjusts touch camera drag speed (0.5x to 5.0x) during 3D exploration."
             value={controls.touchLookSensitivity}
             min={0.5}
             max={5.0}
@@ -447,7 +448,8 @@ function SettingsViewInner({ onClose, initialTab = 'audio' }) {
             onValueChange={(val) =>
               updateSetting('controls', 'touchLookSensitivity', val)
             }
-            scopeTag="Gameplay Pending"
+            scopeTag="Live"
+            scopeActive
             testID="setting-controls-touch-sens"
           />
 
@@ -456,13 +458,14 @@ function SettingsViewInner({ onClose, initialTab = 'audio' }) {
             description="Reverses vertical camera pitch direction during touch look."
             value={controls.invertY}
             onValueChange={(val) => updateSetting('controls', 'invertY', val)}
-            scopeTag="Gameplay Pending"
+            scopeTag="Live"
+            scopeActive
             testID="setting-controls-invert-y"
           />
 
           <SettingsToggleRow
             title="Touch Haptics"
-            description="Enables tactile feedback cues for interactions and horror impacts."
+            description="Saved preference for tactile feedback cues (not active in this Expo Go build)."
             value={controls.touchHaptics}
             onValueChange={(val) =>
               updateSetting('controls', 'touchHaptics', val)
@@ -520,10 +523,10 @@ function SettingsViewInner({ onClose, initialTab = 'audio' }) {
             <View style={styles.infoPanelHeader}>
               <View style={styles.infoPanelHeaderText}>
                 <Text style={styles.infoPanelTitle}>
-                  Upcoming 3D Renderer Preferences
+                  Native 3D Renderer Preferences
                 </Text>
                 <Text style={styles.infoPanelBody}>
-                  The native Android 3D maze renderer is not mounted yet. Choices below persist locally and sync to your cloud profile now without simulating active 3D rendering changes.
+                  Adjusts render scale, lighting budget, atmospheric fog, and corridor visibility for the native 3D viewport while persisting locally and syncing to your account.
                 </Text>
               </View>
               <Button
@@ -539,22 +542,23 @@ function SettingsViewInner({ onClose, initialTab = 'audio' }) {
 
           <SettingsSegmentedRow
             title="Graphics Quality Preset"
-            description="Selects target render scale and lighting budget for the upcoming mobile 3D engine."
+            description="Selects render scale, texture tier, and lighting budget for the native 3D engine."
             value={graphics.qualityPreset}
             options={GRAPHICS_PRESET_OPTIONS}
             onValueChange={(val) =>
               updateSetting('graphics', 'qualityPreset', val)
             }
-            scopeTag="Gameplay Pending"
+            scopeTag="Live"
+            scopeActive
             testID="setting-graphics-preset"
           />
 
           <SettingsToggleRow
             title="Edge Smoothing (Antialiasing)"
-            description="Reduces jagged edges along industrial walls and grates."
+            description="Reduces jagged edges along industrial walls and grates (applied on viewport launch)."
             value={graphics.antialias}
             onValueChange={(val) => updateSetting('graphics', 'antialias', val)}
-            scopeTag="Gameplay Pending"
+            scopeTag="On Launch"
             testID="setting-graphics-antialias"
           />
 
@@ -565,18 +569,20 @@ function SettingsViewInner({ onClose, initialTab = 'audio' }) {
             onValueChange={(val) =>
               updateSetting('graphics', 'volumetricFog', val)
             }
-            scopeTag="Gameplay Pending"
+            scopeTag="Live"
+            scopeActive
             testID="setting-graphics-fog"
           />
 
           <SettingsToggleRow
             title="Floating Dust & Particles"
-            description="Renders airborne dust motes and hazard sparks inside flashlight beams."
+            description="Renders airborne dust motes inside corridors when Balanced or High quality is active."
             value={graphics.particlesEnabled}
             onValueChange={(val) =>
               updateSetting('graphics', 'particlesEnabled', val)
             }
-            scopeTag="Gameplay Pending"
+            scopeTag="Live"
+            scopeActive
             testID="setting-graphics-particles"
           />
 
@@ -587,7 +593,8 @@ function SettingsViewInner({ onClose, initialTab = 'audio' }) {
             onValueChange={(val) =>
               updateSetting('graphics', 'highContrast', val)
             }
-            scopeTag="Gameplay Pending"
+            scopeTag="Live"
+            scopeActive
             testID="setting-graphics-high-contrast"
           />
         </View>
@@ -611,7 +618,7 @@ function SettingsViewInner({ onClose, initialTab = 'audio' }) {
 
           <SettingsToggleRow
             title="Reduced Motion"
-            description="Shortens Start Screen launch transitions and dampens intense screen movement."
+            description="Shortens launch transitions and dampens secondary character & camera motion."
             value={gameplay.reducedMotion}
             onValueChange={(val) =>
               updateSetting('gameplay', 'reducedMotion', val)
@@ -681,19 +688,21 @@ function SettingsViewInner({ onClose, initialTab = 'audio' }) {
             onValueChange={(val) =>
               updateSetting('gameplay', 'fieldOfView', val)
             }
-            scopeTag="Gameplay Pending"
+            scopeTag="Live"
+            scopeActive
             testID="setting-gameplay-fov"
           />
 
           <SettingsSegmentedRow
             title="Third-Person Camera Mode"
-            description="Chooses how look drag rotates the camera when using Third-Person view."
+            description="Chooses whether touch look orbits freely around your explorer (Free Look) or steers over-the-shoulder facing (Character Follow)."
             value={gameplay.thirdPersonCameraMode}
             options={THIRD_PERSON_CAMERA_OPTIONS}
             onValueChange={(val) =>
               updateSetting('gameplay', 'thirdPersonCameraMode', val)
             }
-            scopeTag="Gameplay Pending"
+            scopeTag="Live"
+            scopeActive
             testID="setting-gameplay-third-person"
           />
         </View>

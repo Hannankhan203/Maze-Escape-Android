@@ -33,6 +33,7 @@ import {
   resolvePlayerStartOrientation,
   syncPlayerQuality,
 } from './buildPlayer';
+import { PlayerAnimator } from './PlayerAnimator';
 import {
   PLAYER_TEXTURE_KEYS,
   pruneUnusedPlayerTexturePools,
@@ -316,13 +317,36 @@ function createMazeSceneController({
   let activeQualityPreset =
     activeConfig.presetId || DEFAULT_RENDER_QUALITY_PRESET;
 
+  const playerAnimator = parts.playerGroup
+    ? new PlayerAnimator(parts.playerGroup, {
+        reducedMotion: activeConfig.reducedMotion,
+      })
+    : null;
+
   const lightingFocusWorldPos = parts.playerGroup
     ? new THREE.Vector3(
         parts.playerGroup.position.x,
-        CAMERA_LOOK_TARGET_HEIGHT,
+        parts.playerGroup.position.y + CAMERA_LOOK_TARGET_HEIGHT,
         parts.playerGroup.position.z
       )
-    : cameraPose.position;
+    : cameraPose.position.clone();
+
+  const syncLightingFocus = (playerPos = null, fallbackCameraPos = null) => {
+    const target =
+      playerPos && Number.isFinite(playerPos.x) && Number.isFinite(playerPos.z)
+        ? playerPos
+        : parts.playerGroup?.position || fallbackCameraPos || null;
+
+    if (target && Number.isFinite(target.x) && Number.isFinite(target.z)) {
+      const targetY =
+        target === fallbackCameraPos && Number.isFinite(target.y)
+          ? target.y
+          : (Number.isFinite(target.y) ? target.y : 0) +
+            CAMERA_LOOK_TARGET_HEIGHT;
+      lightingFocusWorldPos.set(target.x, targetY, target.z);
+    }
+    return lightingFocusWorldPos;
+  };
 
   scene.add(root);
 
@@ -330,6 +354,10 @@ function createMazeSceneController({
     activeConfig = resolveRenderConfig(nextConfig || {});
     const nextPreset = activeConfig.presetId || DEFAULT_RENDER_QUALITY_PRESET;
     const presetChanged = nextPreset !== activeQualityPreset;
+
+    if (playerAnimator && !playerAnimator.isDisposed) {
+      playerAnimator.setReducedMotion(activeConfig.reducedMotion);
+    }
 
     if (parts.environmentGroup) {
       applyEnvironmentConfig(parts.environmentGroup, scene, activeConfig);
@@ -339,10 +367,10 @@ function createMazeSceneController({
       syncCeilingLightsQuality(parts.ceilingLightsGroup, nextPreset, {
         reducedMotion: activeConfig.reducedMotion,
       });
-      // Anchor pooled corridor PointLights near the start/player area so the
-      // character and surrounding corridor share the exact scene lighting.
+      // Anchor pooled corridor PointLights near the player's current position so
+      // the character and surrounding corridor share the exact scene lighting.
       stepCeilingLights(parts.ceilingLightsGroup, 0, {
-        focusWorldPos: lightingFocusWorldPos,
+        focusWorldPos: syncLightingFocus(),
         reducedMotion: activeConfig.reducedMotion,
         highContrast: activeConfig.highContrast,
         qualityPreset: nextPreset,
@@ -387,6 +415,7 @@ function createMazeSceneController({
     ceilingVentsGroup: parts.ceilingVentsGroup,
     ceilingLightsGroup: parts.ceilingLightsGroup,
     playerGroup: parts.playerGroup,
+    playerAnimator,
     mazeSceneData,
     shaftCutouts,
     playerOrientation,
@@ -400,6 +429,14 @@ function createMazeSceneController({
       if (disposed || !nextConfig) return;
       syncAllSubsystemsToConfig(nextConfig, applyOptions?.renderer || null);
     },
+    updatePlayerAnimation(deltaSec, playerState = null) {
+      if (disposed || !playerAnimator || playerAnimator.isDisposed) return;
+      playerAnimator.update(deltaSec, playerState);
+    },
+    resetPlayerAnimation() {
+      if (disposed || !playerAnimator || playerAnimator.isDisposed) return;
+      playerAnimator.reset();
+    },
     update(_deltaSec, elapsedSec, frameOptions = {}) {
       if (disposed || frameOptions.paused) return;
 
@@ -410,8 +447,10 @@ function createMazeSceneController({
         frameOptions.highContrast ?? activeConfig.highContrast
       );
       const qualityPreset = frameOptions.qualityPreset || activeQualityPreset;
-      const focusWorldPos =
-        frameOptions.cameraPosition || lightingFocusWorldPos;
+      const focusWorldPos = syncLightingFocus(
+        frameOptions.playerPosition,
+        frameOptions.cameraPosition
+      );
 
       if (parts.ceilingLightsGroup) {
         stepCeilingLights(parts.ceilingLightsGroup, elapsedSec, {
@@ -434,6 +473,14 @@ function createMazeSceneController({
     dispose() {
       if (disposed) return;
       disposed = true;
+
+      if (playerAnimator && !playerAnimator.isDisposed) {
+        try {
+          playerAnimator.dispose();
+        } catch {
+          // Ignore animator teardown errors.
+        }
+      }
 
       disposePartialSceneSubsystems(parts, scene);
 

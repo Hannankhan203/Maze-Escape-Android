@@ -1,7 +1,14 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   AppState,
-  PanResponder,
   Platform,
   StyleSheet,
   Text,
@@ -25,29 +32,18 @@ import {
   SPACING,
   TYPOGRAPHY,
 } from '../../theme/tokens';
+import {
+  extractTouchPoint,
+  findTouchByIdentifier,
+  RIGHT_LOOK_REGION_LEFT_RATIO,
+} from './touchControlUtils';
 
 const MAX_AUTO_CONTEXT_RECOVERIES = 1;
-const DIAG_TOUCH_MOVE_THROTTLE_MS = 180;
 
-function formatDiagTouchSummary(event) {
-  const nativeEvent = event?.nativeEvent || {};
-  const touches = Array.isArray(nativeEvent.touches) ? nativeEvent.touches : [];
-  const changedTouches = Array.isArray(nativeEvent.changedTouches)
-    ? nativeEvent.changedTouches
-    : [];
-  const primary = touches[0] || changedTouches[0] || nativeEvent;
-  const roundCoord = (val) =>
-    Number.isFinite(val) ? Math.round(val * 10) / 10 : null;
-
-  return {
-    touchesCount: touches.length,
-    changedCount: changedTouches.length,
-    historyActiveTouches: event?.touchHistory?.numberActiveTouches ?? null,
-    pageX: roundCoord(primary?.pageX),
-    pageY: roundCoord(primary?.pageY),
-    locationX: roundCoord(primary?.locationX),
-    locationY: roundCoord(primary?.locationY),
-  };
+function clampAxis(value) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return 0;
+  return numeric < -1 ? -1 : numeric > 1 ? 1 : numeric;
 }
 
 /**
@@ -56,22 +52,32 @@ function formatDiagTouchSummary(event) {
  * Responsibilities:
  * - Mounts a single native GLView surface sized to its container.
  * - Creates and owns one NativeSceneSession per GL context.
+ * - Exposes a non-re-rendering ref/imperative bridge for gameplay movement input
+ *   and player/camera state inspection.
+ * - Preserves player & camera state across WebGL context loss and scene rebuilds.
  * - Handles layout resize, AppState foreground/background transitions,
  *   external pause state, and GL context loss cleanly.
  * - Guarantees deterministic disposal on unmount or context replacement.
- * - Catches initialization or runtime WebGL errors gracefully without
- *   crashing the surrounding application.
  */
-export default function NativeGameplayViewport({
-  renderConfig: renderConfigInput = null,
-  mazeSceneData: mazeSceneDataInput = null,
-  mazeOptions = null,
-  isPaused = false,
-  isInteractionDisabled = false,
-  onReady = null,
-  onError = null,
-  onExitToMenu = null,
-}) {
+const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
+  {
+    renderConfig: renderConfigInput = null,
+    mazeSceneData: mazeSceneDataInput = null,
+    mazeOptions = null,
+    movementInputRef: externalMovementInputRef = null,
+    isPaused = false,
+    isInteractionDisabled = false,
+    externalTouchCoordinator = false,
+    onLookRegionLayout = null,
+    onStaminaChange = null,
+    onReady = null,
+    onMovementBridgeReady = null,
+    onContextLost = null,
+    onError = null,
+    onExitToMenu = null,
+  },
+  ref
+) {
   const resolvedConfig = useMemo(
     () =>
       resolveRenderConfig(
@@ -96,6 +102,19 @@ export default function NativeGameplayViewport({
 
   const isMountedRef = useRef(true);
   const sessionRef = useRef(null);
+  const persistedStateRef = useRef(null);
+  const internalMovementInputRef = useRef({
+    forward: 0,
+    strafe: 0,
+    sprint: false,
+  });
+  const activeMovementInputRef =
+    externalMovementInputRef && typeof externalMovementInputRef === 'object'
+      ? externalMovementInputRef
+      : internalMovementInputRef;
+  const movementInputRefHandle = useRef(activeMovementInputRef);
+  movementInputRefHandle.current = activeMovementInputRef;
+
   const layoutSizeRef = useRef({ width: 0, height: 0 });
   const configRef = useRef(resolvedConfig);
   const mazeSceneDataRef = useRef(activeMazeSceneData);
@@ -107,26 +126,28 @@ export default function NativeGameplayViewport({
   const initTokenRef = useRef(0);
   const onReadyRef = useRef(onReady);
   const onErrorRef = useRef(onError);
+  const onContextLostRef = useRef(onContextLost);
+  const onMovementBridgeReadyRef = useRef(onMovementBridgeReady);
+  const onLookRegionLayoutRef = useRef(onLookRegionLayout);
+  const onStaminaChangeRef = useRef(onStaminaChange);
+  const lookRegionBoundsRef = useRef(null);
   const gestureRef = useRef({
-    active: false,
+    activeTouchId: null,
     slopExceeded: false,
-    slopAnchorDx: 0,
-    slopAnchorDy: 0,
-    lastDx: 0,
-    lastDy: 0,
+    anchorX: 0,
+    anchorY: 0,
+    lastX: 0,
+    lastY: 0,
   });
-  const diagOverlayLayoutRef = useRef({ width: 0, height: 0 });
-  const diagTouchMoveLastLogMsRef = useRef(0);
-  const diagTouchMoveLoggedSinceStartRef = useRef(false);
-  const diagMoveShouldLastLogMsRef = useRef(0);
-  const diagMoveCaptureLastLogMsRef = useRef(0);
-  const diagPanMoveLastLogMsRef = useRef(0);
-  const diagPanMoveLoggedAfterSlopRef = useRef(false);
 
   configRef.current = resolvedConfig;
   mazeSceneDataRef.current = activeMazeSceneData;
   onReadyRef.current = onReady;
   onErrorRef.current = onError;
+  onContextLostRef.current = onContextLost;
+  onMovementBridgeReadyRef.current = onMovementBridgeReady;
+  onLookRegionLayoutRef.current = onLookRegionLayout;
+  onStaminaChangeRef.current = onStaminaChange;
 
   const effectivePaused = Boolean(isPaused || !isAppActive);
   const interactionBlocked = Boolean(effectivePaused || isInteractionDisabled);
@@ -134,370 +155,404 @@ export default function NativeGameplayViewport({
   interactionBlockedRef.current = interactionBlocked;
 
   const resetCameraGesture = useCallback(() => {
-    gestureRef.current.active = false;
+    gestureRef.current.activeTouchId = null;
     gestureRef.current.slopExceeded = false;
-    gestureRef.current.slopAnchorDx = 0;
-    gestureRef.current.slopAnchorDy = 0;
-    gestureRef.current.lastDx = 0;
-    gestureRef.current.lastDy = 0;
+    gestureRef.current.anchorX = 0;
+    gestureRef.current.anchorY = 0;
+    gestureRef.current.lastX = 0;
+    gestureRef.current.lastY = 0;
   }, []);
 
-  const disposeActiveSession = useCallback(() => {
-    initTokenRef.current += 1;
-    resetCameraGesture();
-    const activeSession = sessionRef.current;
-    sessionRef.current = null;
-    if (activeSession) {
-      activeSession.dispose();
+  const resetMovementInput = useCallback(() => {
+    const inputHolder = movementInputRefHandle.current;
+    if (inputHolder && typeof inputHolder === 'object') {
+      if (!inputHolder.current || typeof inputHolder.current !== 'object') {
+        inputHolder.current = { forward: 0, strafe: 0, sprint: false };
+      } else {
+        inputHolder.current.forward = 0;
+        inputHolder.current.strafe = 0;
+        inputHolder.current.sprint = false;
+      }
     }
-  }, [resetCameraGesture]);
 
-  // Single-finger GTA-style free-look swipe responder. Claims responder on
-  // single-touch start so Android's JSResponderHandler calls
-  // requestDisallowInterceptTouchEvent(true) immediately on ACTION_DOWN, while
-  // enforcing the 4dp drag slop before emitting deltas. Uses refs exclusively
-  // so continuous swiping triggers zero React re-renders.
-  const panResponder = useMemo(
-    () =>
-      PanResponder.create({
-        onStartShouldSetPanResponder: (event, gestureState) => {
-          const session = sessionRef.current;
-          const blocked = Boolean(interactionBlockedRef.current);
-          const hasSession = Boolean(session);
-          const sessionDisposed = Boolean(session?.isDisposed);
-          const activeTouches =
-            gestureState?.numberActiveTouches ||
-            event?.nativeEvent?.touches?.length ||
-            0;
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      activeSession.resetMovementInput();
+    }
+  }, []);
 
-          let accepted = false;
-          let reason = 'accepted';
-          if (blocked) {
-            reason = 'interactionBlocked';
-          } else if (!hasSession) {
-            reason = 'noSession';
-          } else if (sessionDisposed) {
-            reason = 'sessionDisposed';
-          } else if (activeTouches !== 1) {
-            reason = `activeTouches=${activeTouches}`;
-          } else {
-            accepted = true;
-          }
+  const setMovementInput = useCallback(
+    (nextInput = null) => {
+      if (interactionBlockedRef.current || !nextInput || typeof nextInput !== 'object') {
+        resetMovementInput();
+        return false;
+      }
 
-          console.log('[ABYSS-TOUCH-DIAG][PanResponder] startShouldSet', {
-            accepted,
-            reason,
-            interactionBlocked: blocked,
-            hasSession,
-            isSceneInitialized: Boolean(session?.isSceneInitialized),
-            sessionDisposed,
-            sessionPaused: Boolean(session?.isPaused),
-            gestureNumberActiveTouches: gestureState?.numberActiveTouches ?? null,
-            activeTouches,
-            ...formatDiagTouchSummary(event),
-          });
+      const forward = clampAxis(nextInput.forward);
+      const strafe = clampAxis(nextInput.strafe);
+      const sprint = Boolean(nextInput.sprint);
 
-          return accepted;
-        },
-        onStartShouldSetPanResponderCapture: (event, gestureState) => {
-          console.log('[ABYSS-TOUCH-DIAG][PanResponder] startShouldSetCapture', {
-            accepted: false,
-            gestureNumberActiveTouches: gestureState?.numberActiveTouches ?? null,
-            touchesCount: event?.nativeEvent?.touches?.length ?? 0,
-          });
+      const inputHolder = movementInputRefHandle.current;
+      if (inputHolder && typeof inputHolder === 'object') {
+        if (!inputHolder.current || typeof inputHolder.current !== 'object') {
+          inputHolder.current = { forward, strafe, sprint };
+        } else {
+          inputHolder.current.forward = forward;
+          inputHolder.current.strafe = strafe;
+          inputHolder.current.sprint = sprint;
+        }
+      }
+
+      const activeSession = sessionRef.current;
+      if (activeSession && !activeSession.isDisposed) {
+        activeSession.setMovementInput({ forward, strafe, sprint });
+      }
+      return true;
+    },
+    [resetMovementInput]
+  );
+
+  const getMovementInput = useCallback(() => {
+    const current = movementInputRefHandle.current?.current;
+    return {
+      forward: clampAxis(current?.forward),
+      strafe: clampAxis(current?.strafe),
+      sprint: Boolean(current?.sprint),
+    };
+  }, []);
+
+  const getPlayerState = useCallback(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.getPlayerSnapshot();
+    }
+    return persistedStateRef.current?.player || null;
+  }, []);
+
+  const getCameraState = useCallback(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.getCameraOrbitState();
+    }
+    return persistedStateRef.current?.camera || null;
+  }, []);
+
+  const setThirdPersonMode = useCallback((mode, options = {}) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.setThirdPersonMode(mode, options);
+    }
+    return configRef.current.cameraRig.thirdPersonMode;
+  }, []);
+
+  const cycleCameraDistance = useCallback((options = {}) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.cycleCameraDistance(options);
+    }
+    return configRef.current.cameraRig.distancePreset;
+  }, []);
+
+  const beginLookTouch = useCallback((identifier, x, y) => {
+    const session = sessionRef.current;
+    if (
+      interactionBlockedRef.current ||
+      !session ||
+      session.isDisposed ||
+      identifier === null ||
+      identifier === undefined ||
+      !Number.isFinite(x) ||
+      !Number.isFinite(y)
+    ) {
+      return false;
+    }
+
+    // Never steal look control from an already active look finger.
+    if (gestureRef.current.activeTouchId !== null) {
+      return false;
+    }
+
+    gestureRef.current.activeTouchId = identifier;
+    gestureRef.current.slopExceeded = false;
+    gestureRef.current.anchorX = x;
+    gestureRef.current.anchorY = y;
+    gestureRef.current.lastX = x;
+    gestureRef.current.lastY = y;
+    return true;
+  }, []);
+
+  const moveLookTouch = useCallback(
+    (identifier, x, y) => {
+      const session = sessionRef.current;
+      if (interactionBlockedRef.current || !session || session.isDisposed) {
+        resetCameraGesture();
+        return false;
+      }
+
+      if (
+        gestureRef.current.activeTouchId === null ||
+        gestureRef.current.activeTouchId !== identifier ||
+        !Number.isFinite(x) ||
+        !Number.isFinite(y)
+      ) {
+        return false;
+      }
+
+      if (!gestureRef.current.slopExceeded) {
+        const movedDistance = Math.hypot(
+          x - gestureRef.current.anchorX,
+          y - gestureRef.current.anchorY
+        );
+        if (movedDistance < CAMERA_RIG_DEFAULTS.touchDragSlopDp) {
           return false;
-        },
-        onMoveShouldSetPanResponder: (event, gestureState) => {
-          const session = sessionRef.current;
-          const blocked = Boolean(interactionBlockedRef.current);
-          const hasSession = Boolean(session);
-          const sessionDisposed = Boolean(session?.isDisposed);
-          const activeTouches = gestureState?.numberActiveTouches ?? 0;
-          const dx = gestureState?.dx ?? 0;
-          const dy = gestureState?.dy ?? 0;
-          const dist = Math.hypot(dx, dy);
-          const slopDp = CAMERA_RIG_DEFAULTS.touchDragSlopDp;
+        }
+        gestureRef.current.slopExceeded = true;
+      }
 
-          let accepted = false;
-          let reason = 'accepted';
-          if (blocked) {
-            reason = 'interactionBlocked';
-          } else if (!hasSession) {
-            reason = 'noSession';
-          } else if (sessionDisposed) {
-            reason = 'sessionDisposed';
-          } else if (activeTouches !== 1) {
-            reason = `activeTouches=${activeTouches}`;
-          } else if (dist < slopDp) {
-            reason = 'belowSlop';
-          } else {
-            accepted = true;
-          }
+      const rawDeltaX = x - gestureRef.current.lastX;
+      const rawDeltaY = y - gestureRef.current.lastY;
+      gestureRef.current.lastX = x;
+      gestureRef.current.lastY = y;
 
-          const now = Date.now();
-          if (
-            accepted ||
-            now - diagMoveShouldLastLogMsRef.current >= DIAG_TOUCH_MOVE_THROTTLE_MS
-          ) {
-            diagMoveShouldLastLogMsRef.current = now;
-            console.log('[ABYSS-TOUCH-DIAG][PanResponder] moveShouldSet', {
-              accepted,
-              reason,
-              dx: Math.round(dx * 10) / 10,
-              dy: Math.round(dy * 10) / 10,
-              hypot: Math.round(dist * 10) / 10,
-              slopDp,
-              activeTouches,
-              touchesCount: event?.nativeEvent?.touches?.length ?? 0,
-            });
-          }
+      if (rawDeltaX === 0 && rawDeltaY === 0) {
+        return false;
+      }
 
-          return accepted;
-        },
-        onMoveShouldSetPanResponderCapture: (_event, gestureState) => {
-          const now = Date.now();
-          if (
-            now - diagMoveCaptureLastLogMsRef.current >= DIAG_TOUCH_MOVE_THROTTLE_MS
-          ) {
-            diagMoveCaptureLastLogMsRef.current = now;
-            console.log('[ABYSS-TOUCH-DIAG][PanResponder] moveShouldSetCapture', {
-              accepted: false,
-              activeTouches: gestureState?.numberActiveTouches ?? 0,
-              dx: Math.round((gestureState?.dx ?? 0) * 10) / 10,
-              dy: Math.round((gestureState?.dy ?? 0) * 10) / 10,
-            });
-          }
-          return false;
-        },
-        onPanResponderGrant: (event, gestureState) => {
-          gestureRef.current.active = true;
-          gestureRef.current.slopExceeded = false;
-          gestureRef.current.slopAnchorDx = gestureState.dx;
-          gestureRef.current.slopAnchorDy = gestureState.dy;
-          gestureRef.current.lastDx = gestureState.dx;
-          gestureRef.current.lastDy = gestureState.dy;
-          diagPanMoveLastLogMsRef.current = 0;
-          diagPanMoveLoggedAfterSlopRef.current = false;
+      const maxDelta = CAMERA_RIG_DEFAULTS.maxSingleMoveDeltaDp;
+      const deltaX = Math.max(-maxDelta, Math.min(maxDelta, rawDeltaX));
+      const deltaY = Math.max(-maxDelta, Math.min(maxDelta, rawDeltaY));
 
-          console.log('[ABYSS-TOUCH-DIAG][PanResponder] grant', {
-            x0: Math.round((gestureState?.x0 ?? 0) * 10) / 10,
-            y0: Math.round((gestureState?.y0 ?? 0) * 10) / 10,
-            dx: gestureState?.dx ?? 0,
-            dy: gestureState?.dy ?? 0,
-            activeTouches: gestureState?.numberActiveTouches ?? null,
-            shouldBlockNative: !interactionBlockedRef.current,
-            overlaySize: diagOverlayLayoutRef.current,
-            ...formatDiagTouchSummary(event),
-          });
-        },
-        onPanResponderStart: (_event, gestureState) => {
-          console.log('[ABYSS-TOUCH-DIAG][PanResponder] responderStart', {
-            activeTouches: gestureState?.numberActiveTouches ?? null,
-            wasActive: gestureRef.current.active,
-          });
-          if (gestureState.numberActiveTouches !== 1) {
-            gestureRef.current.active = false;
-            gestureRef.current.lastDx = gestureState.dx;
-            gestureRef.current.lastDy = gestureState.dy;
-          }
-        },
-        onPanResponderMove: (_event, gestureState) => {
-          const session = sessionRef.current;
-          const now = Date.now();
-          if (interactionBlockedRef.current || !session || session.isDisposed) {
-            console.log('[ABYSS-TOUCH-DIAG][PanResponder] move.rejected', {
-              reason: interactionBlockedRef.current
-                ? 'interactionBlocked'
-                : !session
-                  ? 'noSession'
-                  : 'sessionDisposed',
-              activeTouches: gestureState?.numberActiveTouches ?? null,
-              dx: Math.round((gestureState?.dx ?? 0) * 10) / 10,
-              dy: Math.round((gestureState?.dy ?? 0) * 10) / 10,
-            });
-            resetCameraGesture();
-            return;
-          }
-
-          // Ignore multi-touch / pinch inputs (zoom is excluded in Prompt 6)
-          // and re-anchor cleanly so lifting one finger never jumps the camera.
-          if (gestureState.numberActiveTouches !== 1) {
-            if (
-              now - diagPanMoveLastLogMsRef.current >= DIAG_TOUCH_MOVE_THROTTLE_MS
-            ) {
-              diagPanMoveLastLogMsRef.current = now;
-              console.log('[ABYSS-TOUCH-DIAG][PanResponder] move.rejected', {
-                reason: 'multiTouch',
-                activeTouches: gestureState?.numberActiveTouches ?? null,
-                dx: Math.round((gestureState?.dx ?? 0) * 10) / 10,
-                dy: Math.round((gestureState?.dy ?? 0) * 10) / 10,
-              });
-            }
-            gestureRef.current.active = false;
-            gestureRef.current.lastDx = gestureState.dx;
-            gestureRef.current.lastDy = gestureState.dy;
-            return;
-          }
-
-          if (!gestureRef.current.active) {
-            gestureRef.current.active = true;
-            gestureRef.current.lastDx = gestureState.dx;
-            gestureRef.current.lastDy = gestureState.dy;
-            if (!gestureRef.current.slopExceeded) {
-              gestureRef.current.slopAnchorDx = gestureState.dx;
-              gestureRef.current.slopAnchorDy = gestureState.dy;
-            }
-            console.log('[ABYSS-TOUCH-DIAG][PanResponder] move.reanchored', {
-              activeTouches: gestureState.numberActiveTouches,
-              dx: Math.round(gestureState.dx * 10) / 10,
-              dy: Math.round(gestureState.dy * 10) / 10,
-              slopExceeded: gestureRef.current.slopExceeded,
-            });
-            return;
-          }
-
-          if (!gestureRef.current.slopExceeded) {
-            const movedDistance = Math.hypot(
-              gestureState.dx - gestureRef.current.slopAnchorDx,
-              gestureState.dy - gestureRef.current.slopAnchorDy
-            );
-            if (movedDistance < CAMERA_RIG_DEFAULTS.touchDragSlopDp) {
-              if (
-                now - diagPanMoveLastLogMsRef.current >=
-                DIAG_TOUCH_MOVE_THROTTLE_MS
-              ) {
-                diagPanMoveLastLogMsRef.current = now;
-                console.log('[ABYSS-TOUCH-DIAG][PanResponder] move.deadzone', {
-                  activeTouches: gestureState.numberActiveTouches,
-                  dx: Math.round(gestureState.dx * 10) / 10,
-                  dy: Math.round(gestureState.dy * 10) / 10,
-                  movedDistance: Math.round(movedDistance * 10) / 10,
-                  slopDp: CAMERA_RIG_DEFAULTS.touchDragSlopDp,
-                  slopExceeded: false,
-                });
-              }
-              return;
-            }
-            gestureRef.current.slopExceeded = true;
-            console.log('[ABYSS-TOUCH-DIAG][PanResponder] move.slopExceeded', {
-              activeTouches: gestureState.numberActiveTouches,
-              movedDistance: Math.round(movedDistance * 10) / 10,
-              dx: Math.round(gestureState.dx * 10) / 10,
-              dy: Math.round(gestureState.dy * 10) / 10,
-            });
-          }
-
-          const rawDeltaX = gestureState.dx - gestureRef.current.lastDx;
-          const rawDeltaY = gestureState.dy - gestureRef.current.lastDy;
-          gestureRef.current.lastDx = gestureState.dx;
-          gestureRef.current.lastDy = gestureState.dy;
-
-          if (rawDeltaX === 0 && rawDeltaY === 0) {
-            if (
-              now - diagPanMoveLastLogMsRef.current >= DIAG_TOUCH_MOVE_THROTTLE_MS
-            ) {
-              diagPanMoveLastLogMsRef.current = now;
-              console.log('[ABYSS-TOUCH-DIAG][PanResponder] move.zeroDelta', {
-                activeTouches: gestureState.numberActiveTouches,
-                dx: Math.round(gestureState.dx * 10) / 10,
-                dy: Math.round(gestureState.dy * 10) / 10,
-                slopExceeded: true,
-              });
-            }
-            return;
-          }
-
-          const maxDelta = CAMERA_RIG_DEFAULTS.maxSingleMoveDeltaDp;
-          const deltaX = Math.max(-maxDelta, Math.min(maxDelta, rawDeltaX));
-          const deltaY = Math.max(-maxDelta, Math.min(maxDelta, rawDeltaY));
-
-          const acceptedBySession = session.applyCameraLookDelta(deltaX, deltaY);
-          if (
-            !diagPanMoveLoggedAfterSlopRef.current ||
-            now - diagPanMoveLastLogMsRef.current >= DIAG_TOUCH_MOVE_THROTTLE_MS
-          ) {
-            diagPanMoveLoggedAfterSlopRef.current = true;
-            diagPanMoveLastLogMsRef.current = now;
-            console.log('[ABYSS-TOUCH-DIAG][PanResponder] move.cameraInput', {
-              acceptedBySession,
-              activeTouches: gestureState.numberActiveTouches,
-              slopExceeded: gestureRef.current.slopExceeded,
-              dx: Math.round(gestureState.dx * 10) / 10,
-              dy: Math.round(gestureState.dy * 10) / 10,
-              rawDeltaX: Math.round(rawDeltaX * 100) / 100,
-              rawDeltaY: Math.round(rawDeltaY * 100) / 100,
-              deltaX: Math.round(deltaX * 100) / 100,
-              deltaY: Math.round(deltaY * 100) / 100,
-            });
-          }
-        },
-        onPanResponderEnd: (_event, gestureState) => {
-          console.log('[ABYSS-TOUCH-DIAG][PanResponder] responderEnd', {
-            activeTouches: gestureState?.numberActiveTouches ?? null,
-          });
-          if (gestureState.numberActiveTouches !== 1) {
-            gestureRef.current.active = false;
-          }
-        },
-        onPanResponderRelease: (_event, gestureState) => {
-          console.log('[ABYSS-TOUCH-DIAG][PanResponder] release', {
-            activeTouches: gestureState?.numberActiveTouches ?? null,
-            dx: Math.round((gestureState?.dx ?? 0) * 10) / 10,
-            dy: Math.round((gestureState?.dy ?? 0) * 10) / 10,
-            slopExceeded: gestureRef.current.slopExceeded,
-          });
-          resetCameraGesture();
-        },
-        onPanResponderTerminate: (_event, gestureState) => {
-          console.log('[ABYSS-TOUCH-DIAG][PanResponder] terminate', {
-            activeTouches: gestureState?.numberActiveTouches ?? null,
-            dx: Math.round((gestureState?.dx ?? 0) * 10) / 10,
-            dy: Math.round((gestureState?.dy ?? 0) * 10) / 10,
-            slopExceeded: gestureRef.current.slopExceeded,
-          });
-          resetCameraGesture();
-        },
-        onPanResponderTerminationRequest: (_event, gestureState) => {
-          const allowTermination = Boolean(
-            interactionBlockedRef.current ||
-              !sessionRef.current ||
-              sessionRef.current.isDisposed
-          );
-          console.log('[ABYSS-TOUCH-DIAG][PanResponder] terminationRequest', {
-            allowTermination,
-            interactionBlocked: Boolean(interactionBlockedRef.current),
-            hasSession: Boolean(sessionRef.current),
-            sessionDisposed: Boolean(sessionRef.current?.isDisposed),
-            activeTouches: gestureState?.numberActiveTouches ?? null,
-          });
-          return allowTermination;
-        },
-        onShouldBlockNativeResponder: () => {
-          const blockNative = !interactionBlockedRef.current;
-          console.log(
-            '[ABYSS-TOUCH-DIAG][PanResponder] shouldBlockNativeResponder',
-            { blockNative }
-          );
-          return blockNative;
-        },
-      }),
+      session.applyCameraLookDelta(deltaX, deltaY);
+      return true;
+    },
     [resetCameraGesture]
   );
+
+  const endLookTouch = useCallback(
+    (identifier) => {
+      if (gestureRef.current.activeTouchId === null) {
+        return false;
+      }
+      if (
+        identifier !== undefined &&
+        identifier !== null &&
+        gestureRef.current.activeTouchId !== identifier
+      ) {
+        return false;
+      }
+      resetCameraGesture();
+      return true;
+    },
+    [resetCameraGesture]
+  );
+
+  const getLookRegionBounds = useCallback(
+    () => lookRegionBoundsRef.current,
+    []
+  );
+
+  const movementBridge = useMemo(
+    () => ({
+      setMovementInput,
+      resetMovementInput,
+      getMovementInput,
+      getPlayerState,
+      getCameraState,
+      setThirdPersonMode,
+      cycleCameraDistance,
+      beginLookTouch,
+      moveLookTouch,
+      endLookTouch,
+      cancelLookTouch: endLookTouch,
+      resetCameraGesture,
+      getLookRegionBounds,
+      movementInputRef: activeMovementInputRef,
+    }),
+    [
+      setMovementInput,
+      resetMovementInput,
+      getMovementInput,
+      getPlayerState,
+      getCameraState,
+      setThirdPersonMode,
+      cycleCameraDistance,
+      beginLookTouch,
+      moveLookTouch,
+      endLookTouch,
+      resetCameraGesture,
+      getLookRegionBounds,
+      activeMovementInputRef,
+    ]
+  );
+
+  useImperativeHandle(ref, () => movementBridge, [movementBridge]);
+
+  useEffect(() => {
+    if (typeof onMovementBridgeReadyRef.current === 'function') {
+      onMovementBridgeReadyRef.current(movementBridge);
+    }
+    return () => {
+      if (typeof onMovementBridgeReadyRef.current === 'function') {
+        onMovementBridgeReadyRef.current(null);
+      }
+    };
+  }, [movementBridge]);
+
+  const disposeActiveSession = useCallback(
+    ({ preserveState = false } = {}) => {
+      initTokenRef.current += 1;
+      resetCameraGesture();
+      const activeSession = sessionRef.current;
+      if (preserveState && activeSession && !activeSession.isDisposed) {
+        const snapshot = activeSession.getPersistenceSnapshot();
+        if (snapshot) {
+          persistedStateRef.current = snapshot;
+        }
+      }
+      resetMovementInput();
+      sessionRef.current = null;
+      if (activeSession) {
+        activeSession.dispose();
+      }
+    },
+    [resetCameraGesture, resetMovementInput]
+  );
+
+  // Sync external movementInputRef into active session if caller swaps it.
+  useEffect(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      activeSession.setInputSource(activeMovementInputRef);
+    }
+  }, [activeMovementInputRef]);
+
+  // Standalone touch handlers for the right-side look region when not hosted
+  // inside GameplayScreen's unified multi-touch coordinator.
+  const handleLookTouchStart = useCallback(
+    (event) => {
+      if (externalTouchCoordinator || interactionBlockedRef.current) {
+        return;
+      }
+      const changed = event?.nativeEvent?.changedTouches;
+      if (!Array.isArray(changed)) return;
+      for (let i = 0; i < changed.length; i += 1) {
+        const point = extractTouchPoint(changed[i]);
+        if (point && beginLookTouch(point.identifier, point.x, point.y)) {
+          break;
+        }
+      }
+    },
+    [beginLookTouch, externalTouchCoordinator]
+  );
+
+  const handleLookTouchMove = useCallback(
+    (event) => {
+      if (
+        externalTouchCoordinator ||
+        gestureRef.current.activeTouchId === null
+      ) {
+        return;
+      }
+      const nativeEvent = event?.nativeEvent;
+      const activeTouch =
+        findTouchByIdentifier(
+          nativeEvent?.changedTouches,
+          gestureRef.current.activeTouchId
+        ) ||
+        findTouchByIdentifier(
+          nativeEvent?.touches,
+          gestureRef.current.activeTouchId
+        );
+      if (!activeTouch) return;
+      const point = extractTouchPoint(activeTouch);
+      if (point) {
+        moveLookTouch(point.identifier, point.x, point.y);
+      }
+    },
+    [externalTouchCoordinator, moveLookTouch]
+  );
+
+  const handleLookTouchEnd = useCallback(
+    (event) => {
+      if (
+        externalTouchCoordinator ||
+        gestureRef.current.activeTouchId === null
+      ) {
+        return;
+      }
+      const nativeEvent = event?.nativeEvent;
+      const ended = findTouchByIdentifier(
+        nativeEvent?.changedTouches,
+        gestureRef.current.activeTouchId
+      );
+      const stillPresent = findTouchByIdentifier(
+        nativeEvent?.touches,
+        gestureRef.current.activeTouchId
+      );
+      if (ended || !stillPresent) {
+        resetCameraGesture();
+      }
+    },
+    [externalTouchCoordinator, resetCameraGesture]
+  );
+
+  const handleLookTouchCancel = useCallback(
+    (event) => {
+      if (
+        externalTouchCoordinator ||
+        gestureRef.current.activeTouchId === null
+      ) {
+        return;
+      }
+      const changed = event?.nativeEvent?.changedTouches;
+      if (
+        !Array.isArray(changed) ||
+        changed.length === 0 ||
+        findTouchByIdentifier(changed, gestureRef.current.activeTouchId)
+      ) {
+        resetCameraGesture();
+      }
+    },
+    [externalTouchCoordinator, resetCameraGesture]
+  );
+
+  const handleLookSurfaceLayout = useCallback((event) => {
+    const layout = event?.nativeEvent?.layout;
+    if (!layout || layout.width <= 0 || layout.height <= 0) {
+      return;
+    }
+    const nextBounds = {
+      x: layout.x,
+      y: layout.y,
+      width: layout.width,
+      height: layout.height,
+    };
+    lookRegionBoundsRef.current = nextBounds;
+    if (typeof onLookRegionLayoutRef.current === 'function') {
+      onLookRegionLayoutRef.current(nextBounds);
+    }
+  }, []);
 
   // Track React mount lifecycle and unconditionally dispose owned GL resources on unmount.
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
-      disposeActiveSession();
+      disposeActiveSession({ preserveState: false });
+      persistedStateRef.current = null;
     };
   }, [disposeActiveSession]);
 
-  // Pause rendering when Android/iOS moves the app into background/inactive state.
+  // Pause rendering and clear movement input when Android/iOS moves the app into background/inactive state.
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
       if (!isMountedRef.current) return;
-      setIsAppActive(nextState === 'active');
+      const nextActive = nextState === 'active';
+      if (!nextActive) {
+        resetCameraGesture();
+        resetMovementInput();
+      }
+      setIsAppActive(nextActive);
     });
 
     return () => {
@@ -505,47 +560,21 @@ export default function NativeGameplayViewport({
         subscription.remove();
       }
     };
-  }, []);
+  }, [resetCameraGesture, resetMovementInput]);
 
-  // Track viewport & interaction state transitions for runtime touch diagnostics.
-  useEffect(() => {
-    const session = sessionRef.current;
-    console.log('[ABYSS-TOUCH-DIAG][Viewport] state', {
-      platform: Platform.OS,
-      overlayMounted: !viewportError,
-      viewportError: viewportError || null,
-      isInteractionDisabled: Boolean(isInteractionDisabled),
-      isPaused: Boolean(isPaused),
-      isAppActive: Boolean(isAppActive),
-      effectivePaused,
-      interactionBlocked,
-      overlayPointerEvents: interactionBlocked ? 'none' : 'auto',
-      overlayLayout: diagOverlayLayoutRef.current,
-      hasSession: Boolean(session),
-      isSceneInitialized: Boolean(session?.isSceneInitialized),
-      sessionDisposed: Boolean(session?.isDisposed),
-      sessionPaused: Boolean(session?.isPaused),
-    });
-  }, [
-    viewportError,
-    isInteractionDisabled,
-    isPaused,
-    isAppActive,
-    effectivePaused,
-    interactionBlocked,
-  ]);
-
-  // Reset any in-flight swipe gesture when interaction is disabled (e.g. launch transition).
+  // Reset any in-flight swipe gesture or movement input when interaction is blocked.
   useEffect(() => {
     if (interactionBlocked) {
       resetCameraGesture();
+      resetMovementInput();
     }
-  }, [interactionBlocked, resetCameraGesture]);
+  }, [interactionBlocked, resetCameraGesture, resetMovementInput]);
 
-  // Synchronize pause/resume state with the active session and clear any in-flight gesture.
+  // Synchronize pause/resume state with the active session and clear movement/gesture state.
   useEffect(() => {
     if (effectivePaused) {
       resetCameraGesture();
+      resetMovementInput();
     }
 
     const session = sessionRef.current;
@@ -556,12 +585,16 @@ export default function NativeGameplayViewport({
     } else {
       session.resume();
     }
-  }, [effectivePaused, resetCameraGesture]);
+  }, [effectivePaused, resetCameraGesture, resetMovementInput]);
 
   // Apply live render and camera configuration updates without rebuilding scene geometry.
   useEffect(() => {
     const session = sessionRef.current;
     if (!session || session.isDisposed) return;
+
+    const explicitDistancePreset =
+      renderConfigInput?.cameraDistancePreset ??
+      renderConfigInput?.cameraRig?.distancePreset;
 
     session.updateConfig({
       qualityPreset: resolvedConfig.presetId,
@@ -573,9 +606,12 @@ export default function NativeGameplayViewport({
       particlesEnabled: resolvedConfig.environment.particlesEnabled,
       invertY: resolvedConfig.cameraRig.invertY,
       touchLookSensitivityRad: resolvedConfig.cameraRig.touchLookSensitivity,
-      cameraDistancePreset: resolvedConfig.cameraRig.distancePreset,
+      ...(explicitDistancePreset !== undefined
+        ? { cameraDistancePreset: resolvedConfig.cameraRig.distancePreset }
+        : {}),
+      thirdPersonMode: resolvedConfig.cameraRig.thirdPersonMode,
     });
-  }, [resolvedConfig]);
+  }, [renderConfigInput, resolvedConfig]);
 
   const reportViewportFailure = useCallback((error, fallbackMessage) => {
     if (!isMountedRef.current) return;
@@ -592,7 +628,10 @@ export default function NativeGameplayViewport({
   }, []);
 
   const handleContextLost = useCallback(() => {
-    disposeActiveSession();
+    disposeActiveSession({ preserveState: true });
+    if (typeof onContextLostRef.current === 'function') {
+      onContextLostRef.current();
+    }
     if (!isMountedRef.current) return;
 
     // Attempt a single automatic surface rebuild if the OS reclaimed the GL surface.
@@ -615,8 +654,9 @@ export default function NativeGameplayViewport({
         return;
       }
 
-      // Prevent duplicate renderers or render loops if Expo supplies a new GL context.
-      disposeActiveSession();
+      // Prevent duplicate renderers or render loops if Expo supplies a new GL context,
+      // while preserving player/camera state if replacing a live session.
+      disposeActiveSession({ preserveState: Boolean(sessionRef.current) });
       const activeInitToken = initTokenRef.current;
       setViewportError(null);
 
@@ -628,6 +668,8 @@ export default function NativeGameplayViewport({
           gl,
           mazeSceneData: mazeSceneDataRef.current,
           deferSceneBuild: true,
+          initialSnapshot: persistedStateRef.current,
+          movementInputRef: movementInputRefHandle.current,
           renderConfig: {
             qualityPreset: currentConfig.presetId,
             antialias: currentConfig.renderer.antialias,
@@ -639,18 +681,22 @@ export default function NativeGameplayViewport({
             invertY: currentConfig.cameraRig.invertY,
             touchLookSensitivityRad: currentConfig.cameraRig.touchLookSensitivity,
             cameraDistancePreset: currentConfig.cameraRig.distancePreset,
+            thirdPersonMode: currentConfig.cameraRig.thirdPersonMode,
           },
           layoutWidth: width,
           layoutHeight: height,
+          onStaminaChange: (staminaSnapshot) => {
+            if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
+              return;
+            }
+            if (typeof onStaminaChangeRef.current === 'function') {
+              onStaminaChangeRef.current(staminaSnapshot);
+            }
+          },
           onFirstFrame: () => {
             if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
               return;
             }
-            console.log('[ABYSS-TOUCH-DIAG][Viewport] onFirstFrame', {
-              interactionBlocked: Boolean(interactionBlockedRef.current),
-              effectivePaused: Boolean(effectivePausedRef.current),
-              overlayLayout: diagOverlayLayoutRef.current,
-            });
             autoRecoveryCountRef.current = 0;
             if (typeof onReadyRef.current === 'function') {
               onReadyRef.current();
@@ -661,7 +707,7 @@ export default function NativeGameplayViewport({
             if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
               return;
             }
-            disposeActiveSession();
+            disposeActiveSession({ preserveState: true });
             reportViewportFailure(
               runtimeError,
               'A rendering error interrupted the 3D viewport.'
@@ -675,12 +721,6 @@ export default function NativeGameplayViewport({
         }
 
         sessionRef.current = session;
-        console.log('[ABYSS-TOUCH-DIAG][Viewport] sessionCreated', {
-          layoutWidth: width,
-          layoutHeight: height,
-          interactionBlocked: Boolean(interactionBlockedRef.current),
-          effectivePaused: Boolean(effectivePausedRef.current),
-        });
 
         const isCancelled = () =>
           !isMountedRef.current ||
@@ -691,14 +731,6 @@ export default function NativeGameplayViewport({
         session
           .initializeAsync({ isCancelled })
           .then((initialized) => {
-            console.log('[ABYSS-TOUCH-DIAG][Viewport] initializeAsync.done', {
-              initialized: Boolean(initialized),
-              cancelled: isCancelled(),
-              effectivePaused: Boolean(effectivePausedRef.current),
-              interactionBlocked: Boolean(interactionBlockedRef.current),
-              isSceneInitialized: Boolean(session.isSceneInitialized),
-              sessionDisposed: Boolean(session.isDisposed),
-            });
             if (!initialized || isCancelled()) {
               return;
             }
@@ -710,14 +742,14 @@ export default function NativeGameplayViewport({
             if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
               return;
             }
-            disposeActiveSession();
+            disposeActiveSession({ preserveState: true });
             reportViewportFailure(
               asyncInitError,
               'Unable to initialize the 3D scene on this device.'
             );
           });
       } catch (initError) {
-        disposeActiveSession();
+        disposeActiveSession({ preserveState: true });
         reportViewportFailure(
           initError,
           'Unable to start the 3D renderer on this device.'
@@ -729,10 +761,6 @@ export default function NativeGameplayViewport({
 
   const handleLayout = useCallback((event) => {
     const { width, height } = event?.nativeEvent?.layout || {};
-    console.log('[ABYSS-TOUCH-DIAG][Viewport] container.onLayout', {
-      width: Number.isFinite(width) ? Math.round(width) : width,
-      height: Number.isFinite(height) ? Math.round(height) : height,
-    });
     if (!Number.isFinite(width) || !Number.isFinite(height)) return;
     if (width <= 0 || height <= 0) return;
 
@@ -742,59 +770,8 @@ export default function NativeGameplayViewport({
     }
   }, []);
 
-  const handleGestureOverlayLayout = useCallback((event) => {
-    const layout = event?.nativeEvent?.layout || {};
-    const width = Math.round(layout.width ?? 0);
-    const height = Math.round(layout.height ?? 0);
-    diagOverlayLayoutRef.current = { width, height };
-    console.log('[ABYSS-TOUCH-DIAG][Viewport] gestureOverlay.onLayout', {
-      x: Math.round(layout.x ?? 0),
-      y: Math.round(layout.y ?? 0),
-      width,
-      height,
-      interactionBlocked: Boolean(interactionBlockedRef.current),
-      pointerEvents: interactionBlockedRef.current ? 'none' : 'auto',
-    });
-  }, []);
-
-  const handleOverlayTouchStart = useCallback((event) => {
-    diagTouchMoveLoggedSinceStartRef.current = false;
-    diagTouchMoveLastLogMsRef.current = 0;
-    console.log('[ABYSS-TOUCH-DIAG][TouchDispatch] onTouchStart', {
-      interactionBlocked: Boolean(interactionBlockedRef.current),
-      overlayLayout: diagOverlayLayoutRef.current,
-      ...formatDiagTouchSummary(event),
-    });
-  }, []);
-
-  const handleOverlayTouchMove = useCallback((event) => {
-    const now = Date.now();
-    if (
-      !diagTouchMoveLoggedSinceStartRef.current ||
-      now - diagTouchMoveLastLogMsRef.current >= DIAG_TOUCH_MOVE_THROTTLE_MS
-    ) {
-      diagTouchMoveLoggedSinceStartRef.current = true;
-      diagTouchMoveLastLogMsRef.current = now;
-      console.log('[ABYSS-TOUCH-DIAG][TouchDispatch] onTouchMove', {
-        ...formatDiagTouchSummary(event),
-      });
-    }
-  }, []);
-
-  const handleOverlayTouchEnd = useCallback((event) => {
-    console.log('[ABYSS-TOUCH-DIAG][TouchDispatch] onTouchEnd', {
-      ...formatDiagTouchSummary(event),
-    });
-  }, []);
-
-  const handleOverlayTouchCancel = useCallback((event) => {
-    console.log('[ABYSS-TOUCH-DIAG][TouchDispatch] onTouchCancel', {
-      ...formatDiagTouchSummary(event),
-    });
-  }, []);
-
   const handleRetryViewport = useCallback(() => {
-    disposeActiveSession();
+    disposeActiveSession({ preserveState: true });
     autoRecoveryCountRef.current = 0;
     setViewportError(null);
     setSurfaceKey((prev) => prev + 1);
@@ -836,16 +813,25 @@ export default function NativeGameplayViewport({
             onContextLost={Platform.OS === 'web' ? handleContextLost : undefined}
           />
           <View
-            style={styles.gestureOverlay}
-            pointerEvents={interactionBlocked ? 'none' : 'auto'}
+            style={styles.rightLookSurface}
+            pointerEvents={
+              interactionBlocked || externalTouchCoordinator ? 'none' : 'auto'
+            }
             collapsable={false}
-            onLayout={handleGestureOverlayLayout}
+            onLayout={handleLookSurfaceLayout}
+            onTouchStart={
+              externalTouchCoordinator ? undefined : handleLookTouchStart
+            }
+            onTouchMove={
+              externalTouchCoordinator ? undefined : handleLookTouchMove
+            }
+            onTouchEnd={
+              externalTouchCoordinator ? undefined : handleLookTouchEnd
+            }
+            onTouchCancel={
+              externalTouchCoordinator ? undefined : handleLookTouchCancel
+            }
             testID="gameplay-camera-gesture-layer"
-            {...panResponder.panHandlers}
-            onTouchStart={handleOverlayTouchStart}
-            onTouchMove={handleOverlayTouchMove}
-            onTouchEnd={handleOverlayTouchEnd}
-            onTouchCancel={handleOverlayTouchCancel}
           />
         </>
       ) : (
@@ -878,7 +864,9 @@ export default function NativeGameplayViewport({
       )}
     </View>
   );
-}
+});
+
+export default NativeGameplayViewport;
 
 const styles = StyleSheet.create({
   container: {
@@ -894,12 +882,12 @@ const styles = StyleSheet.create({
     zIndex: 0,
     backgroundColor: RENDERER_DEFAULTS.backgroundColorCss,
   },
-  gestureOverlay: {
+  rightLookSurface: {
     position: 'absolute',
     top: 0,
     right: 0,
     bottom: 0,
-    left: 0,
+    left: `${Math.round(RIGHT_LOOK_REGION_LEFT_RATIO * 100)}%`,
     zIndex: 1,
     backgroundColor: 'transparent',
   },

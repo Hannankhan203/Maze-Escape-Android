@@ -5,26 +5,31 @@ import {
   CAMERA_RIG_DEFAULTS,
   DEFAULT_THIRD_PERSON_CAMERA_DISTANCE,
   THIRD_PERSON_CAMERA_DISTANCES,
+  THIRD_PERSON_CAMERA_MODES,
+  normalizeThirdPersonCameraMode,
 } from './renderConfig';
 
+export { THIRD_PERSON_CAMERA_DISTANCES, THIRD_PERSON_CAMERA_MODES };
+
 /**
- * Native Three.js third-person free-look orbit camera rig for THE ABYSS Android.
+ * Native Three.js third-person camera rig for THE ABYSS Android.
  *
- * Ported from the original web CameraRig free-look architecture and tailored
- * for Android touch-drag inspection (GTA San Andreas Mobile style):
- * - Orbits smoothly around a stationary player character's upper-body target
- *   (`playerPos.y + 1.05m`) using independent yaw and clamped pitch.
- * - Never moves, turns, or mutates the player character transform.
- * - Protects against maze wall penetration via O(steps) grid circle-vs-AABB
- *   swept collision (scaling identically from 13x13 to 51x51 mazes) plus
- *   floor and ceiling/vent ray-plane + post-damping clamping.
- * - Zero per-frame heap allocations inside `update(deltaSec)`.
+ * Supports both `free-look` (GTA-style independent orbit around player) and
+ * `character-follow` (over-the-shoulder follow behind player facing) modes:
+ * - Coordinates: +X East, +Z South, +Y Up; yaw 0 faces -Z.
+ * - Tracks moving player position via `setPlayerPosition` / `setPlayerAnchor`.
+ * - Provides zero-allocation camera-relative horizontal movement basis vectors
+ *   via `getCameraForwardVector`, `getCameraRightVector`, and `getMovementBasis`.
+ * - Prevents maze wall penetration via O(steps) grid circle-vs-AABB swept
+ *   collision plus floor/ceiling ray-plane and post-damping clamping.
+ * - Zero per-frame heap allocations inside `update()` and movement basis queries.
  * - Deterministic, idempotent disposal.
  */
 
 const TWO_PI = Math.PI * 2;
 const WALL_SWEEP_BINARY_SEARCH_STEPS = 6;
 const WALL_SWEEP_PULLBACK_EPSILON = 0.004;
+const DISTANCE_PRESET_ORDER = Object.freeze(['close', 'medium', 'far']);
 
 function clamp(value, min, max) {
   return value < min ? min : value > max ? max : value;
@@ -56,8 +61,14 @@ export class CameraRig {
     this.camera = camera;
     this.camera.rotation.order = 'YXZ';
 
+    const thirdPersonMode = normalizeThirdPersonCameraMode(
+      options.thirdPersonMode ?? options.thirdPersonCameraMode,
+      CAMERA_RIG_DEFAULTS.thirdPersonMode
+    );
     const distancePreset = resolveThirdPersonDistancePreset(
-      options.distancePreset ?? CAMERA_RIG_DEFAULTS.distancePreset
+      options.distancePreset ??
+        options.cameraDistancePreset ??
+        CAMERA_RIG_DEFAULTS.distancePreset
     );
     const presetDistance = THIRD_PERSON_CAMERA_DISTANCES[distancePreset];
     const followDistance =
@@ -73,8 +84,18 @@ export class CameraRig {
       : CAMERA_RIG_DEFAULTS.maxPitch;
 
     this.config = {
+      thirdPersonMode,
       distancePreset,
       followDistance,
+      followHeight: Number.isFinite(options.followHeight)
+        ? Math.max(0.8, options.followHeight)
+        : CAMERA_RIG_DEFAULTS.followHeight,
+      shoulderOffset: Number.isFinite(options.shoulderOffset)
+        ? options.shoulderOffset
+        : CAMERA_RIG_DEFAULTS.shoulderOffset,
+      lookAheadDistance: Number.isFinite(options.lookAheadDistance)
+        ? Math.max(1.0, options.lookAheadDistance)
+        : CAMERA_RIG_DEFAULTS.lookAheadDistance,
       minOrbitDistance: Number.isFinite(options.minOrbitDistance)
         ? Math.max(0.3, options.minOrbitDistance)
         : CAMERA_RIG_DEFAULTS.minOrbitDistance,
@@ -115,6 +136,7 @@ export class CameraRig {
       reducedMotion: Boolean(options.reducedMotion),
     };
 
+    this._thirdPersonMode = thirdPersonMode;
     this._maze = null;
     this._mazeRows = 0;
     this._mazeCols = 0;
@@ -131,6 +153,8 @@ export class CameraRig {
         options.playerPosition.z,
         options.playerYaw ?? 0
       );
+    } else if (Number.isFinite(options.playerYaw)) {
+      this._playerYaw = normalizeAngle(options.playerYaw);
     }
 
     this._orbitYaw = Number.isFinite(options.initialOrbitYaw)
@@ -139,7 +163,15 @@ export class CameraRig {
     this._orbitPitch = Number.isFinite(options.initialOrbitPitch)
       ? clamp(options.initialOrbitPitch, this.config.minPitch, this.config.maxPitch)
       : -0.11;
+    this._followYaw = Number.isFinite(options.initialFollowYaw)
+      ? normalizeAngle(options.initialFollowYaw)
+      : this._playerYaw;
+    this._followPitch = Number.isFinite(options.initialFollowPitch)
+      ? clamp(options.initialFollowPitch, this.config.minPitch, this.config.maxPitch)
+      : -0.08;
+
     this._currentFollowDistance = this.config.followDistance;
+    this._currentShoulderOffset = this.config.shoulderOffset;
     this._distanceTransitionActive = false;
 
     // Pre-allocated scratch math objects (zero per-frame garbage allocations).
@@ -147,10 +179,19 @@ export class CameraRig {
     this._targetLookAt = new THREE.Vector3();
     this._targetEuler = new THREE.Euler(0, 0, 0, 'YXZ');
     this._targetQuat = new THREE.Quaternion();
-    this._diagLastLookLogMs = 0;
-    this._diagLastUpdateLogMs = 0;
-    this._diagLastLoggedYaw = this._orbitYaw;
-    this._diagLastLoggedPitch = this._orbitPitch;
+    this._lookMatrix = new THREE.Matrix4();
+    this._up = new THREE.Vector3(0, 1, 0);
+    this._safeOffsets = {
+      followDistance: this.config.followDistance,
+      shoulderOffset: this.config.shoulderOffset,
+    };
+    this._forwardVecScratch = { x: 0, y: 0, z: -1 };
+    this._rightVecScratch = { x: 1, y: 0, z: 0 };
+    this._basisScratch = {
+      forward: { x: 0, z: -1 },
+      right: { x: 1, z: 0 },
+      targetYaw: 0,
+    };
 
     this.isDisposed = false;
   }
@@ -183,8 +224,8 @@ export class CameraRig {
   }
 
   /**
-   * Records the stationary player's world anchor for orbit targeting.
-   * Read-only: CameraRig never writes back to any player transform.
+   * Records the player's current world position and optional facing yaw for
+   * follow/orbit targeting. Read-only: CameraRig never mutates playerGroup.
    */
   setPlayerAnchor(x, y, z, yaw = this._playerYaw) {
     if (this.isDisposed) return;
@@ -195,8 +236,26 @@ export class CameraRig {
   }
 
   /**
-   * Updates live control preferences (touch sensitivity, invertY, reducedMotion)
-   * without resetting the current orbit angles.
+   * Updates the tracked player world position from either `(vector3Like, yaw)`
+   * or `(x, y, z, yaw)` with zero allocations.
+   */
+  setPlayerPosition(xOrPos, yOrYaw = undefined, z = undefined, yaw = undefined) {
+    if (this.isDisposed) return;
+    if (xOrPos && typeof xOrPos === 'object') {
+      if (Number.isFinite(xOrPos.x)) this._playerPos.x = xOrPos.x;
+      if (Number.isFinite(xOrPos.y)) this._playerPos.y = xOrPos.y;
+      if (Number.isFinite(xOrPos.z)) this._playerPos.z = xOrPos.z;
+      if (Number.isFinite(yOrYaw)) {
+        this._playerYaw = normalizeAngle(yOrYaw);
+      }
+      return;
+    }
+    this.setPlayerAnchor(xOrPos, yOrYaw, z, yaw ?? this._playerYaw);
+  }
+
+  /**
+   * Updates live control preferences (touch sensitivity, invertY, reducedMotion,
+   * thirdPersonMode, distancePreset) without resetting active camera angles.
    */
   updateSettings(partial = {}) {
     if (this.isDisposed || !partial || typeof partial !== 'object') return;
@@ -217,17 +276,187 @@ export class CameraRig {
     if (typeof partial.distancePreset === 'string') {
       this.setDistancePreset(partial.distancePreset);
     }
+    if (
+      typeof partial.thirdPersonMode === 'string' ||
+      typeof partial.thirdPersonCameraMode === 'string'
+    ) {
+      this.setThirdPersonMode(
+        partial.thirdPersonMode ?? partial.thirdPersonCameraMode
+      );
+    }
   }
 
-  setDistancePreset(preset) {
-    if (this.isDisposed) return;
+  getThirdPersonMode() {
+    return this._thirdPersonMode;
+  }
+
+  isFreeLookActive() {
+    return this._thirdPersonMode === THIRD_PERSON_CAMERA_MODES.FREE_LOOK;
+  }
+
+  setThirdPersonMode(mode, options = {}) {
+    if (this.isDisposed) return this._thirdPersonMode;
+    const normalized = normalizeThirdPersonCameraMode(
+      mode,
+      this._thirdPersonMode
+    );
+    if (normalized === this._thirdPersonMode && !options?.forceSync) {
+      return this._thirdPersonMode;
+    }
+
+    const prevMode = this._thirdPersonMode;
+    this._thirdPersonMode = normalized;
+    this.config.thirdPersonMode = normalized;
+
+    if (prevMode !== normalized) {
+      if (
+        normalized === THIRD_PERSON_CAMERA_MODES.CHARACTER_FOLLOW &&
+        !options?.preserveFollowAngles
+      ) {
+        this._followYaw = Number.isFinite(options?.followYaw)
+          ? normalizeAngle(options.followYaw)
+          : this._orbitYaw;
+        this._followPitch = clamp(
+          Number.isFinite(options?.followPitch)
+            ? options.followPitch
+            : this._orbitPitch,
+          this.config.minPitch,
+          this.config.maxPitch
+        );
+      } else if (
+        normalized === THIRD_PERSON_CAMERA_MODES.FREE_LOOK &&
+        !options?.preserveOrbitAngles
+      ) {
+        this._orbitYaw = Number.isFinite(options?.orbitYaw)
+          ? normalizeAngle(options.orbitYaw)
+          : this._followYaw;
+        this._orbitPitch = clamp(
+          Number.isFinite(options?.orbitPitch)
+            ? options.orbitPitch
+            : this._followPitch,
+          this.config.minPitch,
+          this.config.maxPitch
+        );
+      }
+    }
+
+    if (options?.immediate) {
+      this.snap();
+    }
+    return this._thirdPersonMode;
+  }
+
+  getCameraDistancePreset() {
+    return this.config.distancePreset;
+  }
+
+  setDistancePreset(preset, options = {}) {
+    if (this.isDisposed) return this.config.distancePreset;
     const normalized = resolveThirdPersonDistancePreset(preset);
     const nextDistance = THIRD_PERSON_CAMERA_DISTANCES[normalized];
-    if (nextDistance !== this.config.followDistance) {
-      this.config.distancePreset = normalized;
-      this.config.followDistance = nextDistance;
+    const changed =
+      normalized !== this.config.distancePreset ||
+      nextDistance !== this.config.followDistance;
+
+    this.config.distancePreset = normalized;
+    this.config.followDistance = nextDistance;
+    if (options?.immediate) {
+      this._currentFollowDistance = nextDistance;
+      this._distanceTransitionActive = false;
+      this.snap();
+    } else if (changed) {
       this._distanceTransitionActive = true;
     }
+    return this.config.distancePreset;
+  }
+
+  setCameraDistancePreset(preset, options = {}) {
+    return this.setDistancePreset(preset, options);
+  }
+
+  cycleCameraDistance(options = {}) {
+    if (this.isDisposed) return this.config.distancePreset;
+    const idx = DISTANCE_PRESET_ORDER.indexOf(this.config.distancePreset);
+    const nextPreset =
+      DISTANCE_PRESET_ORDER[(idx + 1) % DISTANCE_PRESET_ORDER.length];
+    return this.setDistancePreset(nextPreset, options);
+  }
+
+  /**
+   * Returns active horizontal gaze yaw in radians (yaw 0 faces -Z, -PI/2 faces +X).
+   */
+  getCameraLookYaw() {
+    return this.isFreeLookActive() ? this._orbitYaw : this._followYaw;
+  }
+
+  /**
+   * Populates or returns horizontal camera-relative forward vector on the XZ plane
+   * (`+X East, +Z South; yaw 0 -> { x: 0, z: -1 }`). Zero allocations when
+   * `target` is supplied.
+   */
+  getCameraForwardVector(target = null) {
+    const yaw = this.getCameraLookYaw();
+    const x = -Math.sin(yaw);
+    const z = -Math.cos(yaw);
+    const out =
+      target && typeof target === 'object' ? target : this._forwardVecScratch;
+    out.x = x;
+    if ('y' in out) {
+      out.y = 0;
+    }
+    out.z = z;
+    return target && typeof target === 'object' ? out : { x, y: 0, z };
+  }
+
+  /**
+   * Populates or returns horizontal camera-relative right vector on the XZ plane
+   * (`+X East, +Z South; yaw 0 -> { x: 1, z: 0 }`). Zero allocations when
+   * `target` is supplied.
+   */
+  getCameraRightVector(target = null) {
+    const yaw = this.getCameraLookYaw();
+    const x = Math.cos(yaw);
+    const z = -Math.sin(yaw);
+    const out =
+      target && typeof target === 'object' ? target : this._rightVecScratch;
+    out.x = x;
+    if ('y' in out) {
+      out.y = 0;
+    }
+    out.z = z;
+    return target && typeof target === 'object' ? out : { x, y: 0, z };
+  }
+
+  /**
+   * Populates or returns the camera-relative horizontal basis object directly
+   * consumable by `PlayerController.update(deltaSec, input, basis)`.
+   * Zero allocations when `target` (or default scratch) is used.
+   */
+  getMovementBasis(target = null) {
+    const out =
+      target && typeof target === 'object' ? target : this._basisScratch;
+    const yaw = this.getCameraLookYaw();
+    const fwdX = -Math.sin(yaw);
+    const fwdZ = -Math.cos(yaw);
+    const rightX = Math.cos(yaw);
+    const rightZ = -Math.sin(yaw);
+
+    if (!out.forward || typeof out.forward !== 'object') {
+      out.forward = { x: fwdX, z: fwdZ };
+    } else {
+      out.forward.x = fwdX;
+      out.forward.z = fwdZ;
+    }
+
+    if (!out.right || typeof out.right !== 'object') {
+      out.right = { x: rightX, z: rightZ };
+    } else {
+      out.right.x = rightX;
+      out.right.z = rightZ;
+    }
+
+    out.targetYaw = yaw;
+    return out;
   }
 
   /**
@@ -289,51 +518,123 @@ export class CameraRig {
     }
   }
 
+  setFollowAngles(yaw, pitch, options = {}) {
+    if (this.isDisposed) return;
+    if (Number.isFinite(yaw)) {
+      this._followYaw = normalizeAngle(yaw);
+    }
+    if (Number.isFinite(pitch)) {
+      this._followPitch = clamp(pitch, this.config.minPitch, this.config.maxPitch);
+    }
+    if (options.immediate) {
+      this.snap();
+    }
+  }
+
   getOrbitAngles() {
     return {
+      thirdPersonMode: this._thirdPersonMode,
+      distancePreset: this.config.distancePreset,
       yaw: this._orbitYaw,
       pitch: this._orbitPitch,
+      followYaw: this._followYaw,
+      followPitch: this._followPitch,
       followDistance: this.config.followDistance,
       currentDistance: this._currentFollowDistance,
     };
   }
 
+  getState() {
+    return {
+      thirdPersonMode: this._thirdPersonMode,
+      distancePreset: this.config.distancePreset,
+      followDistance: this.config.followDistance,
+      orbitYaw: this._orbitYaw,
+      orbitPitch: this._orbitPitch,
+      followYaw: this._followYaw,
+      followPitch: this._followPitch,
+      currentFollowDistance: this._currentFollowDistance,
+      currentShoulderOffset: this._currentShoulderOffset,
+      targetHeight: this.config.targetHeight,
+    };
+  }
+
+  restoreState(state, options = {}) {
+    if (this.isDisposed || !state || typeof state !== 'object') return null;
+
+    if (typeof state.thirdPersonMode === 'string') {
+      const normalized = normalizeThirdPersonCameraMode(
+        state.thirdPersonMode,
+        this._thirdPersonMode
+      );
+      this._thirdPersonMode = normalized;
+      this.config.thirdPersonMode = normalized;
+    }
+
+    if (typeof state.distancePreset === 'string') {
+      const preset = resolveThirdPersonDistancePreset(state.distancePreset);
+      this.config.distancePreset = preset;
+      this.config.followDistance = THIRD_PERSON_CAMERA_DISTANCES[preset];
+    } else if (
+      Number.isFinite(state.followDistance) &&
+      state.followDistance >= this.config.minOrbitDistance
+    ) {
+      this.config.followDistance = state.followDistance;
+    }
+
+    if (Number.isFinite(state.orbitYaw)) {
+      this._orbitYaw = normalizeAngle(state.orbitYaw);
+    }
+    if (Number.isFinite(state.orbitPitch)) {
+      this._orbitPitch = clamp(
+        state.orbitPitch,
+        this.config.minPitch,
+        this.config.maxPitch
+      );
+    }
+    if (Number.isFinite(state.followYaw)) {
+      this._followYaw = normalizeAngle(state.followYaw);
+    }
+    if (Number.isFinite(state.followPitch)) {
+      this._followPitch = clamp(
+        state.followPitch,
+        this.config.minPitch,
+        this.config.maxPitch
+      );
+    }
+    if (
+      Number.isFinite(state.currentFollowDistance) &&
+      state.currentFollowDistance >= this.config.minOrbitDistance
+    ) {
+      this._currentFollowDistance = state.currentFollowDistance;
+    } else {
+      this._currentFollowDistance = this.config.followDistance;
+    }
+    if (Number.isFinite(state.currentShoulderOffset)) {
+      this._currentShoulderOffset = state.currentShoulderOffset;
+    }
+    if (Number.isFinite(state.targetHeight) && state.targetHeight >= 0.4) {
+      this.config.targetHeight = state.targetHeight;
+    }
+
+    this._distanceTransitionActive = false;
+    if (options.immediate !== false) {
+      this.update(0, { immediate: true });
+    }
+    return this.getState();
+  }
+
   /**
-   * Applies density-independent swipe deltas (in dp) to independent third-person
-   * free-look yaw and clamped pitch.
-   *
-   * Convention (matching reference CameraRig & GTA San Andreas Mobile):
-   * - Horizontal swipe right (`deltaX > 0`) turns camera gaze rightward
-   *   (decreases `_orbitYaw`). Reversing swipe reverses yaw naturally.
-   * - Vertical swipe down (`deltaY > 0`, `invertY = false`) tilts gaze downward
-   *   (decreases `_orbitPitch`, raising camera smoothly above player).
-   * - Vertical swipe up (`deltaY < 0`, `invertY = false`) tilts gaze upward
-   *   (increases `_orbitPitch`, lowering camera smoothly while clamped above floor).
+   * Applies density-independent swipe deltas (in dp) to the active third-person
+   * look angles (`_orbitYaw/_orbitPitch` in `free-look`, `_followYaw/_followPitch`
+   * in `character-follow`).
    */
   applyLookDelta(deltaX, deltaY, options = {}) {
-    const now = Date.now();
-    if (this.isDisposed) {
-      console.log('[ABYSS-TOUCH-DIAG][CameraRig] applyLookDelta.discarded', {
-        reason: 'isDisposed',
-        deltaX,
-        deltaY,
-      });
-      return;
-    }
+    if (this.isDisposed) return;
 
     const dx = Number.isFinite(deltaX) ? deltaX : 0;
     const rawDy = Number.isFinite(deltaY) ? deltaY : 0;
-    if (dx === 0 && rawDy === 0) {
-      if (now - this._diagLastLookLogMs >= 180) {
-        this._diagLastLookLogMs = now;
-        console.log('[ABYSS-TOUCH-DIAG][CameraRig] applyLookDelta.discarded', {
-          reason: 'zeroDelta',
-          deltaX,
-          deltaY,
-        });
-      }
-      return;
-    }
+    if (dx === 0 && rawDy === 0) return;
 
     const sensitivity = Number.isFinite(options.sensitivity)
       ? clamp(
@@ -348,32 +649,28 @@ export class CameraRig {
         : this.config.invertY;
     const dy = invertY ? -rawDy : rawDy;
 
-    const beforeYaw = this._orbitYaw;
-    const beforePitch = this._orbitPitch;
-
-    if (dx !== 0) {
-      this._orbitYaw = normalizeAngle(this._orbitYaw - dx * sensitivity);
-    }
-    if (dy !== 0) {
-      this._orbitPitch = clamp(
-        this._orbitPitch - dy * sensitivity,
-        this.config.minPitch,
-        this.config.maxPitch
-      );
-    }
-
-    if (now - this._diagLastLookLogMs >= 180) {
-      this._diagLastLookLogMs = now;
-      console.log('[ABYSS-TOUCH-DIAG][CameraRig] applyLookDelta', {
-        dx: Math.round(dx * 100) / 100,
-        rawDy: Math.round(rawDy * 100) / 100,
-        sensitivity,
-        invertY,
-        beforeYaw: Math.round(beforeYaw * 10000) / 10000,
-        beforePitch: Math.round(beforePitch * 10000) / 10000,
-        afterYaw: Math.round(this._orbitYaw * 10000) / 10000,
-        afterPitch: Math.round(this._orbitPitch * 10000) / 10000,
-      });
+    if (this.isFreeLookActive()) {
+      if (dx !== 0) {
+        this._orbitYaw = normalizeAngle(this._orbitYaw - dx * sensitivity);
+      }
+      if (dy !== 0) {
+        this._orbitPitch = clamp(
+          this._orbitPitch - dy * sensitivity,
+          this.config.minPitch,
+          this.config.maxPitch
+        );
+      }
+    } else {
+      if (dx !== 0) {
+        this._followYaw = normalizeAngle(this._followYaw - dx * sensitivity);
+      }
+      if (dy !== 0) {
+        this._followPitch = clamp(
+          this._followPitch - dy * sensitivity,
+          this.config.minPitch,
+          this.config.maxPitch
+        );
+      }
     }
   }
 
@@ -508,10 +805,225 @@ export class CameraRig {
     return safeDist;
   }
 
+  _computeSafeFollowOffsets(px, pz, forwardX, forwardZ, rightX, rightZ) {
+    const idealDist = Math.max(
+      this.config.minOrbitDistance,
+      this.config.followDistance
+    );
+    const idealShoulder = this.config.shoulderOffset;
+    const out = this._safeOffsets;
+
+    if (!this._maze?.grid) {
+      out.followDistance = idealDist;
+      out.shoulderOffset = idealShoulder;
+      return out;
+    }
+
+    const camRadius = this.config.cameraCollisionRadius;
+
+    // 1. Clamp lateral shoulder offset right at the player's side
+    const lateralFrac =
+      Math.abs(idealShoulder) > 1e-4
+        ? this._sweepClearFraction(
+            px,
+            pz,
+            px + rightX * idealShoulder,
+            pz + rightZ * idealShoulder,
+            camRadius
+          )
+        : 1;
+    const maxLateralShoulder = idealShoulder * lateralFrac;
+
+    // 2. Sweep complete camera arm (followDistance + lateral shoulder)
+    const fullFrac = this._sweepClearFraction(
+      px,
+      pz,
+      px - forwardX * idealDist + rightX * maxLateralShoulder,
+      pz - forwardZ * idealDist + rightZ * maxLateralShoulder,
+      camRadius
+    );
+
+    if (fullFrac >= 0.9999) {
+      out.followDistance = idealDist;
+      out.shoulderOffset = maxLateralShoulder;
+      return out;
+    }
+
+    // 3. Obstacle detected: check straight centerline behind player
+    const centerFrac = this._sweepClearFraction(
+      px,
+      pz,
+      px - forwardX * idealDist,
+      pz - forwardZ * idealDist,
+      camRadius
+    );
+
+    let safeDist;
+    let safeShoulder;
+
+    if (centerFrac > fullFrac) {
+      safeDist = Math.max(this.config.minOrbitDistance, idealDist * centerFrac);
+      const shoulderDistanceScale = safeDist < 1.2 ? clamp(safeDist / 1.2, 0, 1) : 1;
+      const candidateMaxShoulder = maxLateralShoulder * shoulderDistanceScale;
+
+      let lo = 0;
+      let hi = 1;
+      for (let b = 0; b < WALL_SWEEP_BINARY_SEARCH_STEPS; b += 1) {
+        const mid = (lo + hi) * 0.5;
+        const testShoulder = candidateMaxShoulder * mid;
+        const frac = this._sweepClearFraction(
+          px,
+          pz,
+          px - forwardX * safeDist + rightX * testShoulder,
+          pz - forwardZ * safeDist + rightZ * testShoulder,
+          camRadius
+        );
+        if (frac >= 0.999) {
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+      safeShoulder = candidateMaxShoulder * lo;
+    } else {
+      safeDist = Math.max(this.config.minOrbitDistance, idealDist * fullFrac);
+      safeShoulder = maxLateralShoulder * fullFrac;
+      if (safeDist < 1.2) {
+        safeShoulder *= clamp(safeDist / 1.2, 0, 1);
+      }
+      const verifyFrac = this._sweepClearFraction(
+        px,
+        pz,
+        px - forwardX * safeDist + rightX * safeShoulder,
+        pz - forwardZ * safeDist + rightZ * safeShoulder,
+        camRadius
+      );
+      if (verifyFrac < 1) {
+        safeDist = Math.max(this.config.minOrbitDistance, safeDist * verifyFrac);
+        safeShoulder *= verifyFrac;
+      }
+    }
+
+    out.followDistance = safeDist;
+    out.shoulderOffset = safeShoulder;
+    return out;
+  }
+
   _computeTargetPose(deltaSec) {
     const px = this._playerPos.x;
     const py = this._playerPos.y;
     const pz = this._playerPos.z;
+
+    if (!this.isFreeLookActive()) {
+      const forwardX = -Math.sin(this._followYaw);
+      const forwardZ = -Math.cos(this._followYaw);
+      const rightX = Math.cos(this._followYaw);
+      const rightZ = -Math.sin(this._followYaw);
+      const camRadius = this.config.cameraCollisionRadius;
+
+      const safeOffsets = this._computeSafeFollowOffsets(
+        px,
+        pz,
+        forwardX,
+        forwardZ,
+        rightX,
+        rightZ
+      );
+
+      if (deltaSec <= 0) {
+        this._currentFollowDistance = safeOffsets.followDistance;
+        this._currentShoulderOffset = safeOffsets.shoulderOffset;
+        this._distanceTransitionActive = false;
+      } else {
+        const shrinkRate = this._distanceTransitionActive
+          ? 11.0
+          : this.config.distanceShrinkRate;
+        const expandRate = this._distanceTransitionActive
+          ? 11.0
+          : this.config.distanceExpandRate;
+        const distRate =
+          safeOffsets.followDistance < this._currentFollowDistance
+            ? shrinkRate
+            : expandRate;
+        const shoulderRate =
+          Math.abs(safeOffsets.shoulderOffset) <
+          Math.abs(this._currentShoulderOffset)
+            ? shrinkRate
+            : expandRate;
+
+        const distAlpha = 1 - Math.exp(-distRate * deltaSec);
+        const shoulderAlpha = 1 - Math.exp(-shoulderRate * deltaSec);
+
+        this._currentFollowDistance +=
+          (safeOffsets.followDistance - this._currentFollowDistance) * distAlpha;
+        this._currentShoulderOffset +=
+          (safeOffsets.shoulderOffset - this._currentShoulderOffset) *
+          shoulderAlpha;
+        if (
+          Math.abs(safeOffsets.followDistance - this._currentFollowDistance) <=
+          0.01
+        ) {
+          this._distanceTransitionActive = false;
+        }
+      }
+
+      let camX =
+        px -
+        forwardX * this._currentFollowDistance +
+        rightX * this._currentShoulderOffset;
+      let camZ =
+        pz -
+        forwardZ * this._currentFollowDistance +
+        rightZ * this._currentShoulderOffset;
+
+      if (this._maze?.grid) {
+        const armClear = this._sweepClearFraction(px, pz, camX, camZ, camRadius);
+        if (armClear < 1) {
+          camX = px + (camX - px) * armClear;
+          camZ = pz + (camZ - pz) * armClear;
+          this._currentFollowDistance *= armClear;
+          this._currentShoulderOffset *= armClear;
+        }
+      }
+
+      const camY = clamp(
+        py +
+          this.config.followHeight -
+          Math.sin(this._followPitch) * (this._currentFollowDistance * 0.45),
+        this.config.minFloorY + 0.13,
+        this.config.maxCameraHeight
+      );
+      this._targetPos.set(camX, camY, camZ);
+
+      const lookAheadDistance = this.config.lookAheadDistance;
+      const idealLookX =
+        px +
+        forwardX * lookAheadDistance +
+        rightX * (this._currentShoulderOffset * 0.35);
+      const idealLookZ =
+        pz +
+        forwardZ * lookAheadDistance +
+        rightZ * (this._currentShoulderOffset * 0.35);
+      const lookClear = this._maze?.grid
+        ? this._sweepClearFraction(px, pz, idealLookX, idealLookZ, 0.22)
+        : 1;
+      const lookX = px + (idealLookX - px) * lookClear;
+      const lookZ = pz + (idealLookZ - pz) * lookClear;
+      const effectiveLookAhead = lookAheadDistance * lookClear;
+      const lookY = clamp(
+        py +
+          this.config.targetHeight * 1.25 +
+          Math.sin(this._followPitch) * (effectiveLookAhead * 0.6),
+        this.config.minFloorY,
+        this.config.maxCameraHeight
+      );
+      this._targetLookAt.set(lookX, lookY, lookZ);
+
+      this._lookMatrix.lookAt(this._targetPos, this._targetLookAt, this._up);
+      this._targetQuat.setFromRotationMatrix(this._lookMatrix);
+      return;
+    }
+
     const pivotY = clamp(
       py + this.config.targetHeight,
       this.config.minFloorY + 0.1,
@@ -581,7 +1093,7 @@ export class CameraRig {
   }
 
   /**
-   * Advances camera position and orientation toward the orbit target pose using
+   * Advances camera position and orientation toward the target pose using
    * frame-rate-independent exponential damping (or snaps immediately).
    */
   update(deltaSec = 0, options = {}) {
@@ -600,8 +1112,6 @@ export class CameraRig {
 
     if (dt === 0) return;
 
-    // Slight responsiveness boost under reducedMotion avoids sluggish drift while
-    // keeping camera motion completely smooth.
     const posRate = this.config.positionSmoothing;
     const rotRate = this.config.rotationSmoothing;
     const posAlpha = posRate <= 0 ? 1 : 1 - Math.exp(-posRate * dt);
@@ -609,9 +1119,8 @@ export class CameraRig {
 
     this.camera.position.lerp(this._targetPos, posAlpha);
 
-    // Hard post-lerp safety verification: even when exponential damping chords
-    // across a 90-degree maze corner during a rapid swipe, keep camera strictly
-    // above floor, below ceiling/vents, and outside every solid wall cell.
+    // Hard post-lerp safety verification: keep camera strictly above floor,
+    // below ceiling/vents, and outside every solid wall cell.
     this.camera.position.y = clamp(
       this.camera.position.y,
       this.config.minFloorY,
@@ -635,35 +1144,15 @@ export class CameraRig {
     }
 
     this.camera.quaternion.slerp(this._targetQuat, rotAlpha);
-
-    if (
-      this._orbitYaw !== this._diagLastLoggedYaw ||
-      this._orbitPitch !== this._diagLastLoggedPitch
-    ) {
-      const now = Date.now();
-      if (now - this._diagLastUpdateLogMs >= 350) {
-        this._diagLastUpdateLogMs = now;
-        this._diagLastLoggedYaw = this._orbitYaw;
-        this._diagLastLoggedPitch = this._orbitPitch;
-        console.log('[ABYSS-TOUCH-DIAG][CameraRig] update.cameraApplied', {
-          orbitYaw: Math.round(this._orbitYaw * 10000) / 10000,
-          orbitPitch: Math.round(this._orbitPitch * 10000) / 10000,
-          camX: Math.round(this.camera.position.x * 1000) / 1000,
-          camY: Math.round(this.camera.position.y * 1000) / 1000,
-          camZ: Math.round(this.camera.position.z * 1000) / 1000,
-          quatX: Math.round(this.camera.quaternion.x * 10000) / 10000,
-          quatY: Math.round(this.camera.quaternion.y * 10000) / 10000,
-        });
-      }
-    }
   }
 
   /**
-   * Snaps camera immediately to the resolved orbit pose without damping lag.
+   * Snaps camera immediately to the resolved pose without damping lag.
    */
   snap() {
     if (this.isDisposed || !this.camera) return;
     this._currentFollowDistance = this.config.followDistance;
+    this._currentShoulderOffset = this.config.shoulderOffset;
     this._distanceTransitionActive = false;
     this.update(0, { immediate: true });
   }
@@ -681,6 +1170,12 @@ export class CameraRig {
     this._targetLookAt = null;
     this._targetEuler = null;
     this._targetQuat = null;
+    this._lookMatrix = null;
+    this._up = null;
+    this._safeOffsets = null;
+    this._forwardVecScratch = null;
+    this._rightVecScratch = null;
+    this._basisScratch = null;
     return true;
   }
 }
