@@ -46,10 +46,13 @@ import SettingsView from './src/components/settings/SettingsView';
 import AboutView from './src/components/game/AboutView';
 import HowToPlayView from './src/components/game/HowToPlayView';
 import StartTransitionOverlay from './src/components/game/StartTransitionOverlay';
+import GameplayScreen from './src/screens/GameplayScreen';
 import StartScreen from './src/screens/StartScreen';
 import { COLORS } from './src/theme/tokens';
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
+
+const START_OVERLAY_ENTRY_COVER_MS = 180;
 
 const FONT_ASSETS = {
   SpaceGrotesk_500Medium,
@@ -69,9 +72,10 @@ const FONT_ASSETS = {
  * Root-level launch & authentication coordinator for THE ABYSS.
  *
  * Owns the authoritative AuthModal instance (serving Start Screen Launch Gate,
- * AccountStatusBar actions, and Save/Load auth prompts), mounts ModalPortalHost
- * for flicker-free in-tree overlays, coordinates Prompt 5's audio fade-out via
- * AudioEngineProvider, and handles Settings, Load Game, How to Play, and
+ * AccountStatusBar actions, Pause Menu, and Save/Load auth prompts), mounts
+ * ModalPortalHost for flicker-free in-tree overlays, coordinates Prompt 5's
+ * audio fade-out via AudioEngineProvider, mounts the native 3D GameplayScreen
+ * during launch descent, and handles Settings, Save/Load, How to Play, and
  * About / Credits sub-pages.
  */
 function StartLaunchCoordinator({
@@ -84,9 +88,16 @@ function StartLaunchCoordinator({
   const { fadeOutForGameTransition } = useAudioEngine();
 
   const [isTransitioning, setIsTransitioning] = useState(false);
+  const [isGameplayMounted, setIsGameplayMounted] = useState(false);
+  const [isStartScreenMounted, setIsStartScreenMounted] = useState(true);
+  const [isViewportReady, setIsViewportReady] = useState(false);
+  const [hasViewportError, setHasViewportError] = useState(false);
   const [systemReducedMotion, setSystemReducedMotion] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const [isLoadGameOpen, setIsLoadGameOpen] = useState(false);
+  const [saveLoadState, setSaveLoadState] = useState({
+    open: false,
+    mode: 'load',
+  });
   const [isHowToPlayOpen, setIsHowToPlayOpen] = useState(false);
   const [isAboutOpen, setIsAboutOpen] = useState(false);
   const [isPendingStartLaunch, setIsPendingStartLaunch] = useState(false);
@@ -103,7 +114,15 @@ function StartLaunchCoordinator({
   const pendingStartLaunchRef = useRef(false);
   const transitionSessionIdRef = useRef(0);
   const completedSessionIdRef = useRef(0);
+  const startScreenHideTimerRef = useRef(null);
   const onGameLaunchCompleteRef = useRef(onGameLaunchComplete);
+
+  const clearStartScreenHideTimer = useCallback(() => {
+    if (startScreenHideTimerRef.current !== null) {
+      clearTimeout(startScreenHideTimerRef.current);
+      startScreenHideTimerRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     hasActiveSessionRef.current = hasActiveSession;
@@ -123,8 +142,9 @@ function StartLaunchCoordinator({
       isMountedRef.current = false;
       isTransitioningRef.current = false;
       pendingStartLaunchRef.current = false;
+      clearStartScreenHideTimer();
     };
-  }, []);
+  }, [clearStartScreenHideTimer]);
 
   useEffect(() => {
     let active = true;
@@ -171,10 +191,11 @@ function StartLaunchCoordinator({
         return;
       }
 
+      clearStartScreenHideTimer();
       pendingStartLaunchRef.current = false;
       setIsPendingStartLaunch(false);
       setIsSettingsOpen(false);
-      setIsLoadGameOpen(false);
+      setSaveLoadState({ open: false, mode: 'load' });
       setIsHowToPlayOpen(false);
       setIsAboutOpen(false);
       setAuthModalState({
@@ -185,13 +206,29 @@ function StartLaunchCoordinator({
 
       transitionSessionIdRef.current += 1;
       isTransitioningRef.current = true;
+      setIsViewportReady(false);
+      setHasViewportError(false);
+      setIsGameplayMounted(true);
       setIsTransitioning(true);
+
+      // In reducedMotion, StartTransitionOverlay is immediately opaque on frame 0;
+      // otherwise wait until its 160ms entry reveal covers StartScreen cleanly.
+      if (effectiveReducedMotion) {
+        setIsStartScreenMounted(false);
+      } else {
+        startScreenHideTimerRef.current = setTimeout(() => {
+          startScreenHideTimerRef.current = null;
+          if (isMountedRef.current) {
+            setIsStartScreenMounted(false);
+          }
+        }, START_OVERLAY_ENTRY_COVER_MS);
+      }
 
       fadeOutForGameTransition({
         reducedMotion: effectiveReducedMotion,
       }).catch(() => {});
     },
-    [effectiveReducedMotion, fadeOutForGameTransition]
+    [clearStartScreenHideTimer, effectiveReducedMotion, fadeOutForGameTransition]
   );
 
   // If Start Game was pressed while persisted auth state was still restoring,
@@ -240,7 +277,7 @@ function StartLaunchCoordinator({
     if (isTransitioningRef.current) return;
     pendingStartLaunchRef.current = false;
     setIsPendingStartLaunch(false);
-    setIsLoadGameOpen(false);
+    setSaveLoadState({ open: false, mode: 'load' });
     setIsHowToPlayOpen(false);
     setIsAboutOpen(false);
     setAuthModalState((prev) =>
@@ -253,7 +290,7 @@ function StartLaunchCoordinator({
     setIsSettingsOpen(false);
   }, []);
 
-  const handleOpenLoadGame = useCallback(() => {
+  const handleOpenSaveLoad = useCallback((mode = 'load') => {
     if (isTransitioningRef.current) return;
     pendingStartLaunchRef.current = false;
     setIsPendingStartLaunch(false);
@@ -263,11 +300,18 @@ function StartLaunchCoordinator({
     setAuthModalState((prev) =>
       prev.open ? { open: false, initialMode: 'sign_in', isLaunchGate: false } : prev
     );
-    setIsLoadGameOpen(true);
+    setSaveLoadState({
+      open: true,
+      mode: mode === 'save' ? 'save' : 'load',
+    });
   }, []);
 
+  const handleOpenLoadGame = useCallback(() => {
+    handleOpenSaveLoad('load');
+  }, [handleOpenSaveLoad]);
+
   const handleCloseLoadGame = useCallback(() => {
-    setIsLoadGameOpen(false);
+    setSaveLoadState((prev) => (prev.open ? { ...prev, open: false } : prev));
   }, []);
 
   const handleOpenHowToPlay = useCallback(() => {
@@ -275,7 +319,7 @@ function StartLaunchCoordinator({
     pendingStartLaunchRef.current = false;
     setIsPendingStartLaunch(false);
     setIsSettingsOpen(false);
-    setIsLoadGameOpen(false);
+    setSaveLoadState({ open: false, mode: 'load' });
     setIsAboutOpen(false);
     setAuthModalState((prev) =>
       prev.open ? { open: false, initialMode: 'sign_in', isLaunchGate: false } : prev
@@ -292,7 +336,7 @@ function StartLaunchCoordinator({
     pendingStartLaunchRef.current = false;
     setIsPendingStartLaunch(false);
     setIsSettingsOpen(false);
-    setIsLoadGameOpen(false);
+    setSaveLoadState({ open: false, mode: 'load' });
     setIsHowToPlayOpen(false);
     setAuthModalState((prev) =>
       prev.open ? { open: false, initialMode: 'sign_in', isLaunchGate: false } : prev
@@ -339,6 +383,35 @@ function StartLaunchCoordinator({
     [handleStartGameLaunch]
   );
 
+  const handleViewportReady = useCallback(() => {
+    if (!isMountedRef.current) return;
+    setIsViewportReady(true);
+  }, []);
+
+  const handleViewportError = useCallback(() => {
+    if (!isMountedRef.current) return;
+    setHasViewportError(true);
+  }, []);
+
+  const handleExitToMainMenu = useCallback(() => {
+    clearStartScreenHideTimer();
+    isTransitioningRef.current = false;
+    setIsTransitioning(false);
+    setIsSettingsOpen(false);
+    setSaveLoadState({ open: false, mode: 'load' });
+    setIsHowToPlayOpen(false);
+    setIsAboutOpen(false);
+    setAuthModalState({
+      open: false,
+      initialMode: 'sign_in',
+      isLaunchGate: false,
+    });
+    setIsGameplayMounted(false);
+    setIsViewportReady(false);
+    setHasViewportError(false);
+    setIsStartScreenMounted(true);
+  }, [clearStartScreenHideTimer]);
+
   const handleTransitionComplete = useCallback((transitionResult = {}) => {
     const activeSessionId = transitionSessionIdRef.current;
     if (
@@ -348,8 +421,10 @@ function StartLaunchCoordinator({
       return;
     }
 
+    clearStartScreenHideTimer();
     completedSessionIdRef.current = activeSessionId;
     isTransitioningRef.current = false;
+    setIsStartScreenMounted(false);
     setIsTransitioning(false);
 
     if (typeof onGameLaunchCompleteRef.current === 'function') {
@@ -361,7 +436,7 @@ function StartLaunchCoordinator({
         completedAtMs: Date.now(),
       });
     }
-  }, []);
+  }, [clearStartScreenHideTimer]);
 
   const effectiveAuthModalOpen = Boolean(
     !isTransitioning &&
@@ -369,27 +444,55 @@ function StartLaunchCoordinator({
         (isPendingStartLaunch && !isAuthLoading && !hasActiveSession))
   );
 
+  const isExternalGameplayOverlayOpen = Boolean(
+    isSettingsOpen ||
+      saveLoadState.open ||
+      isHowToPlayOpen ||
+      isAboutOpen ||
+      effectiveAuthModalOpen
+  );
+
   return (
     <View style={styles.root} collapsable={false}>
       <StatusBar style="light" translucent backgroundColor="transparent" />
-      <StartScreen
-        onStartGame={handleRequestStartGame}
-        onLoadGame={handleOpenLoadGame}
-        onOpenSettings={handleOpenSettings}
-        onOpenHowToPlay={handleOpenHowToPlay}
-        onOpenAbout={handleOpenAbout}
-        onOpenAuthModal={handleOpenAuthModal}
-        isAuthModalOpen={effectiveAuthModalOpen}
-        isCheckingSession={Boolean(isAuthLoading && isPendingStartLaunch)}
-        isLaunching={isTransitioning}
-      />
+      {isGameplayMounted ? (
+        <GameplayScreen
+          reducedMotion={effectiveReducedMotion}
+          isTransitioning={isTransitioning}
+          isExternalOverlayOpen={isExternalGameplayOverlayOpen}
+          onViewportReady={handleViewportReady}
+          onViewportError={handleViewportError}
+          onExitToMenu={handleExitToMainMenu}
+          onOpenSettings={handleOpenSettings}
+          onOpenSaveLoad={handleOpenSaveLoad}
+          onOpenAuthModal={handleOpenAuthModal}
+        />
+      ) : null}
+      {isStartScreenMounted ? (
+        <View
+          style={isGameplayMounted ? StyleSheet.absoluteFill : styles.root}
+          collapsable={false}
+        >
+          <StartScreen
+            onStartGame={handleRequestStartGame}
+            onLoadGame={handleOpenLoadGame}
+            onOpenSettings={handleOpenSettings}
+            onOpenHowToPlay={handleOpenHowToPlay}
+            onOpenAbout={handleOpenAbout}
+            onOpenAuthModal={handleOpenAuthModal}
+            isAuthModalOpen={effectiveAuthModalOpen}
+            isCheckingSession={Boolean(isAuthLoading && isPendingStartLaunch)}
+            isLaunching={isTransitioning}
+          />
+        </View>
+      ) : null}
       <SettingsView
         visible={isSettingsOpen && !isTransitioning}
         onClose={handleCloseSettings}
       />
       <SaveLoadView
-        visible={isLoadGameOpen && !isTransitioning}
-        mode="load"
+        visible={saveLoadState.open && !isTransitioning}
+        mode={saveLoadState.mode}
         onClose={handleCloseLoadGame}
         onOpenAuthModal={handleOpenAuthModal}
         onMarkManualSaveBaseline={autosaveContext?.markManualSaveBaseline}
@@ -417,7 +520,7 @@ function StartLaunchCoordinator({
       <ModalPortalHost />
       <StartTransitionOverlay
         visible={isTransitioning}
-        isReady
+        isReady={isViewportReady || hasViewportError}
         reducedMotion={effectiveReducedMotion}
         onTransitionComplete={handleTransitionComplete}
       />

@@ -1,0 +1,453 @@
+import * as THREE from 'three';
+import { CELL_SIZE } from '../world/worldCoords';
+import {
+  DEFAULT_RENDER_QUALITY_PRESET,
+  RENDERER_DEFAULTS,
+  resolveRenderConfig,
+} from './renderConfig';
+import {
+  getMazeSurfaceTextureSet,
+  resolveTextureQualityPreset,
+} from './mazeSurfaceTextures';
+import {
+  buildUndergroundBackdrop,
+  disposeUndergroundBackdrop,
+  syncUndergroundBackdropQuality,
+  updateUndergroundBackdrop,
+} from './undergroundBackdrop';
+import { isSharedResource } from './sharedResources';
+
+/**
+ * Subterranean environment, vault plinth, atmospheric dust, fog, and global
+ * industrial lighting controller for THE ABYSS Android.
+ *
+ * Strict mobile safeguards:
+ * - Zero shadow maps, zero PMREM/RoomEnvironment, zero post-processing.
+ * - Zero PointLights or SpotLights in the global environment rig (localized
+ *   ceiling lights are strictly budget-managed in buildCeilingLights.js).
+ * - Preserves canonical fog (0x0b111b, density 0.0072) and readable corridors
+ *   across all presets, including Performance (0 dynamic PointLights).
+ * - Uses preallocated Points buffer with `setDrawRange` so preset toggles
+ *   never reallocate GPU buffers or rebuild geometry.
+ */
+
+export const ENVIRONMENT_DEFAULTS = Object.freeze({
+  backgroundHex: 0x0b111b,
+  fogHex: 0x0b111b,
+  fogDensity: 0.0072,
+  plinthColorHex: 0x162031,
+  plinthThickness: 0.42,
+  plinthTopY: -0.26, // Strictly beneath maze floor slab (y = -0.25) -> zero Z-fighting
+  maxVaultDustPoints: 90,
+});
+
+// Subtle lighting balance profiles:
+// On Performance (0 dynamic PointLights), slightly warmer/brighter global fill
+// keeps corridors readable without washing out fog depth.
+const GLOBAL_LIGHTING_PROFILES = Object.freeze({
+  standard: Object.freeze({
+    performance: Object.freeze({
+      ambientIntensity: 0.66,
+      hemiIntensity: 0.94,
+      keyIntensity: 0.96,
+      fillIntensity: 0.52,
+    }),
+    balanced: Object.freeze({
+      ambientIntensity: 0.52,
+      hemiIntensity: 0.82,
+      keyIntensity: 0.9,
+      fillIntensity: 0.46,
+    }),
+    high: Object.freeze({
+      ambientIntensity: 0.48,
+      hemiIntensity: 0.78,
+      keyIntensity: 0.88,
+      fillIntensity: 0.44,
+    }),
+  }),
+  highContrast: Object.freeze({
+    performance: Object.freeze({
+      ambientIntensity: 0.88,
+      hemiIntensity: 1.22,
+      keyIntensity: 1.2,
+      fillIntensity: 0.68,
+    }),
+    balanced: Object.freeze({
+      ambientIntensity: 0.74,
+      hemiIntensity: 1.1,
+      keyIntensity: 1.14,
+      fillIntensity: 0.62,
+    }),
+    high: Object.freeze({
+      ambientIntensity: 0.7,
+      hemiIntensity: 1.06,
+      keyIntensity: 1.12,
+      fillIntensity: 0.6,
+    }),
+  }),
+});
+
+function hashFloat(i, seed = 313) {
+  let h = (i * 374761393 + seed * 668265263) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h = h ^ (h >>> 16);
+  return (h >>> 0) / 4294967295;
+}
+
+function buildVaultDustPoints(mazeWidth, mazeDepth, maxPoints) {
+  const count = Math.max(1, maxPoints);
+  const positions = new Float32Array(count * 3);
+  const basePositions = new Float32Array(count * 3);
+  const phases = new Float32Array(count);
+
+  const halfW = mazeWidth * 0.5 + 3.0;
+  const halfD = mazeDepth * 0.5 + 3.0;
+
+  for (let i = 0; i < count; i += 1) {
+    const x = (hashFloat(i, 41) * 2 - 1) * halfW;
+    const y = 0.55 + hashFloat(i, 73) * 2.55;
+    const z = (hashFloat(i, 109) * 2 - 1) * halfD;
+    positions[i * 3] = x;
+    positions[i * 3 + 1] = y;
+    positions[i * 3 + 2] = z;
+    basePositions[i * 3] = x;
+    basePositions[i * 3 + 1] = y;
+    basePositions[i * 3 + 2] = z;
+    phases[i] = hashFloat(i, 151) * Math.PI * 2;
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setDrawRange(0, 0);
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+
+  const mat = new THREE.PointsMaterial({
+    color: 0x8ea9c9,
+    size: 0.065,
+    sizeAttenuation: true,
+    transparent: true,
+    opacity: 0.28,
+    depthWrite: false,
+    fog: true,
+  });
+
+  const points = new THREE.Points(geo, mat);
+  points.name = 'environment-vault-dust';
+  points.frustumCulled = false;
+  points.visible = false;
+  points.userData = {
+    maxPoints: count,
+    activeCount: 0,
+    basePositions,
+    phases,
+  };
+
+  return points;
+}
+
+export function buildEnvironment(
+  maze,
+  {
+    renderConfig = null,
+    shaftCutouts = [],
+    surfaceSet = null,
+  } = {}
+) {
+  const config = resolveRenderConfig(renderConfig || {});
+  const preset = resolveTextureQualityPreset(config.presetId);
+  const resolvedSurfaceSet =
+    surfaceSet || getMazeSurfaceTextureSet({ qualityPreset: preset });
+
+  const rows = maze?.grid?.length || maze?.rows || 13;
+  const cols = maze?.grid?.[0]?.length || maze?.cols || 13;
+  const mazeWidth = cols * CELL_SIZE;
+  const mazeDepth = rows * CELL_SIZE;
+
+  const root = new THREE.Group();
+  root.name = 'environment-root';
+
+  // -------------------------------------------------------------------------
+  // 1. Global Shadowless Subterranean Lighting Rig (0 PointLights/SpotLights)
+  // -------------------------------------------------------------------------
+  const lightingGroup = new THREE.Group();
+  lightingGroup.name = 'environment-global-lighting';
+
+  const ambientLight = new THREE.AmbientLight(0x31445f, 0.56);
+  const hemiLight = new THREE.HemisphereLight(0x52729e, 0x172233, 0.86);
+
+  const keyLight = new THREE.DirectionalLight(0xd4e5f8, 0.92);
+  keyLight.position.set(18, 28, 14);
+  keyLight.castShadow = false;
+
+  const fillLight = new THREE.DirectionalLight(0x5c7ca6, 0.48);
+  fillLight.position.set(-20, 14, -18);
+  fillLight.castShadow = false;
+
+  lightingGroup.add(ambientLight, hemiLight, keyLight, fillLight);
+  root.add(lightingGroup);
+
+  // -------------------------------------------------------------------------
+  // 2. Outer Recessed Concrete Vault Plinth (beneath maze floor, y = -0.26..-0.68)
+  // -------------------------------------------------------------------------
+  const plinthWidth = mazeWidth + 4.4;
+  const plinthDepth = mazeDepth + 4.4;
+  const plinthGeo = new THREE.BoxGeometry(
+    plinthWidth,
+    ENVIRONMENT_DEFAULTS.plinthThickness,
+    plinthDepth
+  );
+  const plinthMat = new THREE.MeshStandardMaterial({
+    color: ENVIRONMENT_DEFAULTS.plinthColorHex,
+    map: resolvedSurfaceSet.floor.map,
+    roughnessMap: resolvedSurfaceSet.floor.roughnessMap,
+    bumpMap: resolvedSurfaceSet.floor.bumpMap,
+    bumpScale: 0.035,
+    roughness: 0.96,
+    metalness: 0.02,
+  });
+  const plinthMesh = new THREE.Mesh(plinthGeo, plinthMat);
+  plinthMesh.name = 'environment-vault-plinth';
+  plinthMesh.position.y =
+    ENVIRONMENT_DEFAULTS.plinthTopY - ENVIRONMENT_DEFAULTS.plinthThickness * 0.5;
+  plinthMesh.castShadow = false;
+  plinthMesh.receiveShadow = false;
+  root.add(plinthMesh);
+
+  // -------------------------------------------------------------------------
+  // 3. Surrounding Underground Facility Backdrop
+  // -------------------------------------------------------------------------
+  const backdropGroup = buildUndergroundBackdrop(maze, {
+    qualityPreset: preset,
+    shaftCutouts,
+    surfaceSet: resolvedSurfaceSet,
+  });
+  if (backdropGroup) {
+    root.add(backdropGroup);
+  }
+
+  // -------------------------------------------------------------------------
+  // 4. Subtle Floating Subterranean Dust Motes (Preset-Gated, 0 on Performance)
+  // -------------------------------------------------------------------------
+  const dustPoints = buildVaultDustPoints(
+    mazeWidth,
+    mazeDepth,
+    ENVIRONMENT_DEFAULTS.maxVaultDustPoints
+  );
+  root.add(dustPoints);
+
+  root.userData = {
+    isEnvironmentRoot: true,
+    lightingGroup,
+    lights: {
+      ambientLight,
+      hemiLight,
+      keyLight,
+      fillLight,
+    },
+    plinthMesh,
+    plinthMat,
+    backdropGroup,
+    dustPoints,
+    activePreset: preset,
+  };
+
+  return root;
+}
+
+/**
+ * Applies background, fog, global lighting balance, backdrop detail tier,
+ * and dust mote budget live without rebuilding scene geometry.
+ */
+export function applyEnvironmentConfig(envRoot, scene, renderConfig) {
+  if (!envRoot || !envRoot.userData?.isEnvironmentRoot) return;
+  const config = resolveRenderConfig(renderConfig || {});
+  const preset = resolveTextureQualityPreset(config.presetId);
+  const ud = envRoot.userData;
+
+  const bgHex =
+    config.renderer?.backgroundColorHex ??
+    RENDERER_DEFAULTS.backgroundColorHex ??
+    ENVIRONMENT_DEFAULTS.backgroundHex;
+  const fogHex = config.environment?.fogColorHex ?? ENVIRONMENT_DEFAULTS.fogHex;
+  const fogDensity =
+    config.environment?.fogDensity ?? ENVIRONMENT_DEFAULTS.fogDensity;
+
+  if (scene) {
+    if (scene.background && scene.background.isColor) {
+      scene.background.setHex(bgHex);
+    } else {
+      scene.background = new THREE.Color(bgHex);
+    }
+
+    if (config.environment?.fogEnabled) {
+      if (scene.fog && scene.fog.isFogExp2) {
+        scene.fog.color.setHex(fogHex);
+        scene.fog.density = fogDensity;
+      } else {
+        scene.fog = new THREE.FogExp2(fogHex, fogDensity);
+      }
+    } else {
+      scene.fog = null;
+    }
+  }
+
+  // Global shadowless illumination tuned per preset + highContrast setting
+  const tierTable = config.highContrast
+    ? GLOBAL_LIGHTING_PROFILES.highContrast
+    : GLOBAL_LIGHTING_PROFILES.standard;
+  const lightProfile = tierTable[preset] || tierTable.performance;
+
+  ud.lights.ambientLight.intensity = lightProfile.ambientIntensity;
+  ud.lights.hemiLight.intensity = lightProfile.hemiIntensity;
+  ud.lights.keyLight.intensity = lightProfile.keyIntensity;
+  ud.lights.fillLight.intensity = lightProfile.fillIntensity;
+
+  // Backdrop visibility & texture resolution sync
+  if (ud.backdropGroup) {
+    ud.backdropGroup.visible = config.environment?.backdropEnabled !== false;
+    syncUndergroundBackdropQuality(ud.backdropGroup, preset);
+  }
+
+  // Plinth concrete texture sync
+  const surfaceSet = getMazeSurfaceTextureSet({ qualityPreset: preset });
+  if (ud.plinthMat && surfaceSet?.floor) {
+    let changed = false;
+    if (ud.plinthMat.map !== surfaceSet.floor.map) {
+      ud.plinthMat.map = surfaceSet.floor.map;
+      changed = true;
+    }
+    if (ud.plinthMat.roughnessMap !== surfaceSet.floor.roughnessMap) {
+      ud.plinthMat.roughnessMap = surfaceSet.floor.roughnessMap;
+      changed = true;
+    }
+    if (ud.plinthMat.bumpMap !== surfaceSet.floor.bumpMap) {
+      ud.plinthMat.bumpMap = surfaceSet.floor.bumpMap;
+      changed = true;
+    }
+    if (changed) ud.plinthMat.needsUpdate = true;
+  }
+
+  // Dust motes strictly gated by preset & particlesEnabled (0 on performance)
+  if (ud.dustPoints) {
+    const enabled =
+      Boolean(config.environment?.particlesEnabled) &&
+      preset !== 'performance' &&
+      (config.environment?.maxParticles || 0) > 0;
+    const activeCount = enabled
+      ? Math.min(
+          ud.dustPoints.userData.maxPoints,
+          Math.max(0, Math.floor(config.environment.maxParticles))
+        )
+      : 0;
+    ud.dustPoints.visible = activeCount > 0;
+    ud.dustPoints.userData.activeCount = activeCount;
+    ud.dustPoints.geometry.setDrawRange(0, activeCount);
+  }
+
+  ud.activePreset = preset;
+}
+
+/**
+ * Advances subtle atmospheric motion (distant warning beacons + gentle dust
+ * drift). Automatically freezes when paused, reducedMotion, or performance.
+ */
+export function stepEnvironmentAtmosphere(
+  envRoot,
+  elapsedSec,
+  {
+    reducedMotion = false,
+    paused = false,
+    qualityPreset = DEFAULT_RENDER_QUALITY_PRESET,
+  } = {}
+) {
+  if (!envRoot || !envRoot.userData?.isEnvironmentRoot) return;
+  if (paused || reducedMotion || qualityPreset === 'performance') return;
+
+  const ud = envRoot.userData;
+  if (ud.backdropGroup && ud.backdropGroup.visible) {
+    updateUndergroundBackdrop(ud.backdropGroup, elapsedSec, {
+      reducedMotion,
+      qualityPreset,
+    });
+  }
+
+  const dust = ud.dustPoints;
+  if (dust && dust.visible && dust.userData.activeCount > 0) {
+    const posAttr = dust.geometry.attributes.position;
+    const arr = posAttr.array;
+    const base = dust.userData.basePositions;
+    const phases = dust.userData.phases;
+    const count = dust.userData.activeCount;
+
+    for (let i = 0; i < count; i += 1) {
+      const i3 = i * 3;
+      const ph = phases[i];
+      arr[i3] = base[i3] + Math.sin(elapsedSec * 0.18 + ph) * 0.18;
+      arr[i3 + 1] = base[i3 + 1] + Math.sin(elapsedSec * 0.24 + ph * 1.7) * 0.12;
+      arr[i3 + 2] = base[i3 + 2] + Math.cos(elapsedSec * 0.16 + ph * 0.9) * 0.18;
+    }
+    posAttr.needsUpdate = true;
+  }
+}
+
+export function disposeEnvironment(envRoot, scene = null) {
+  if (!envRoot) return false;
+  const ud = envRoot.userData || {};
+
+  if (ud.backdropGroup) {
+    disposeUndergroundBackdrop(ud.backdropGroup);
+    ud.backdropGroup = null;
+  }
+
+  if (ud.lights) {
+    const list = Object.values(ud.lights);
+    for (let i = 0; i < list.length; i += 1) {
+      try {
+        list[i]?.dispose?.();
+      } catch {
+        // Ignore teardown errors on lost context.
+      }
+    }
+    ud.lightingGroup?.clear?.();
+  }
+
+  const disposedGeos = new Set();
+  const disposedMats = new Set();
+
+  envRoot.traverse((node) => {
+    if (node.geometry && !isSharedResource(node.geometry) && !disposedGeos.has(node.geometry)) {
+      disposedGeos.add(node.geometry);
+      try {
+        node.geometry.dispose?.();
+      } catch {
+        // Ignore teardown errors.
+      }
+    }
+    if (node.material) {
+      const mats = Array.isArray(node.material) ? node.material : [node.material];
+      for (let i = 0; i < mats.length; i += 1) {
+        const m = mats[i];
+        if (m && !isSharedResource(m) && !disposedMats.has(m)) {
+          disposedMats.add(m);
+          try {
+            m.dispose?.();
+          } catch {
+            // Ignore teardown errors.
+          }
+        }
+      }
+    }
+  });
+
+  if (envRoot.parent) {
+    envRoot.parent.remove(envRoot);
+  }
+  envRoot.clear();
+
+  if (scene) {
+    scene.fog = null;
+  }
+
+  return true;
+}

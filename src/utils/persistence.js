@@ -67,7 +67,7 @@ export const DEFAULT_CONTROL_SETTINGS = Object.freeze({
 });
 
 export const DEFAULT_GRAPHICS_SETTINGS = Object.freeze({
-  qualityPreset: 'high',
+  qualityPreset: 'balanced',
   antialias: true,
   volumetricFog: true,
   particlesEnabled: true,
