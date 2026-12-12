@@ -1,0 +1,885 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Image,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  useWindowDimensions,
+  View,
+} from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import Button from '../components/common/Button';
+import AccountStatusBar from '../components/auth/AccountStatusBar';
+import AuthModal from '../components/auth/AuthModal';
+import DeveloperAccessModal from '../components/game/DeveloperAccessModal';
+import { useAuth } from '../context/useAuth';
+import { useAudioEngine } from '../game/audio/useAudioEngine';
+import {
+  COLORS,
+  FONT_FAMILIES,
+  FONT_WEIGHTS,
+  LAYOUT,
+  SHADOWS,
+  SPACING,
+  TIMING,
+  TYPOGRAPHY,
+  getStartScreenBackgroundAsset,
+} from '../theme/tokens';
+
+const START_SCREEN_BACKGROUND = getStartScreenBackgroundAsset();
+
+const SCRIM_COLORS = [COLORS.startScrimTop, COLORS.startScrimBottom];
+const EDGE_VIGNETTE_COLORS = [
+  'rgba(5, 7, 11, 0.44)',
+  'rgba(5, 7, 11, 0)',
+  'rgba(5, 7, 11, 0.44)',
+];
+const EDGE_VIGNETTE_LOCATIONS = [0, 0.5, 1];
+const SCRIM_START = { x: 0.5, y: 0 };
+const SCRIM_END = { x: 0.5, y: 1 };
+const EDGE_START = { x: 0, y: 0.5 };
+const EDGE_END = { x: 1, y: 0.5 };
+
+const VERY_SHORT_PRIMARY_SURFACE = {
+  minHeight: 46,
+  paddingVertical: 9,
+  paddingHorizontal: 20,
+};
+const VERY_SHORT_PRIMARY_TEXT = {
+  fontSize: 15,
+};
+const VERY_SHORT_SECONDARY_SURFACE = {
+  minHeight: 44,
+  paddingVertical: 8,
+  paddingHorizontal: 12,
+};
+const VERY_SHORT_SECONDARY_TEXT = {
+  fontSize: 14,
+};
+
+const COMPACT_PRIMARY_SURFACE = {
+  minHeight: 48,
+  paddingVertical: 10,
+  paddingHorizontal: 22,
+};
+const COMPACT_PRIMARY_TEXT = {
+  fontSize: 16,
+};
+const COMPACT_SECONDARY_SURFACE = {
+  minHeight: 44,
+  paddingVertical: 9,
+  paddingHorizontal: 14,
+};
+const COMPACT_SECONDARY_TEXT = {
+  fontSize: 14,
+};
+const COMPACT_WIDE_SECONDARY_TEXT = {
+  fontSize: 15,
+};
+
+const MEDIUM_PRIMARY_SURFACE = {
+  minHeight: 50,
+  paddingVertical: 12,
+  paddingHorizontal: 24,
+};
+const MEDIUM_PRIMARY_TEXT = {
+  fontSize: 16,
+};
+const MEDIUM_SECONDARY_SURFACE = {
+  minHeight: 46,
+  paddingVertical: 10,
+  paddingHorizontal: 16,
+};
+const MEDIUM_SECONDARY_TEXT = {
+  fontSize: 15,
+};
+
+const LARGE_PRIMARY_SURFACE = {
+  minHeight: 54,
+  paddingVertical: 13,
+  paddingHorizontal: 24,
+};
+const LARGE_PRIMARY_TEXT = {
+  fontSize: 17,
+};
+const LARGE_SECONDARY_SURFACE = {
+  minHeight: 48,
+  paddingVertical: 11,
+  paddingHorizontal: 18,
+};
+const LARGE_SECONDARY_TEXT = {
+  fontSize: 15,
+};
+
+const MIN_GESTURE_TAP_INTERVAL_MS = 35;
+
+function noop() {}
+
+function computeResponsiveLayout(width, height, insets, hasActiveSession) {
+  const safeTop = insets?.top || 0;
+  const safeBottom = insets?.bottom || 0;
+  const safeLeft = insets?.left || 0;
+  const safeRight = insets?.right || 0;
+
+  const usableHeight = Math.max(0, height - safeTop - safeBottom);
+  const symmetricHorizontalInset = Math.max(safeLeft, safeRight, SPACING[4]);
+  const useSymmetricInsets = width - symmetricHorizontalInset * 2 >= 320;
+  const paddingLeft = useSymmetricInsets
+    ? symmetricHorizontalInset
+    : Math.max(safeLeft, SPACING[4]);
+  const paddingRight = useSymmetricInsets
+    ? symmetricHorizontalInset
+    : Math.max(safeRight, SPACING[4]);
+  const usableWidth = Math.max(240, width - paddingLeft - paddingRight);
+  const useTwoColumnSecondary = usableWidth >= 340;
+
+  if (usableHeight < 350) {
+    const titleFontSize = Math.round(
+      Math.max(26, Math.min(34, usableHeight * 0.095))
+    );
+    const subtitleFontSize = 13;
+    const targetMaxWidth = useTwoColumnSecondary
+      ? Math.min(472, Math.max(360, Math.round(usableWidth * 0.72)))
+      : LAYOUT.startContainerMaxWidth;
+
+    return {
+      useTwoColumnSecondary,
+      paddingTop: Math.max(safeTop, hasActiveSession ? 34 : SPACING[2]),
+      paddingBottom: Math.max(safeBottom, SPACING[2]),
+      paddingLeft,
+      paddingRight,
+      containerMaxWidth: Math.min(targetMaxWidth, usableWidth),
+      containerGap: 14,
+      headerGap: SPACING[1],
+      primaryActionsGap: 10,
+      gridRowGap: SPACING[2],
+      gridColumnGap: 10,
+      titleFontSize,
+      titleLineHeight: Math.round(titleFontSize * TYPOGRAPHY.lineHeights.tight),
+      titleLetterSpacing: Number(
+        (titleFontSize * TYPOGRAPHY.letterSpacing.startTitleEm).toFixed(2)
+      ),
+      subtitleFontSize,
+      subtitleLineHeight: Math.round(
+        subtitleFontSize * TYPOGRAPHY.lineHeights.snug
+      ),
+      subtitleLetterSpacing: Number(
+        (subtitleFontSize * TYPOGRAPHY.letterSpacing.wideEm).toFixed(2)
+      ),
+      primaryButtonSurfaceStyle: VERY_SHORT_PRIMARY_SURFACE,
+      primaryButtonTextStyle: VERY_SHORT_PRIMARY_TEXT,
+      secondaryButtonSurfaceStyle: VERY_SHORT_SECONDARY_SURFACE,
+      secondaryButtonTextStyle: VERY_SHORT_SECONDARY_TEXT,
+    };
+  }
+
+  if (usableHeight < 450) {
+    const isShortLandscape = usableHeight < 385;
+    const titleFontSize = Math.round(
+      Math.max(32, Math.min(40, usableHeight * 0.095))
+    );
+    const subtitleFontSize = TYPOGRAPHY.sizes.sm;
+    const targetMaxWidth = useTwoColumnSecondary
+      ? Math.min(480, Math.max(360, Math.round(usableWidth * 0.72)))
+      : LAYOUT.startContainerMaxWidth;
+
+    return {
+      useTwoColumnSecondary,
+      paddingTop: Math.max(safeTop, hasActiveSession ? 38 : SPACING[3]),
+      paddingBottom: Math.max(safeBottom, SPACING[3]),
+      paddingLeft,
+      paddingRight,
+      containerMaxWidth: Math.min(targetMaxWidth, usableWidth),
+      containerGap: isShortLandscape ? SPACING[4] : SPACING[5],
+      headerGap: isShortLandscape ? 5 : 6,
+      primaryActionsGap: SPACING[3],
+      gridRowGap: 10,
+      gridColumnGap: usableWidth >= 680 ? SPACING[3] : 10,
+      titleFontSize,
+      titleLineHeight: Math.round(titleFontSize * TYPOGRAPHY.lineHeights.tight),
+      titleLetterSpacing: Number(
+        (titleFontSize * TYPOGRAPHY.letterSpacing.startTitleEm).toFixed(2)
+      ),
+      subtitleFontSize,
+      subtitleLineHeight: Math.round(
+        subtitleFontSize * TYPOGRAPHY.lineHeights.snug
+      ),
+      subtitleLetterSpacing: Number(
+        (subtitleFontSize * TYPOGRAPHY.letterSpacing.wideEm).toFixed(2)
+      ),
+      primaryButtonSurfaceStyle: COMPACT_PRIMARY_SURFACE,
+      primaryButtonTextStyle: COMPACT_PRIMARY_TEXT,
+      secondaryButtonSurfaceStyle: COMPACT_SECONDARY_SURFACE,
+      secondaryButtonTextStyle:
+        usableWidth >= 680
+          ? COMPACT_WIDE_SECONDARY_TEXT
+          : COMPACT_SECONDARY_TEXT,
+    };
+  }
+
+  if (usableHeight < 580) {
+    const titleFontSize = Math.round(
+      Math.max(
+        TYPOGRAPHY.sizes.startTitleMin,
+        Math.min(48, usableHeight * 0.085)
+      )
+    );
+    const subtitleFontSize = 15;
+    const targetMaxWidth = useTwoColumnSecondary
+      ? Math.min(500, Math.max(380, Math.round(usableWidth * 0.78)))
+      : LAYOUT.startContainerMaxWidth;
+
+    return {
+      useTwoColumnSecondary,
+      paddingTop: Math.max(safeTop, SPACING[4]),
+      paddingBottom: Math.max(safeBottom, SPACING[4]),
+      paddingLeft,
+      paddingRight,
+      containerMaxWidth: Math.min(targetMaxWidth, usableWidth),
+      containerGap: SPACING[6],
+      headerGap: SPACING[2],
+      primaryActionsGap: 14,
+      gridRowGap: 10,
+      gridColumnGap: SPACING[3],
+      titleFontSize,
+      titleLineHeight: Math.round(titleFontSize * TYPOGRAPHY.lineHeights.tight),
+      titleLetterSpacing: Number(
+        (titleFontSize * TYPOGRAPHY.letterSpacing.startTitleEm).toFixed(2)
+      ),
+      subtitleFontSize,
+      subtitleLineHeight: Math.round(
+        subtitleFontSize * TYPOGRAPHY.lineHeights.snug
+      ),
+      subtitleLetterSpacing: Number(
+        (subtitleFontSize * TYPOGRAPHY.letterSpacing.wideEm).toFixed(2)
+      ),
+      primaryButtonSurfaceStyle: MEDIUM_PRIMARY_SURFACE,
+      primaryButtonTextStyle: MEDIUM_PRIMARY_TEXT,
+      secondaryButtonSurfaceStyle: MEDIUM_SECONDARY_SURFACE,
+      secondaryButtonTextStyle: MEDIUM_SECONDARY_TEXT,
+    };
+  }
+
+  const titleFontSize = Math.round(
+    Math.min(
+      TYPOGRAPHY.sizes.startTitleMax,
+      Math.max(TYPOGRAPHY.sizes.startTitleMin, width * 0.055)
+    )
+  );
+  const subtitleFontSize = TYPOGRAPHY.sizes.base;
+  const targetMaxWidth = useTwoColumnSecondary
+    ? 520
+    : LAYOUT.startContainerMaxWidth;
+
+  return {
+    useTwoColumnSecondary,
+    paddingTop: Math.max(safeTop, SPACING[6]),
+    paddingBottom: Math.max(safeBottom, SPACING[6]),
+    paddingLeft,
+    paddingRight,
+    containerMaxWidth: Math.min(targetMaxWidth, usableWidth),
+    containerGap: SPACING[6],
+    headerGap: SPACING[2],
+    primaryActionsGap: SPACING[4],
+    gridRowGap: SPACING[3],
+    gridColumnGap: 14,
+    titleFontSize,
+    titleLineHeight: Math.round(titleFontSize * TYPOGRAPHY.lineHeights.tight),
+    titleLetterSpacing: Number(
+      (titleFontSize * TYPOGRAPHY.letterSpacing.startTitleEm).toFixed(2)
+    ),
+    subtitleFontSize,
+    subtitleLineHeight: Math.round(
+      subtitleFontSize * TYPOGRAPHY.lineHeights.snug
+    ),
+    subtitleLetterSpacing: TYPOGRAPHY.letterSpacing.subtitle,
+    primaryButtonSurfaceStyle: LARGE_PRIMARY_SURFACE,
+    primaryButtonTextStyle: LARGE_PRIMARY_TEXT,
+    secondaryButtonSurfaceStyle: LARGE_SECONDARY_SURFACE,
+    secondaryButtonTextStyle: LARGE_SECONDARY_TEXT,
+  };
+}
+
+/**
+ * Native Android main menu screen for THE ABYSS.
+ *
+ * Translates the original web start screen's visual hierarchy, dark scrim
+ * background treatment, typography, and stone-slab button stack into a
+ * responsive landscape React Native composition.
+ */
+function StartScreen({
+  onStartGame = noop,
+  onLoadGame = noop,
+  onOpenSettings = noop,
+  onOpenHowToPlay = noop,
+  onOpenAbout = noop,
+  onOpenDeveloperSandbox = noop,
+  isLaunching = false,
+}) {
+  const { width, height } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const {
+    isAuthenticated,
+    isGuest,
+    isLoading: isAuthLoading,
+  } = useAuth();
+  const { activateStartAmbience, stopStartAmbience } = useAudioEngine();
+  const hasActiveSession = Boolean(isAuthenticated || isGuest);
+
+  const [isDeveloperUnlocked, setIsDeveloperUnlocked] = useState(false);
+  const [isDevAccessModalOpen, setIsDevAccessModalOpen] = useState(false);
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const [authModalInitialMode, setAuthModalInitialMode] = useState('sign_in');
+  const [isPendingStartLaunch, setIsPendingStartLaunch] = useState(false);
+
+  const isMountedRef = useRef(true);
+  const tapTimestampsRef = useRef([]);
+  const tapResetTimerRef = useRef(null);
+  const isDevModalOpenRef = useRef(false);
+  const isDevUnlockedRef = useRef(false);
+  const isAuthModalOpenRef = useRef(false);
+  const pendingStartLaunchRef = useRef(false);
+
+  const resetTitleGesture = useCallback(() => {
+    tapTimestampsRef.current = [];
+    if (tapResetTimerRef.current !== null) {
+      clearTimeout(tapResetTimerRef.current);
+      tapResetTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      resetTitleGesture();
+    };
+  }, [resetTitleGesture]);
+
+  // Activate start-screen ambience while StartScreen is active.
+  // Because callbacks are stable, opening/closing modals or routine re-renders
+  // never restart or interrupt playback.
+  useEffect(() => {
+    activateStartAmbience();
+    return () => {
+      stopStartAmbience({ preserveActiveFadeOut: true });
+    };
+  }, [activateStartAmbience, stopStartAmbience]);
+
+  const effectiveAuthModalOpen = Boolean(
+    isAuthModalOpen ||
+      (isPendingStartLaunch && !isAuthLoading && !hasActiveSession)
+  );
+
+  useEffect(() => {
+    isAuthModalOpenRef.current = effectiveAuthModalOpen;
+  }, [effectiveAuthModalOpen]);
+
+  // If Start Game was pressed while auth state was still loading, automatically
+  // invoke onStartGame once loading resolves to an active session.
+  useEffect(() => {
+    if (
+      isAuthLoading ||
+      !hasActiveSession ||
+      !pendingStartLaunchRef.current
+    ) {
+      return;
+    }
+    pendingStartLaunchRef.current = false;
+    setIsPendingStartLaunch(false);
+    isAuthModalOpenRef.current = false;
+    setIsAuthModalOpen(false);
+    onStartGame();
+  }, [isAuthLoading, hasActiveSession, onStartGame]);
+
+  const handleOpenAuthModal = useCallback(
+    (mode = 'sign_in') => {
+      resetTitleGesture();
+      pendingStartLaunchRef.current = false;
+      setIsPendingStartLaunch(false);
+      setAuthModalInitialMode(mode);
+      isAuthModalOpenRef.current = true;
+      setIsAuthModalOpen(true);
+    },
+    [resetTitleGesture]
+  );
+
+  const handleCloseAuthModal = useCallback(() => {
+    pendingStartLaunchRef.current = false;
+    setIsPendingStartLaunch(false);
+    isAuthModalOpenRef.current = false;
+    setIsAuthModalOpen(false);
+  }, []);
+
+  const handleLaunchGateAuthSuccess = useCallback(
+    (authPayload) => {
+      if (
+        !isMountedRef.current ||
+        !pendingStartLaunchRef.current ||
+        isLaunching
+      ) {
+        return;
+      }
+      pendingStartLaunchRef.current = false;
+      setIsPendingStartLaunch(false);
+      isAuthModalOpenRef.current = false;
+      setIsAuthModalOpen(false);
+      onStartGame(authPayload);
+    },
+    [onStartGame, isLaunching]
+  );
+
+  const handleStartGamePress = useCallback(() => {
+    if (isLaunching) {
+      return;
+    }
+    resetTitleGesture();
+
+    if (!isAuthLoading && hasActiveSession) {
+      onStartGame();
+      return;
+    }
+
+    if (isAuthLoading) {
+      pendingStartLaunchRef.current = true;
+      setAuthModalInitialMode('sign_in');
+      setIsPendingStartLaunch(true);
+      return;
+    }
+
+    pendingStartLaunchRef.current = true;
+    setIsPendingStartLaunch(true);
+    setAuthModalInitialMode('sign_in');
+    isAuthModalOpenRef.current = true;
+    setIsAuthModalOpen(true);
+  }, [
+    isLaunching,
+    resetTitleGesture,
+    isAuthLoading,
+    hasActiveSession,
+    onStartGame,
+  ]);
+
+  const handleTitlePress = useCallback(() => {
+    if (
+      isLaunching ||
+      isDevUnlockedRef.current ||
+      isDevModalOpenRef.current ||
+      isAuthModalOpenRef.current
+    ) {
+      return;
+    }
+
+    const now = Date.now();
+    const recentTaps = tapTimestampsRef.current.filter(
+      (timestamp) => now - timestamp <= TIMING.devTapWindowMs
+    );
+
+    if (
+      recentTaps.length > 0 &&
+      now - recentTaps[recentTaps.length - 1] < MIN_GESTURE_TAP_INTERVAL_MS
+    ) {
+      return;
+    }
+
+    recentTaps.push(now);
+    tapTimestampsRef.current = recentTaps;
+
+    if (tapResetTimerRef.current !== null) {
+      clearTimeout(tapResetTimerRef.current);
+      tapResetTimerRef.current = null;
+    }
+
+    if (recentTaps.length >= TIMING.devTapCountRequired) {
+      resetTitleGesture();
+      isDevModalOpenRef.current = true;
+      setIsDevAccessModalOpen(true);
+      return;
+    }
+
+    tapResetTimerRef.current = setTimeout(() => {
+      tapTimestampsRef.current = [];
+      tapResetTimerRef.current = null;
+    }, TIMING.devTapWindowMs);
+  }, [isLaunching, resetTitleGesture]);
+
+  const handleCloseDevAccessModal = useCallback(() => {
+    resetTitleGesture();
+    isDevModalOpenRef.current = false;
+    setIsDevAccessModalOpen(false);
+  }, [resetTitleGesture]);
+
+  const handleDeveloperAuthorized = useCallback(() => {
+    if (!isMountedRef.current) {
+      return;
+    }
+    resetTitleGesture();
+    isDevModalOpenRef.current = false;
+    isDevUnlockedRef.current = true;
+    setIsDevAccessModalOpen(false);
+    setIsDeveloperUnlocked(true);
+  }, [resetTitleGesture]);
+
+  const metrics = useMemo(
+    () => computeResponsiveLayout(width, height, insets, hasActiveSession),
+    [
+      width,
+      height,
+      insets.top,
+      insets.bottom,
+      insets.left,
+      insets.right,
+      hasActiveSession,
+    ]
+  );
+
+  return (
+    <View style={styles.root} testID="start-screen">
+      <View
+        pointerEvents="none"
+        importantForAccessibility="no-hide-descendants"
+        accessibilityIgnoresInvertColors
+        style={styles.backgroundLayer}
+      >
+        <Image
+          source={START_SCREEN_BACKGROUND}
+          resizeMode="cover"
+          style={styles.backgroundImage}
+        />
+        <LinearGradient
+          colors={SCRIM_COLORS}
+          start={SCRIM_START}
+          end={SCRIM_END}
+          pointerEvents="none"
+          style={StyleSheet.absoluteFill}
+        />
+        <LinearGradient
+          colors={EDGE_VIGNETTE_COLORS}
+          locations={EDGE_VIGNETTE_LOCATIONS}
+          start={EDGE_START}
+          end={EDGE_END}
+          pointerEvents="none"
+          style={StyleSheet.absoluteFill}
+        />
+      </View>
+
+      <View style={styles.foregroundLayer}>
+        <ScrollView
+          style={styles.scrollView}
+          contentContainerStyle={[
+            styles.scrollContent,
+            {
+              paddingTop: metrics.paddingTop,
+              paddingBottom: metrics.paddingBottom,
+              paddingLeft: metrics.paddingLeft,
+              paddingRight: metrics.paddingRight,
+            },
+          ]}
+          showsVerticalScrollIndicator={false}
+          bounces={false}
+          overScrollMode="never"
+          keyboardShouldPersistTaps="handled"
+        >
+          <View
+            style={[
+              styles.container,
+              {
+                maxWidth: metrics.containerMaxWidth,
+                gap: metrics.containerGap,
+              },
+            ]}
+          >
+            <View style={[styles.header, { gap: metrics.headerGap }]}>
+              <Pressable
+                onPress={handleTitlePress}
+                accessible={false}
+                testID="start-title-secret"
+              >
+                <Text
+                  accessibilityRole="header"
+                  maxFontSizeMultiplier={1.25}
+                  testID="start-screen-title"
+                  style={[
+                    styles.title,
+                    {
+                      fontSize: metrics.titleFontSize,
+                      lineHeight: metrics.titleLineHeight,
+                      letterSpacing: metrics.titleLetterSpacing,
+                    },
+                  ]}
+                >
+                  THE ABYSS
+                </Text>
+              </Pressable>
+
+              <Text
+                maxFontSizeMultiplier={1.25}
+                testID="start-screen-subtitle"
+                style={[
+                  styles.subtitle,
+                  {
+                    fontSize: metrics.subtitleFontSize,
+                    lineHeight: metrics.subtitleLineHeight,
+                    letterSpacing: metrics.subtitleLetterSpacing,
+                  },
+                ]}
+              >
+                You were never meant to leave.
+              </Text>
+            </View>
+
+            <View
+              style={[styles.actions, { gap: metrics.primaryActionsGap }]}
+              accessibilityLabel="Main menu options"
+            >
+              <Button
+                variant="primary"
+                size="lg"
+                fullWidth
+                onPress={handleStartGamePress}
+                disabled={Boolean(
+                  isLaunching || (isAuthLoading && isPendingStartLaunch)
+                )}
+                surfaceStyle={metrics.primaryButtonSurfaceStyle}
+                textStyle={metrics.primaryButtonTextStyle}
+                testID="start-game-btn"
+              >
+                {isAuthLoading && isPendingStartLaunch
+                  ? 'Checking Session...'
+                  : 'Start Game'}
+              </Button>
+
+              <View
+                style={[styles.secondaryGroup, { gap: metrics.gridRowGap }]}
+                testID="start-secondary-actions-grid"
+              >
+                <View
+                  style={[
+                    metrics.useTwoColumnSecondary
+                      ? styles.secondaryRow
+                      : styles.secondaryRowStacked,
+                    {
+                      gap: metrics.useTwoColumnSecondary
+                        ? metrics.gridColumnGap
+                        : metrics.gridRowGap,
+                    },
+                  ]}
+                >
+                  <View
+                    style={
+                      metrics.useTwoColumnSecondary
+                        ? styles.secondaryCell
+                        : styles.secondaryCellStacked
+                    }
+                  >
+                    <Button
+                      variant="secondary"
+                      size="lg"
+                      fullWidth
+                      onPress={onLoadGame}
+                      surfaceStyle={metrics.secondaryButtonSurfaceStyle}
+                      textStyle={metrics.secondaryButtonTextStyle}
+                      testID="start-load-game-btn"
+                    >
+                      Load Game
+                    </Button>
+                  </View>
+
+                  <View
+                    style={
+                      metrics.useTwoColumnSecondary
+                        ? styles.secondaryCell
+                        : styles.secondaryCellStacked
+                    }
+                  >
+                    <Button
+                      variant="secondary"
+                      size="lg"
+                      fullWidth
+                      onPress={onOpenSettings}
+                      surfaceStyle={metrics.secondaryButtonSurfaceStyle}
+                      textStyle={metrics.secondaryButtonTextStyle}
+                      testID="start-settings-btn"
+                    >
+                      Settings
+                    </Button>
+                  </View>
+                </View>
+
+                <View
+                  style={[
+                    metrics.useTwoColumnSecondary
+                      ? styles.secondaryRow
+                      : styles.secondaryRowStacked,
+                    {
+                      gap: metrics.useTwoColumnSecondary
+                        ? metrics.gridColumnGap
+                        : metrics.gridRowGap,
+                    },
+                  ]}
+                >
+                  <View
+                    style={
+                      metrics.useTwoColumnSecondary
+                        ? styles.secondaryCell
+                        : styles.secondaryCellStacked
+                    }
+                  >
+                    <Button
+                      variant="secondary"
+                      size="lg"
+                      fullWidth
+                      onPress={onOpenHowToPlay}
+                      surfaceStyle={metrics.secondaryButtonSurfaceStyle}
+                      textStyle={metrics.secondaryButtonTextStyle}
+                      testID="start-how-to-play-btn"
+                    >
+                      How to Play
+                    </Button>
+                  </View>
+
+                  <View
+                    style={
+                      metrics.useTwoColumnSecondary
+                        ? styles.secondaryCell
+                        : styles.secondaryCellStacked
+                    }
+                  >
+                    <Button
+                      variant="secondary"
+                      size="lg"
+                      fullWidth
+                      onPress={onOpenAbout}
+                      surfaceStyle={metrics.secondaryButtonSurfaceStyle}
+                      textStyle={metrics.secondaryButtonTextStyle}
+                      testID="start-about-btn"
+                    >
+                      About / Credits
+                    </Button>
+                  </View>
+                </View>
+
+                {isDeveloperUnlocked ? (
+                  <Button
+                    variant="secondary"
+                    size="lg"
+                    fullWidth
+                    onPress={onOpenDeveloperSandbox}
+                    surfaceStyle={metrics.secondaryButtonSurfaceStyle}
+                    textStyle={metrics.secondaryButtonTextStyle}
+                    testID="start-dev-sandbox-btn"
+                  >
+                    Developer Sandbox
+                  </Button>
+                ) : null}
+              </View>
+            </View>
+          </View>
+        </ScrollView>
+      </View>
+
+      <AccountStatusBar onOpenAuthModal={handleOpenAuthModal} />
+
+      <DeveloperAccessModal
+        visible={isDevAccessModalOpen}
+        onClose={handleCloseDevAccessModal}
+        onAuthorized={handleDeveloperAuthorized}
+      />
+
+      <AuthModal
+        isOpen={effectiveAuthModalOpen}
+        onClose={handleCloseAuthModal}
+        initialMode={authModalInitialMode}
+        isLaunchGate={isPendingStartLaunch}
+        onAuthSuccess={
+          isPendingStartLaunch ? handleLaunchGateAuthSuccess : undefined
+        }
+      />
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+    position: 'relative',
+    backgroundColor: COLORS.bgDeep,
+  },
+  backgroundLayer: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    overflow: 'hidden',
+    zIndex: 0,
+  },
+  backgroundImage: {
+    width: '100%',
+    height: '100%',
+  },
+  foregroundLayer: {
+    flex: 1,
+    zIndex: 1,
+  },
+  scrollView: {
+    flex: 1,
+  },
+  scrollContent: {
+    flexGrow: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  container: {
+    width: '100%',
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: LAYOUT.zIndex.base + 1,
+  },
+  header: {
+    width: '100%',
+    alignItems: 'center',
+  },
+  title: {
+    fontFamily: FONT_FAMILIES.display.bold,
+    fontWeight: FONT_WEIGHTS.bold,
+    color: COLORS.textPrimary,
+    textAlign: 'center',
+    textTransform: 'uppercase',
+    includeFontPadding: false,
+    ...SHADOWS.titleTextGlow,
+  },
+  subtitle: {
+    fontFamily: FONT_FAMILIES.body.italic,
+    fontStyle: 'italic',
+    color: COLORS.textMuted,
+    textAlign: 'center',
+    includeFontPadding: false,
+  },
+  actions: {
+    width: '100%',
+  },
+  secondaryGroup: {
+    width: '100%',
+  },
+  secondaryRow: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'stretch',
+  },
+  secondaryRowStacked: {
+    width: '100%',
+    flexDirection: 'column',
+  },
+  secondaryCell: {
+    flex: 1,
+    minWidth: 0,
+  },
+  secondaryCellStacked: {
+    width: '100%',
+  },
+});
+
+export default StartScreen;
