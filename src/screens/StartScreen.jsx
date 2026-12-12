@@ -5,17 +5,15 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  useWindowDimensions,
   View,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Button from '../components/common/Button';
 import AccountStatusBar from '../components/auth/AccountStatusBar';
-import AuthModal from '../components/auth/AuthModal';
 import DeveloperAccessModal from '../components/game/DeveloperAccessModal';
-import { useAuth } from '../context/useAuth';
 import { useAudioEngine } from '../game/audio/useAudioEngine';
+import { useKeyboardMetrics } from '../hooks/useKeyboardMetrics';
 import {
   COLORS,
   FONT_FAMILIES,
@@ -114,15 +112,19 @@ const LARGE_SECONDARY_TEXT = {
 };
 
 const MIN_GESTURE_TAP_INTERVAL_MS = 35;
+const ORIENTATION_WIDTH_THRESHOLD = 20;
+const ROOT_LAYOUT_SETTLE_DELAY_MS = 250;
 
 function noop() {}
 
-function computeResponsiveLayout(width, height, insets, hasActiveSession) {
-  const safeTop = insets?.top || 0;
-  const safeBottom = insets?.bottom || 0;
-  const safeLeft = insets?.left || 0;
-  const safeRight = insets?.right || 0;
-
+function computeResponsiveLayout(
+  width,
+  height,
+  safeTop = 0,
+  safeBottom = 0,
+  safeLeft = 0,
+  safeRight = 0
+) {
   const usableHeight = Math.max(0, height - safeTop - safeBottom);
   const symmetricHorizontalInset = Math.max(safeLeft, safeRight, SPACING[4]);
   const useSymmetricInsets = width - symmetricHorizontalInset * 2 >= 320;
@@ -146,7 +148,7 @@ function computeResponsiveLayout(width, height, insets, hasActiveSession) {
 
     return {
       useTwoColumnSecondary,
-      paddingTop: Math.max(safeTop, hasActiveSession ? 34 : SPACING[2]),
+      paddingTop: Math.max(safeTop, SPACING[2]),
       paddingBottom: Math.max(safeBottom, SPACING[2]),
       paddingLeft,
       paddingRight,
@@ -187,7 +189,7 @@ function computeResponsiveLayout(width, height, insets, hasActiveSession) {
 
     return {
       useTwoColumnSecondary,
-      paddingTop: Math.max(safeTop, hasActiveSession ? 38 : SPACING[3]),
+      paddingTop: Math.max(safeTop, SPACING[3]),
       paddingBottom: Math.max(safeBottom, SPACING[3]),
       paddingLeft,
       paddingRight,
@@ -305,9 +307,11 @@ function computeResponsiveLayout(width, height, insets, hasActiveSession) {
 /**
  * Native Android main menu screen for THE ABYSS.
  *
- * Translates the original web start screen's visual hierarchy, dark scrim
- * background treatment, typography, and stone-slab button stack into a
- * responsive landscape React Native composition.
+ * Uses full-edge positioning (`top/right/bottom/left: 0`) for its background
+ * layer when the keyboard is hidden, latches the actual measured root `onLayout`
+ * dimensions while the soft keyboard is visible so Android `adjustResize`
+ * transitions never cause background image resizing/flickering, and preserves
+ * foreground layout metrics via `useKeyboardMetrics`.
  */
 function StartScreen({
   onStartGame = noop,
@@ -316,31 +320,72 @@ function StartScreen({
   onOpenHowToPlay = noop,
   onOpenAbout = noop,
   onOpenDeveloperSandbox = noop,
+  onOpenAuthModal = null,
+  isAuthModalOpen = false,
+  isCheckingSession = false,
   isLaunching = false,
 }) {
-  const { width, height } = useWindowDimensions();
-  const insets = useSafeAreaInsets();
   const {
-    isAuthenticated,
-    isGuest,
-    isLoading: isAuthLoading,
-  } = useAuth();
+    top: insetTop,
+    bottom: insetBottom,
+    left: insetLeft,
+    right: insetRight,
+  } = useSafeAreaInsets();
+  const {
+    stableWidth,
+    stableHeight,
+    windowWidth,
+    windowHeight,
+    isKeyboardVisible,
+  } = useKeyboardMetrics();
   const { activateStartAmbience, stopStartAmbience } = useAudioEngine();
-  const hasActiveSession = Boolean(isAuthenticated || isGuest);
 
   const [isDeveloperUnlocked, setIsDeveloperUnlocked] = useState(false);
   const [isDevAccessModalOpen, setIsDevAccessModalOpen] = useState(false);
-  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
-  const [authModalInitialMode, setAuthModalInitialMode] = useState('sign_in');
-  const [isPendingStartLaunch, setIsPendingStartLaunch] = useState(false);
+  const [latchedRootSize, setLatchedRootSize] = useState(null);
 
   const isMountedRef = useRef(true);
   const tapTimestampsRef = useRef([]);
   const tapResetTimerRef = useRef(null);
   const isDevModalOpenRef = useRef(false);
   const isDevUnlockedRef = useRef(false);
-  const isAuthModalOpenRef = useRef(false);
-  const pendingStartLaunchRef = useRef(false);
+  const isAuthModalOpenRef = useRef(Boolean(isAuthModalOpen));
+  const latchedRootSizeRef = useRef(null);
+  const latestRootSizeRef = useRef(null);
+  const rootLayoutSettleTimerRef = useRef(null);
+  const isKeyboardVisibleRef = useRef(Boolean(isKeyboardVisible));
+
+  useEffect(() => {
+    isAuthModalOpenRef.current = Boolean(isAuthModalOpen);
+  }, [isAuthModalOpen]);
+
+  const clearRootLayoutSettleTimer = useCallback(() => {
+    if (rootLayoutSettleTimerRef.current !== null) {
+      clearTimeout(rootLayoutSettleTimerRef.current);
+      rootLayoutSettleTimerRef.current = null;
+    }
+  }, []);
+
+  const commitLatchedRootSize = useCallback((nextSize) => {
+    const prev = latchedRootSizeRef.current;
+    if (nextSize === null) {
+      if (prev === null) {
+        return;
+      }
+      latchedRootSizeRef.current = null;
+      setLatchedRootSize(null);
+      return;
+    }
+    if (
+      prev !== null &&
+      prev.width === nextSize.width &&
+      prev.height === nextSize.height
+    ) {
+      return;
+    }
+    latchedRootSizeRef.current = nextSize;
+    setLatchedRootSize(nextSize);
+  }, []);
 
   const resetTitleGesture = useCallback(() => {
     tapTimestampsRef.current = [];
@@ -354,9 +399,123 @@ function StartScreen({
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      clearRootLayoutSettleTimer();
       resetTitleGesture();
     };
-  }, [resetTitleGesture]);
+  }, [clearRootLayoutSettleTimer, resetTitleGesture]);
+
+  useEffect(() => {
+    const wasVisible = isKeyboardVisibleRef.current;
+    isKeyboardVisibleRef.current = Boolean(isKeyboardVisible);
+
+    if (isKeyboardVisible) {
+      clearRootLayoutSettleTimer();
+      return undefined;
+    }
+
+    if (wasVisible && latestRootSizeRef.current) {
+      const latest = latestRootSizeRef.current;
+      const prev = latchedRootSizeRef.current;
+      const isOrientationChanged =
+        prev === null ||
+        (latest.width > latest.height) !== (prev.width > prev.height) ||
+        Math.abs(latest.width - prev.width) > ORIENTATION_WIDTH_THRESHOLD;
+
+      if (isOrientationChanged || latest.height >= prev.height) {
+        clearRootLayoutSettleTimer();
+        commitLatchedRootSize(latest);
+        return undefined;
+      }
+
+      if (latest.width !== prev.width || latest.height !== prev.height) {
+        clearRootLayoutSettleTimer();
+        rootLayoutSettleTimerRef.current = setTimeout(() => {
+          rootLayoutSettleTimerRef.current = null;
+          if (isKeyboardVisibleRef.current) {
+            return;
+          }
+          const currentLatest = latestRootSizeRef.current;
+          if (currentLatest) {
+            commitLatchedRootSize(currentLatest);
+          }
+        }, ROOT_LAYOUT_SETTLE_DELAY_MS);
+      }
+    }
+
+    return undefined;
+  }, [isKeyboardVisible, clearRootLayoutSettleTimer, commitLatchedRootSize]);
+
+  const isOrientationMismatchWithWindow = Boolean(
+    latchedRootSize &&
+      windowWidth > 0 &&
+      windowHeight > 0 &&
+      (windowWidth > windowHeight) !==
+        (latchedRootSize.width > latchedRootSize.height)
+  );
+
+  useEffect(() => {
+    if (isOrientationMismatchWithWindow) {
+      clearRootLayoutSettleTimer();
+      latestRootSizeRef.current = null;
+      commitLatchedRootSize(null);
+    }
+  }, [
+    isOrientationMismatchWithWindow,
+    clearRootLayoutSettleTimer,
+    commitLatchedRootSize,
+  ]);
+
+  const handleRootLayout = useCallback(
+    (event) => {
+      const layout = event?.nativeEvent?.layout;
+      const nextWidth = layout?.width;
+      const nextHeight = layout?.height;
+      if (
+        !Number.isFinite(nextWidth) ||
+        !Number.isFinite(nextHeight) ||
+        nextWidth <= 0 ||
+        nextHeight <= 0
+      ) {
+        return;
+      }
+
+      const nextSize = { width: nextWidth, height: nextHeight };
+      latestRootSizeRef.current = nextSize;
+
+      const prev = latchedRootSizeRef.current;
+      const isOrientationChanged =
+        prev !== null &&
+        ((nextWidth > nextHeight) !== (prev.width > prev.height) ||
+          Math.abs(nextWidth - prev.width) > ORIENTATION_WIDTH_THRESHOLD);
+
+      if (isKeyboardVisibleRef.current) {
+        if (isOrientationChanged) {
+          clearRootLayoutSettleTimer();
+          commitLatchedRootSize(null);
+        }
+        return;
+      }
+
+      if (prev === null || isOrientationChanged || nextHeight >= prev.height) {
+        clearRootLayoutSettleTimer();
+        commitLatchedRootSize(nextSize);
+        return;
+      }
+
+      clearRootLayoutSettleTimer();
+      rootLayoutSettleTimerRef.current = setTimeout(() => {
+        rootLayoutSettleTimerRef.current = null;
+        if (isKeyboardVisibleRef.current) {
+          return;
+        }
+        const currentLatest = latestRootSizeRef.current;
+        if (currentLatest) {
+          commitLatchedRootSize(currentLatest);
+        }
+      }, ROOT_LAYOUT_SETTLE_DELAY_MS);
+    },
+    [clearRootLayoutSettleTimer, commitLatchedRootSize]
+  );
 
   // Activate start-screen ambience while StartScreen is active.
   // Because callbacks are stable, opening/closing modals or routine re-renders
@@ -368,67 +527,14 @@ function StartScreen({
     };
   }, [activateStartAmbience, stopStartAmbience]);
 
-  const effectiveAuthModalOpen = Boolean(
-    isAuthModalOpen ||
-      (isPendingStartLaunch && !isAuthLoading && !hasActiveSession)
-  );
-
-  useEffect(() => {
-    isAuthModalOpenRef.current = effectiveAuthModalOpen;
-  }, [effectiveAuthModalOpen]);
-
-  // If Start Game was pressed while auth state was still loading, automatically
-  // invoke onStartGame once loading resolves to an active session.
-  useEffect(() => {
-    if (
-      isAuthLoading ||
-      !hasActiveSession ||
-      !pendingStartLaunchRef.current
-    ) {
-      return;
-    }
-    pendingStartLaunchRef.current = false;
-    setIsPendingStartLaunch(false);
-    isAuthModalOpenRef.current = false;
-    setIsAuthModalOpen(false);
-    onStartGame();
-  }, [isAuthLoading, hasActiveSession, onStartGame]);
-
-  const handleOpenAuthModal = useCallback(
+  const handleOpenAccountModal = useCallback(
     (mode = 'sign_in') => {
       resetTitleGesture();
-      pendingStartLaunchRef.current = false;
-      setIsPendingStartLaunch(false);
-      setAuthModalInitialMode(mode);
-      isAuthModalOpenRef.current = true;
-      setIsAuthModalOpen(true);
-    },
-    [resetTitleGesture]
-  );
-
-  const handleCloseAuthModal = useCallback(() => {
-    pendingStartLaunchRef.current = false;
-    setIsPendingStartLaunch(false);
-    isAuthModalOpenRef.current = false;
-    setIsAuthModalOpen(false);
-  }, []);
-
-  const handleLaunchGateAuthSuccess = useCallback(
-    (authPayload) => {
-      if (
-        !isMountedRef.current ||
-        !pendingStartLaunchRef.current ||
-        isLaunching
-      ) {
-        return;
+      if (typeof onOpenAuthModal === 'function') {
+        onOpenAuthModal(mode);
       }
-      pendingStartLaunchRef.current = false;
-      setIsPendingStartLaunch(false);
-      isAuthModalOpenRef.current = false;
-      setIsAuthModalOpen(false);
-      onStartGame(authPayload);
     },
-    [onStartGame, isLaunching]
+    [resetTitleGesture, onOpenAuthModal]
   );
 
   const handleStartGamePress = useCallback(() => {
@@ -436,31 +542,8 @@ function StartScreen({
       return;
     }
     resetTitleGesture();
-
-    if (!isAuthLoading && hasActiveSession) {
-      onStartGame();
-      return;
-    }
-
-    if (isAuthLoading) {
-      pendingStartLaunchRef.current = true;
-      setAuthModalInitialMode('sign_in');
-      setIsPendingStartLaunch(true);
-      return;
-    }
-
-    pendingStartLaunchRef.current = true;
-    setIsPendingStartLaunch(true);
-    setAuthModalInitialMode('sign_in');
-    isAuthModalOpenRef.current = true;
-    setIsAuthModalOpen(true);
-  }, [
-    isLaunching,
-    resetTitleGesture,
-    isAuthLoading,
-    hasActiveSession,
-    onStartGame,
-  ]);
+    onStartGame();
+  }, [isLaunching, resetTitleGesture, onStartGame]);
 
   const handleTitlePress = useCallback(() => {
     if (
@@ -523,25 +606,55 @@ function StartScreen({
   }, [resetTitleGesture]);
 
   const metrics = useMemo(
-    () => computeResponsiveLayout(width, height, insets, hasActiveSession),
+    () =>
+      computeResponsiveLayout(
+        stableWidth,
+        stableHeight,
+        insetTop,
+        insetBottom,
+        insetLeft,
+        insetRight
+      ),
     [
-      width,
-      height,
-      insets.top,
-      insets.bottom,
-      insets.left,
-      insets.right,
-      hasActiveSession,
+      stableWidth,
+      stableHeight,
+      insetTop,
+      insetBottom,
+      insetLeft,
+      insetRight,
     ]
   );
 
+  const backgroundLayerStyle = useMemo(() => {
+    if (
+      isKeyboardVisible &&
+      latchedRootSize &&
+      !isOrientationMismatchWithWindow &&
+      latchedRootSize.width > 0 &&
+      latchedRootSize.height > 0
+    ) {
+      return [
+        styles.backgroundLayer,
+        {
+          width: latchedRootSize.width,
+          height: latchedRootSize.height,
+        },
+      ];
+    }
+    return [styles.backgroundLayer, styles.backgroundLayerFull];
+  }, [isKeyboardVisible, latchedRootSize, isOrientationMismatchWithWindow]);
+
   return (
-    <View style={styles.root} testID="start-screen">
+    <View
+      style={styles.root}
+      onLayout={handleRootLayout}
+      testID="start-screen"
+    >
       <View
         pointerEvents="none"
         importantForAccessibility="no-hide-descendants"
         accessibilityIgnoresInvertColors
-        style={styles.backgroundLayer}
+        style={backgroundLayerStyle}
       >
         <Image
           source={START_SCREEN_BACKGROUND}
@@ -582,220 +695,211 @@ function StartScreen({
           overScrollMode="never"
           keyboardShouldPersistTaps="handled"
         >
-          <View
-            style={[
-              styles.container,
-              {
-                maxWidth: metrics.containerMaxWidth,
-                gap: metrics.containerGap,
-              },
-            ]}
-          >
-            <View style={[styles.header, { gap: metrics.headerGap }]}>
-              <Pressable
-                onPress={handleTitlePress}
-                accessible={false}
-                testID="start-title-secret"
-              >
+          <AccountStatusBar
+            placement="start"
+            onOpenAuthModal={handleOpenAccountModal}
+          />
+
+          <View style={styles.menuStage}>
+            <View
+              style={[
+                styles.container,
+                {
+                  maxWidth: metrics.containerMaxWidth,
+                  gap: metrics.containerGap,
+                },
+              ]}
+            >
+              <View style={[styles.header, { gap: metrics.headerGap }]}>
+                <Pressable
+                  onPress={handleTitlePress}
+                  accessible={false}
+                  testID="start-title-secret"
+                >
+                  <Text
+                    accessibilityRole="header"
+                    maxFontSizeMultiplier={1.25}
+                    testID="start-screen-title"
+                    style={[
+                      styles.title,
+                      {
+                        fontSize: metrics.titleFontSize,
+                        lineHeight: metrics.titleLineHeight,
+                        letterSpacing: metrics.titleLetterSpacing,
+                      },
+                    ]}
+                  >
+                    THE ABYSS
+                  </Text>
+                </Pressable>
+
                 <Text
-                  accessibilityRole="header"
                   maxFontSizeMultiplier={1.25}
-                  testID="start-screen-title"
+                  testID="start-screen-subtitle"
                   style={[
-                    styles.title,
+                    styles.subtitle,
                     {
-                      fontSize: metrics.titleFontSize,
-                      lineHeight: metrics.titleLineHeight,
-                      letterSpacing: metrics.titleLetterSpacing,
+                      fontSize: metrics.subtitleFontSize,
+                      lineHeight: metrics.subtitleLineHeight,
+                      letterSpacing: metrics.subtitleLetterSpacing,
                     },
                   ]}
                 >
-                  THE ABYSS
+                  You were never meant to leave.
                 </Text>
-              </Pressable>
-
-              <Text
-                maxFontSizeMultiplier={1.25}
-                testID="start-screen-subtitle"
-                style={[
-                  styles.subtitle,
-                  {
-                    fontSize: metrics.subtitleFontSize,
-                    lineHeight: metrics.subtitleLineHeight,
-                    letterSpacing: metrics.subtitleLetterSpacing,
-                  },
-                ]}
-              >
-                You were never meant to leave.
-              </Text>
-            </View>
-
-            <View
-              style={[styles.actions, { gap: metrics.primaryActionsGap }]}
-              accessibilityLabel="Main menu options"
-            >
-              <Button
-                variant="primary"
-                size="lg"
-                fullWidth
-                onPress={handleStartGamePress}
-                disabled={Boolean(
-                  isLaunching || (isAuthLoading && isPendingStartLaunch)
-                )}
-                surfaceStyle={metrics.primaryButtonSurfaceStyle}
-                textStyle={metrics.primaryButtonTextStyle}
-                testID="start-game-btn"
-              >
-                {isAuthLoading && isPendingStartLaunch
-                  ? 'Checking Session...'
-                  : 'Start Game'}
-              </Button>
+              </View>
 
               <View
-                style={[styles.secondaryGroup, { gap: metrics.gridRowGap }]}
-                testID="start-secondary-actions-grid"
+                style={[styles.actions, { gap: metrics.primaryActionsGap }]}
+                accessibilityLabel="Main menu options"
               >
-                <View
-                  style={[
-                    metrics.useTwoColumnSecondary
-                      ? styles.secondaryRow
-                      : styles.secondaryRowStacked,
-                    {
-                      gap: metrics.useTwoColumnSecondary
-                        ? metrics.gridColumnGap
-                        : metrics.gridRowGap,
-                    },
-                  ]}
+                <Button
+                  variant="primary"
+                  size="lg"
+                  fullWidth
+                  onPress={handleStartGamePress}
+                  disabled={Boolean(isLaunching || isCheckingSession)}
+                  surfaceStyle={metrics.primaryButtonSurfaceStyle}
+                  textStyle={metrics.primaryButtonTextStyle}
+                  testID="start-game-btn"
                 >
-                  <View
-                    style={
-                      metrics.useTwoColumnSecondary
-                        ? styles.secondaryCell
-                        : styles.secondaryCellStacked
-                    }
-                  >
-                    <Button
-                      variant="secondary"
-                      size="lg"
-                      fullWidth
-                      onPress={onLoadGame}
-                      surfaceStyle={metrics.secondaryButtonSurfaceStyle}
-                      textStyle={metrics.secondaryButtonTextStyle}
-                      testID="start-load-game-btn"
-                    >
-                      Load Game
-                    </Button>
-                  </View>
-
-                  <View
-                    style={
-                      metrics.useTwoColumnSecondary
-                        ? styles.secondaryCell
-                        : styles.secondaryCellStacked
-                    }
-                  >
-                    <Button
-                      variant="secondary"
-                      size="lg"
-                      fullWidth
-                      onPress={onOpenSettings}
-                      surfaceStyle={metrics.secondaryButtonSurfaceStyle}
-                      textStyle={metrics.secondaryButtonTextStyle}
-                      testID="start-settings-btn"
-                    >
-                      Settings
-                    </Button>
-                  </View>
-                </View>
+                  {isCheckingSession ? 'Checking Session...' : 'Start Game'}
+                </Button>
 
                 <View
-                  style={[
-                    metrics.useTwoColumnSecondary
-                      ? styles.secondaryRow
-                      : styles.secondaryRowStacked,
-                    {
-                      gap: metrics.useTwoColumnSecondary
-                        ? metrics.gridColumnGap
-                        : metrics.gridRowGap,
-                    },
-                  ]}
+                  style={[styles.secondaryGroup, { gap: metrics.gridRowGap }]}
+                  testID="start-secondary-actions-grid"
                 >
                   <View
-                    style={
+                    style={[
                       metrics.useTwoColumnSecondary
-                        ? styles.secondaryCell
-                        : styles.secondaryCellStacked
-                    }
+                        ? styles.secondaryRow
+                        : styles.secondaryRowStacked,
+                      {
+                        gap: metrics.useTwoColumnSecondary
+                          ? metrics.gridColumnGap
+                          : metrics.gridRowGap,
+                      },
+                    ]}
                   >
-                    <Button
-                      variant="secondary"
-                      size="lg"
-                      fullWidth
-                      onPress={onOpenHowToPlay}
-                      surfaceStyle={metrics.secondaryButtonSurfaceStyle}
-                      textStyle={metrics.secondaryButtonTextStyle}
-                      testID="start-how-to-play-btn"
+                    <View
+                      style={
+                        metrics.useTwoColumnSecondary
+                          ? styles.secondaryCell
+                          : styles.secondaryCellStacked
+                      }
                     >
-                      How to Play
-                    </Button>
+                      <Button
+                        variant="secondary"
+                        size="lg"
+                        fullWidth
+                        onPress={onLoadGame}
+                        surfaceStyle={metrics.secondaryButtonSurfaceStyle}
+                        textStyle={metrics.secondaryButtonTextStyle}
+                        testID="start-load-game-btn"
+                      >
+                        Load Game
+                      </Button>
+                    </View>
+
+                    <View
+                      style={
+                        metrics.useTwoColumnSecondary
+                          ? styles.secondaryCell
+                          : styles.secondaryCellStacked
+                      }
+                    >
+                      <Button
+                        variant="secondary"
+                        size="lg"
+                        fullWidth
+                        onPress={onOpenSettings}
+                        surfaceStyle={metrics.secondaryButtonSurfaceStyle}
+                        textStyle={metrics.secondaryButtonTextStyle}
+                        testID="start-settings-btn"
+                      >
+                        Settings
+                      </Button>
+                    </View>
                   </View>
 
                   <View
-                    style={
+                    style={[
                       metrics.useTwoColumnSecondary
-                        ? styles.secondaryCell
-                        : styles.secondaryCellStacked
-                    }
+                        ? styles.secondaryRow
+                        : styles.secondaryRowStacked,
+                      {
+                        gap: metrics.useTwoColumnSecondary
+                          ? metrics.gridColumnGap
+                          : metrics.gridRowGap,
+                      },
+                    ]}
                   >
+                    <View
+                      style={
+                        metrics.useTwoColumnSecondary
+                          ? styles.secondaryCell
+                          : styles.secondaryCellStacked
+                      }
+                    >
+                      <Button
+                        variant="secondary"
+                        size="lg"
+                        fullWidth
+                        onPress={onOpenHowToPlay}
+                        surfaceStyle={metrics.secondaryButtonSurfaceStyle}
+                        textStyle={metrics.secondaryButtonTextStyle}
+                        testID="start-how-to-play-btn"
+                      >
+                        How to Play
+                      </Button>
+                    </View>
+
+                    <View
+                      style={
+                        metrics.useTwoColumnSecondary
+                          ? styles.secondaryCell
+                          : styles.secondaryCellStacked
+                      }
+                    >
+                      <Button
+                        variant="secondary"
+                        size="lg"
+                        fullWidth
+                        onPress={onOpenAbout}
+                        surfaceStyle={metrics.secondaryButtonSurfaceStyle}
+                        textStyle={metrics.secondaryButtonTextStyle}
+                        testID="start-about-btn"
+                      >
+                        About / Credits
+                      </Button>
+                    </View>
+                  </View>
+
+                  {isDeveloperUnlocked ? (
                     <Button
                       variant="secondary"
                       size="lg"
                       fullWidth
-                      onPress={onOpenAbout}
+                      onPress={onOpenDeveloperSandbox}
                       surfaceStyle={metrics.secondaryButtonSurfaceStyle}
                       textStyle={metrics.secondaryButtonTextStyle}
-                      testID="start-about-btn"
+                      testID="start-dev-sandbox-btn"
                     >
-                      About / Credits
+                      Developer Sandbox
                     </Button>
-                  </View>
+                  ) : null}
                 </View>
-
-                {isDeveloperUnlocked ? (
-                  <Button
-                    variant="secondary"
-                    size="lg"
-                    fullWidth
-                    onPress={onOpenDeveloperSandbox}
-                    surfaceStyle={metrics.secondaryButtonSurfaceStyle}
-                    textStyle={metrics.secondaryButtonTextStyle}
-                    testID="start-dev-sandbox-btn"
-                  >
-                    Developer Sandbox
-                  </Button>
-                ) : null}
               </View>
             </View>
           </View>
         </ScrollView>
       </View>
 
-      <AccountStatusBar onOpenAuthModal={handleOpenAuthModal} />
-
       <DeveloperAccessModal
         visible={isDevAccessModalOpen}
         onClose={handleCloseDevAccessModal}
         onAuthorized={handleDeveloperAuthorized}
-      />
-
-      <AuthModal
-        isOpen={effectiveAuthModalOpen}
-        onClose={handleCloseAuthModal}
-        initialMode={authModalInitialMode}
-        isLaunchGate={isPendingStartLaunch}
-        onAuthSuccess={
-          isPendingStartLaunch ? handleLaunchGateAuthSuccess : undefined
-        }
       />
     </View>
   );
@@ -806,15 +910,18 @@ const styles = StyleSheet.create({
     flex: 1,
     position: 'relative',
     backgroundColor: COLORS.bgDeep,
+    overflow: 'hidden',
   },
   backgroundLayer: {
     position: 'absolute',
     top: 0,
-    right: 0,
-    bottom: 0,
     left: 0,
     overflow: 'hidden',
     zIndex: 0,
+  },
+  backgroundLayerFull: {
+    right: 0,
+    bottom: 0,
   },
   backgroundImage: {
     width: '100%',
@@ -829,6 +936,13 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     flexGrow: 1,
+    width: '100%',
+    alignItems: 'center',
+    gap: SPACING[2],
+  },
+  menuStage: {
+    flexGrow: 1,
+    width: '100%',
     alignItems: 'center',
     justifyContent: 'center',
   },

@@ -25,8 +25,24 @@ import {
 } from '@expo-google-fonts/jetbrains-mono';
 import { AuthProvider } from './src/context/AuthContext';
 import { useAuth } from './src/context/useAuth';
+import {
+  SettingsProvider,
+  useSettingsOptional,
+} from './src/context/SettingsContext';
+import { firebaseAuthAdapter } from './src/services/firebaseAuthAdapter';
 import { AudioEngineProvider } from './src/game/audio/AudioEngineContext';
 import { useAudioEngine } from './src/game/audio/useAudioEngine';
+import {
+  AutosaveProvider,
+  useAutosaveOptional,
+} from './src/game/engine/AutosaveContext';
+import {
+  ModalPortalHost,
+  ModalPortalProvider,
+} from './src/components/common/ModalPortal';
+import AuthModal from './src/components/auth/AuthModal';
+import SaveLoadView from './src/components/saves/SaveLoadView';
+import SettingsView from './src/components/settings/SettingsView';
 import StartTransitionOverlay from './src/components/game/StartTransitionOverlay';
 import StartScreen from './src/screens/StartScreen';
 import { COLORS } from './src/theme/tokens';
@@ -48,25 +64,38 @@ const FONT_ASSETS = {
 };
 
 /**
- * Root-level launch coordinator for THE ABYSS start-screen phase.
+ * Root-level launch & authentication coordinator for THE ABYSS.
  *
- * Owns the active descent transition state, coordinates Prompt 5's audio fade-out
- * via AudioEngineProvider, honors OS/explicit reduced-motion settings, enforces
- * single-fire transition completion, and leaves the app in a stable state when no
- * gameplay destination is connected yet.
+ * Owns the authoritative AuthModal instance (serving Start Screen Launch Gate,
+ * AccountStatusBar actions, and Save/Load auth prompts), mounts ModalPortalHost
+ * for flicker-free in-tree overlays, coordinates Prompt 5's audio fade-out via
+ * AudioEngineProvider, and handles Settings and Load Game dialogs.
  */
 function StartLaunchCoordinator({
   reducedMotion = false,
   onGameLaunchComplete = null,
 }) {
-  const { hasActiveSession } = useAuth();
+  const { hasActiveSession, isLoading: isAuthLoading } = useAuth();
+  const settingsContext = useSettingsOptional();
+  const autosaveContext = useAutosaveOptional();
   const { fadeOutForGameTransition } = useAudioEngine();
 
   const [isTransitioning, setIsTransitioning] = useState(false);
   const [systemReducedMotion, setSystemReducedMotion] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isLoadGameOpen, setIsLoadGameOpen] = useState(false);
+  const [isPendingStartLaunch, setIsPendingStartLaunch] = useState(false);
+  const [authModalState, setAuthModalState] = useState({
+    open: false,
+    initialMode: 'sign_in',
+    isLaunchGate: false,
+  });
 
+  const isMountedRef = useRef(true);
   const isTransitioningRef = useRef(false);
   const hasActiveSessionRef = useRef(hasActiveSession);
+  const isAuthLoadingRef = useRef(isAuthLoading);
+  const pendingStartLaunchRef = useRef(false);
   const transitionSessionIdRef = useRef(0);
   const completedSessionIdRef = useRef(0);
   const onGameLaunchCompleteRef = useRef(onGameLaunchComplete);
@@ -76,8 +105,21 @@ function StartLaunchCoordinator({
   }, [hasActiveSession]);
 
   useEffect(() => {
+    isAuthLoadingRef.current = isAuthLoading;
+  }, [isAuthLoading]);
+
+  useEffect(() => {
     onGameLaunchCompleteRef.current = onGameLaunchComplete;
   }, [onGameLaunchComplete]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      isTransitioningRef.current = false;
+      pendingStartLaunchRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -106,13 +148,10 @@ function StartLaunchCoordinator({
     };
   }, []);
 
-  useEffect(() => {
-    return () => {
-      isTransitioningRef.current = false;
-    };
-  }, []);
-
-  const effectiveReducedMotion = Boolean(reducedMotion || systemReducedMotion);
+  const userReducedMotion = Boolean(settingsContext?.gameplay?.reducedMotion);
+  const effectiveReducedMotion = Boolean(
+    reducedMotion || systemReducedMotion || userReducedMotion
+  );
 
   const handleStartGameLaunch = useCallback(
     (authLaunchPayload = null) => {
@@ -120,7 +159,6 @@ function StartLaunchCoordinator({
         return;
       }
 
-      // Defensive guard preserving Prompt 4's authentication launch gate
       const isAuthorizedSession = Boolean(
         hasActiveSessionRef.current || authLaunchPayload?.user
       );
@@ -128,17 +166,132 @@ function StartLaunchCoordinator({
         return;
       }
 
+      pendingStartLaunchRef.current = false;
+      setIsPendingStartLaunch(false);
+      setIsSettingsOpen(false);
+      setIsLoadGameOpen(false);
+      setAuthModalState({
+        open: false,
+        initialMode: 'sign_in',
+        isLaunchGate: false,
+      });
+
       transitionSessionIdRef.current += 1;
       isTransitioningRef.current = true;
       setIsTransitioning(true);
 
-      // Coordinate start-screen ambience fade-out through Prompt 5's audio engine.
-      // Audio failure never blocks the transition from completing cleanly.
       fadeOutForGameTransition({
         reducedMotion: effectiveReducedMotion,
       }).catch(() => {});
     },
     [effectiveReducedMotion, fadeOutForGameTransition]
+  );
+
+  // If Start Game was pressed while persisted auth state was still restoring,
+  // automatically complete launch once an active session resolves.
+  useEffect(() => {
+    if (
+      isAuthLoading ||
+      !hasActiveSession ||
+      !pendingStartLaunchRef.current ||
+      isTransitioningRef.current
+    ) {
+      return;
+    }
+    handleStartGameLaunch();
+  }, [isAuthLoading, hasActiveSession, handleStartGameLaunch]);
+
+  const handleRequestStartGame = useCallback(() => {
+    if (isTransitioningRef.current) {
+      return;
+    }
+
+    if (!isAuthLoadingRef.current && hasActiveSessionRef.current) {
+      handleStartGameLaunch();
+      return;
+    }
+
+    if (isAuthLoadingRef.current) {
+      pendingStartLaunchRef.current = true;
+      setIsPendingStartLaunch(true);
+      setAuthModalState((prev) =>
+        prev.open ? { open: false, initialMode: 'sign_in', isLaunchGate: false } : prev
+      );
+      return;
+    }
+
+    pendingStartLaunchRef.current = true;
+    setIsPendingStartLaunch(true);
+    setAuthModalState({
+      open: true,
+      initialMode: 'sign_in',
+      isLaunchGate: true,
+    });
+  }, [handleStartGameLaunch]);
+
+  const handleOpenSettings = useCallback(() => {
+    if (isTransitioningRef.current) return;
+    pendingStartLaunchRef.current = false;
+    setIsPendingStartLaunch(false);
+    setIsLoadGameOpen(false);
+    setAuthModalState((prev) =>
+      prev.open ? { open: false, initialMode: 'sign_in', isLaunchGate: false } : prev
+    );
+    setIsSettingsOpen(true);
+  }, []);
+
+  const handleCloseSettings = useCallback(() => {
+    setIsSettingsOpen(false);
+  }, []);
+
+  const handleOpenLoadGame = useCallback(() => {
+    if (isTransitioningRef.current) return;
+    pendingStartLaunchRef.current = false;
+    setIsPendingStartLaunch(false);
+    setIsSettingsOpen(false);
+    setAuthModalState((prev) =>
+      prev.open ? { open: false, initialMode: 'sign_in', isLaunchGate: false } : prev
+    );
+    setIsLoadGameOpen(true);
+  }, []);
+
+  const handleCloseLoadGame = useCallback(() => {
+    setIsLoadGameOpen(false);
+  }, []);
+
+  const handleOpenAuthModal = useCallback((initialMode = 'sign_in') => {
+    if (isTransitioningRef.current) return;
+    pendingStartLaunchRef.current = false;
+    setIsPendingStartLaunch(false);
+    setAuthModalState({
+      open: true,
+      initialMode,
+      isLaunchGate: false,
+    });
+  }, []);
+
+  const handleCloseAuthModal = useCallback(() => {
+    pendingStartLaunchRef.current = false;
+    setIsPendingStartLaunch(false);
+    setAuthModalState({
+      open: false,
+      initialMode: 'sign_in',
+      isLaunchGate: false,
+    });
+  }, []);
+
+  const handleLaunchGateAuthSuccess = useCallback(
+    (authPayload) => {
+      if (
+        !isMountedRef.current ||
+        !pendingStartLaunchRef.current ||
+        isTransitioningRef.current
+      ) {
+        return;
+      }
+      handleStartGameLaunch(authPayload);
+    },
+    [handleStartGameLaunch]
   );
 
   const handleTransitionComplete = useCallback((transitionResult = {}) => {
@@ -165,13 +318,48 @@ function StartLaunchCoordinator({
     }
   }, []);
 
+  const effectiveAuthModalOpen = Boolean(
+    !isTransitioning &&
+      (authModalState.open ||
+        (isPendingStartLaunch && !isAuthLoading && !hasActiveSession))
+  );
+
   return (
-    <View style={styles.root}>
+    <View style={styles.root} collapsable={false}>
       <StatusBar style="light" translucent backgroundColor="transparent" />
       <StartScreen
-        onStartGame={handleStartGameLaunch}
+        onStartGame={handleRequestStartGame}
+        onLoadGame={handleOpenLoadGame}
+        onOpenSettings={handleOpenSettings}
+        onOpenAuthModal={handleOpenAuthModal}
+        isAuthModalOpen={effectiveAuthModalOpen}
+        isCheckingSession={Boolean(isAuthLoading && isPendingStartLaunch)}
         isLaunching={isTransitioning}
       />
+      <SettingsView
+        visible={isSettingsOpen && !isTransitioning}
+        onClose={handleCloseSettings}
+      />
+      <SaveLoadView
+        visible={isLoadGameOpen && !isTransitioning}
+        mode="load"
+        onClose={handleCloseLoadGame}
+        onOpenAuthModal={handleOpenAuthModal}
+        onMarkManualSaveBaseline={autosaveContext?.markManualSaveBaseline}
+        onMarkRestoredSaveBaseline={autosaveContext?.markRestoredSaveBaseline}
+      />
+      <AuthModal
+        isOpen={effectiveAuthModalOpen}
+        initialMode={authModalState.initialMode}
+        isLaunchGate={authModalState.isLaunchGate || isPendingStartLaunch}
+        onClose={handleCloseAuthModal}
+        onAuthSuccess={
+          authModalState.isLaunchGate || isPendingStartLaunch
+            ? handleLaunchGateAuthSuccess
+            : undefined
+        }
+      />
+      <ModalPortalHost />
       <StartTransitionOverlay
         visible={isTransitioning}
         isReady
@@ -214,13 +402,19 @@ export default function App({
 
   return (
     <SafeAreaProvider>
-      <AuthProvider>
-        <AudioEngineProvider>
-          <StartLaunchCoordinator
-            reducedMotion={reducedMotion}
-            onGameLaunchComplete={onGameLaunchComplete}
-          />
-        </AudioEngineProvider>
+      <AuthProvider authAdapter={firebaseAuthAdapter}>
+        <SettingsProvider>
+          <AutosaveProvider>
+            <AudioEngineProvider>
+              <ModalPortalProvider>
+                <StartLaunchCoordinator
+                  reducedMotion={reducedMotion}
+                  onGameLaunchComplete={onGameLaunchComplete}
+                />
+              </ModalPortalProvider>
+            </AudioEngineProvider>
+          </AutosaveProvider>
+        </SettingsProvider>
       </AuthProvider>
     </SafeAreaProvider>
   );
@@ -233,6 +427,7 @@ const styles = StyleSheet.create({
   },
   root: {
     flex: 1,
+    position: 'relative',
     backgroundColor: COLORS.bgDeep,
   },
 });

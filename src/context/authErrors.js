@@ -22,6 +22,8 @@ export const AUTH_ERROR_CODES = Object.freeze({
   TOO_MANY_REQUESTS: 'auth/too-many-requests',
   NETWORK_REQUEST_FAILED: 'auth/network-request-failed',
   OPERATION_NOT_ALLOWED: 'auth/operation-not-allowed',
+  ADMIN_RESTRICTED_OPERATION: 'auth/admin-restricted-operation',
+  REQUIRES_RECENT_LOGIN: 'auth/requires-recent-login',
 });
 
 export const FIREBASE_NOT_CONFIGURED_MESSAGE =
@@ -45,17 +47,34 @@ const ERROR_CODE_MESSAGES = Object.freeze({
   [AUTH_ERROR_CODES.EMAIL_ALREADY_IN_USE]:
     'An account with this email address already exists.',
   [AUTH_ERROR_CODES.CREDENTIAL_ALREADY_IN_USE]:
-    'This email address already belongs to another account.',
+    'This email address is already linked to another account. Your guest session was preserved.',
   [AUTH_ERROR_CODES.TOO_MANY_REQUESTS]:
     'Too many attempts. Please wait a moment and try again.',
   [AUTH_ERROR_CODES.NETWORK_REQUEST_FAILED]:
     'Unable to reach the authentication service. Check your connection or continue as a local guest.',
   [AUTH_ERROR_CODES.OPERATION_NOT_ALLOWED]:
-    'This sign-in method is currently unavailable.',
+    'This sign-in method is currently disabled in the Firebase Console.',
+  [AUTH_ERROR_CODES.ADMIN_RESTRICTED_OPERATION]:
+    'Anonymous guest authentication is currently disabled for this project.',
+  [AUTH_ERROR_CODES.REQUIRES_RECENT_LOGIN]:
+    'This action requires recent authentication. Please sign in again.',
 });
 
 const DEFAULT_AUTH_ERROR_MESSAGE =
   'Authentication could not be completed. Please try again.';
+
+export function isNetworkAuthError(error) {
+  if (!error) {
+    return false;
+  }
+  const code =
+    typeof error === 'string'
+      ? error
+      : typeof error.code === 'string'
+        ? error.code
+        : '';
+  return code === AUTH_ERROR_CODES.NETWORK_REQUEST_FAILED;
+}
 
 export function createAuthError(code, customMessage) {
   const message =

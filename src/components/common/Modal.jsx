@@ -1,19 +1,22 @@
-import React, { useCallback } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect } from 'react';
 import {
-  KeyboardAvoidingView,
-  Modal as RNModal,
+  BackHandler,
+  Keyboard,
   Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
-  useWindowDimensions,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useKeyboardMetrics } from '../../hooks/useKeyboardMetrics';
+import { useModalPortalStore } from './ModalPortal';
 import {
   COLORS,
   FONT_FAMILIES,
   FONT_WEIGHTS,
+  LAYOUT,
   MODAL_DIMENSIONS,
   RADII,
   SHADOWS,
@@ -47,11 +50,12 @@ function CloseIcon({ color }) {
 }
 
 /**
- * Reusable native dark-surface Modal for THE ABYSS (Android).
+ * Reusable in-tree dark-surface Modal for THE ABYSS (Android).
  *
- * Designed for upcoming Developer Access and Authentication dialogs, supporting
- * sm/md/lg widths, dark backdrop isolation, Android hardware back handling,
- * keyboard avoidance, and scrollable content on compact landscape screens.
+ * Renders into `ModalPortalHost` at the application root instead of a separate
+ * native OS Dialog window (`RNModal`), eliminating Android translucent-window
+ * keyboard flickering across Expo Go and standalone builds while preserving
+ * hardware back handling, safe-area insets, and deterministic keyboard clearance.
  */
 function Modal({
   visible,
@@ -62,12 +66,13 @@ function Modal({
   header = null,
   footer = null,
   size = 'md',
+  maxWidth: propMaxWidth,
   showCloseButton = true,
   closeOnBackdrop = true,
   closeOnBack = true,
   closeOnEscape,
   scrollable = true,
-  animationType = 'fade',
+  scrollViewRef = null,
   backdropStyle,
   containerStyle,
   bodyStyle,
@@ -76,173 +81,280 @@ function Modal({
   testID,
   children,
 }) {
-  const { height: windowHeight } = useWindowDimensions();
+  const portalId = useId();
+  const portalStore = useModalPortalStore();
+  const insets = useSafeAreaInsets();
+  const {
+    windowWidth,
+    windowHeight,
+    stableHeight,
+    isKeyboardVisible,
+    additionalBottomInset,
+  } = useKeyboardMetrics();
 
-  const resolvedVisible = visible !== undefined ? Boolean(visible) : Boolean(isOpen);
+  const resolvedVisible =
+    visible !== undefined ? Boolean(visible) : Boolean(isOpen);
   const allowBackDismiss =
     closeOnEscape !== undefined ? Boolean(closeOnEscape) : Boolean(closeOnBack);
-  const maxWidth =
-    MODAL_DIMENSIONS.maxWidth[size] || MODAL_DIMENSIONS.maxWidth.md;
-  const isCompactHeight = windowHeight > 0 && windowHeight < 460;
-  const dialogPadding = isCompactHeight
-    ? MODAL_DIMENSIONS.compactPadding
-    : MODAL_DIMENSIONS.padding;
 
-  const handleRequestClose = useCallback(() => {
-    if (allowBackDismiss && typeof onClose === 'function') {
+  const padTop = isKeyboardVisible
+    ? Math.max(SPACING[2], insets.top)
+    : Math.max(MODAL_DIMENSIONS.backdropPadding, insets.top);
+  const padBottom = isKeyboardVisible
+    ? additionalBottomInset > 0
+      ? additionalBottomInset + SPACING[2]
+      : SPACING[2]
+    : Math.max(MODAL_DIMENSIONS.backdropPadding, insets.bottom);
+  const padLeft = Math.max(MODAL_DIMENSIONS.backdropPadding, insets.left);
+  const padRight = Math.max(MODAL_DIMENSIONS.backdropPadding, insets.right);
+
+  const availableHeight = Math.max(120, windowHeight - padTop - padBottom);
+  const availableWidth = Math.max(240, windowWidth - padLeft - padRight);
+
+  const baseMaxWidth =
+    typeof propMaxWidth === 'number' && propMaxWidth > 0
+      ? propMaxWidth
+      : MODAL_DIMENSIONS.maxWidth[size] || MODAL_DIMENSIONS.maxWidth.md;
+  const dialogMaxWidth = Math.min(baseMaxWidth, availableWidth);
+  const dialogMaxHeight = isKeyboardVisible
+    ? availableHeight
+    : Math.max(140, Math.floor(availableHeight * 0.94));
+
+  const isCompactHeight =
+    (stableHeight > 0 && stableHeight < 460) || isKeyboardVisible;
+  const dialogPadding = isKeyboardVisible
+    ? SPACING[3]
+    : isCompactHeight
+      ? MODAL_DIMENSIONS.compactPadding
+      : MODAL_DIMENSIONS.padding;
+
+  const handleClose = useCallback(() => {
+    if (typeof onClose === 'function') {
       onClose();
     }
-  }, [allowBackDismiss, onClose]);
+  }, [onClose]);
 
   const handleBackdropPress = useCallback(() => {
-    if (closeOnBackdrop && typeof onClose === 'function') {
-      onClose();
+    if (closeOnBackdrop) {
+      handleClose();
     }
-  }, [closeOnBackdrop, onClose]);
+  }, [closeOnBackdrop, handleClose]);
+
+  useEffect(() => {
+    if (!resolvedVisible || Platform.OS !== 'android') {
+      return undefined;
+    }
+
+    const subscription = BackHandler.addEventListener(
+      'hardwareBackPress',
+      () => {
+        if (isKeyboardVisible) {
+          Keyboard.dismiss();
+          return true;
+        }
+        if (allowBackDismiss) {
+          handleClose();
+        }
+        return true;
+      }
+    );
+
+    return () => {
+      subscription.remove();
+    };
+  }, [resolvedVisible, isKeyboardVisible, allowBackDismiss, handleClose]);
 
   const hasDefaultHeader = Boolean(title || subtitle || showCloseButton);
 
-  return (
-    <RNModal
-      visible={resolvedVisible}
-      transparent
-      animationType={animationType}
-      statusBarTranslucent
-      navigationBarTranslucent
-      hardwareAccelerated
-      supportedOrientations={['landscape', 'landscape-left', 'landscape-right']}
-      onRequestClose={handleRequestClose}
+  const overlayNode = resolvedVisible ? (
+    <View
+      style={[
+        styles.backdrop,
+        {
+          paddingTop: padTop,
+          paddingBottom: padBottom,
+          paddingLeft: padLeft,
+          paddingRight: padRight,
+        },
+        backdropStyle,
+      ]}
+      pointerEvents="auto"
+      accessibilityViewIsModal
+      importantForAccessibility="yes"
     >
-      <KeyboardAvoidingView
-        style={styles.keyboardRoot}
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-      >
-        <View style={[styles.backdrop, backdropStyle]}>
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            onPress={handleBackdropPress}
-            accessible={false}
-            importantForAccessibility="no"
-            testID={testID ? `${testID}-backdrop` : undefined}
-          />
+      <Pressable
+        style={StyleSheet.absoluteFill}
+        onPress={handleBackdropPress}
+        accessible={false}
+        importantForAccessibility="no"
+        testID={testID ? `${testID}-backdrop` : undefined}
+      />
 
+      <View
+        style={[
+          styles.dialog,
+          {
+            maxWidth: dialogMaxWidth,
+            maxHeight: dialogMaxHeight,
+            padding: dialogPadding,
+          },
+          containerStyle,
+        ]}
+        accessibilityLabel={accessibilityLabel || title || 'Dialog'}
+        testID={testID}
+      >
+        <View pointerEvents="none" style={styles.topBevel} />
+
+        {header !== null ? (
+          <View style={styles.customHeader}>{header}</View>
+        ) : hasDefaultHeader ? (
           <View
             style={[
-              styles.dialog,
-              {
-                maxWidth,
-                maxHeight: Math.max(240, Math.floor(windowHeight * 0.9)),
-                padding: dialogPadding,
-              },
-              containerStyle,
+              styles.header,
+              isCompactHeight && styles.headerCompact,
             ]}
-            accessibilityViewIsModal
-            importantForAccessibility="yes"
-            accessibilityLabel={accessibilityLabel || title || 'Dialog'}
-            testID={testID}
           >
-            <View pointerEvents="none" style={styles.topBevel} />
+            <View style={styles.headerText}>
+              {title ? (
+                <Text
+                  style={[
+                    styles.title,
+                    isCompactHeight && styles.titleCompact,
+                  ]}
+                  accessibilityRole="header"
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.85}
+                >
+                  {title}
+                </Text>
+              ) : null}
+              {subtitle ? (
+                <Text
+                  style={[
+                    styles.subtitle,
+                    isCompactHeight && styles.subtitleCompact,
+                  ]}
+                  numberOfLines={2}
+                >
+                  {subtitle}
+                </Text>
+              ) : null}
+            </View>
 
-            {header !== null ? (
-              <View style={styles.customHeader}>{header}</View>
-            ) : hasDefaultHeader ? (
-              <View
-                style={[
-                  styles.header,
-                  isCompactHeight && styles.headerCompact,
+            {showCloseButton ? (
+              <Pressable
+                onPress={handleClose}
+                accessibilityRole="button"
+                accessibilityLabel="Close modal"
+                hitSlop={4}
+                style={({ pressed }) => [
+                  styles.closeButton,
+                  isCompactHeight && styles.closeButtonCompact,
+                  pressed && styles.closeButtonPressed,
                 ]}
               >
-                <View style={styles.headerText}>
-                  {title ? (
-                    <Text
-                      style={styles.title}
-                      accessibilityRole="header"
-                      numberOfLines={2}
-                    >
-                      {title}
-                    </Text>
-                  ) : null}
-                  {subtitle ? (
-                    <Text style={styles.subtitle}>{subtitle}</Text>
-                  ) : null}
-                </View>
-
-                {showCloseButton ? (
-                  <Pressable
-                    onPress={onClose}
-                    accessibilityRole="button"
-                    accessibilityLabel="Close modal"
-                    hitSlop={4}
-                    style={({ pressed }) => [
-                      styles.closeButton,
-                      pressed && styles.closeButtonPressed,
-                    ]}
-                  >
-                    {({ pressed }) => (
-                      <CloseIcon
-                        color={
-                          pressed ? COLORS.textPrimary : COLORS.textSecondary
-                        }
-                      />
-                    )}
-                  </Pressable>
-                ) : null}
-              </View>
-            ) : null}
-
-            {scrollable ? (
-              <ScrollView
-                style={styles.bodyScroll}
-                contentContainerStyle={[
-                  styles.bodyContent,
-                  isCompactHeight && styles.bodyContentCompact,
-                  bodyStyle,
-                ]}
-                keyboardShouldPersistTaps="handled"
-                showsVerticalScrollIndicator={false}
-                bounces={false}
-              >
-                {children}
-              </ScrollView>
-            ) : (
-              <View
-                style={[
-                  styles.bodyStatic,
-                  isCompactHeight && styles.bodyContentCompact,
-                  bodyStyle,
-                ]}
-              >
-                {children}
-              </View>
-            )}
-
-            {footer ? (
-              <View
-                style={[
-                  styles.footer,
-                  isCompactHeight && styles.footerCompact,
-                  footerStyle,
-                ]}
-              >
-                {footer}
-              </View>
+                {({ pressed }) => (
+                  <CloseIcon
+                    color={
+                      pressed ? COLORS.textPrimary : COLORS.textSecondary
+                    }
+                  />
+                )}
+              </Pressable>
             ) : null}
           </View>
-        </View>
-      </KeyboardAvoidingView>
-    </RNModal>
-  );
+        ) : null}
+
+        {scrollable ? (
+          <ScrollView
+            ref={scrollViewRef}
+            style={styles.bodyScroll}
+            contentContainerStyle={[
+              styles.bodyContent,
+              isCompactHeight && styles.bodyContentCompact,
+              bodyStyle,
+            ]}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
+            showsVerticalScrollIndicator={false}
+            bounces={false}
+          >
+            {children}
+          </ScrollView>
+        ) : (
+          <View
+            style={[
+              styles.bodyStatic,
+              isCompactHeight && styles.bodyContentCompact,
+              bodyStyle,
+            ]}
+          >
+            {children}
+          </View>
+        )}
+
+        {footer ? (
+          <View
+            style={[
+              styles.footer,
+              isCompactHeight && styles.footerCompact,
+              footerStyle,
+            ]}
+          >
+            {footer}
+          </View>
+        ) : null}
+      </View>
+    </View>
+  ) : null;
+
+  useLayoutEffect(() => {
+    if (!portalStore) {
+      return undefined;
+    }
+    if (resolvedVisible && overlayNode) {
+      portalStore.upsert(portalId, overlayNode);
+    } else {
+      portalStore.remove(portalId);
+    }
+    return undefined;
+  });
+
+  useLayoutEffect(() => {
+    if (!portalStore) {
+      return undefined;
+    }
+    return () => {
+      portalStore.remove(portalId);
+    };
+  }, [portalStore, portalId]);
+
+  if (portalStore) {
+    return null;
+  }
+
+  if (!overlayNode) {
+    return null;
+  }
+
+  return <View style={styles.inlineHost}>{overlayNode}</View>;
 }
 
 const styles = StyleSheet.create({
-  keyboardRoot: {
-    flex: 1,
+  inlineHost: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    zIndex: LAYOUT.zIndex.modal,
+    elevation: LAYOUT.zIndex.modal,
   },
   backdrop: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    padding: MODAL_DIMENSIONS.backdropPadding,
     backgroundColor: COLORS.modalBackdrop,
   },
   dialog: {
@@ -271,13 +383,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'flex-start',
     justifyContent: 'space-between',
-    gap: SPACING[4],
-    paddingBottom: SPACING[4],
+    gap: SPACING[3],
+    paddingBottom: SPACING[3],
     borderBottomWidth: 1,
     borderBottomColor: COLORS.borderStone,
   },
   headerCompact: {
-    paddingBottom: SPACING[3],
+    paddingBottom: SPACING[2],
   },
   headerText: {
     flex: 1,
@@ -291,14 +403,22 @@ const styles = StyleSheet.create({
     color: COLORS.textPrimary,
     includeFontPadding: false,
   },
+  titleCompact: {
+    fontSize: 19,
+    lineHeight: Math.round(19 * TYPOGRAPHY.lineHeights.tight),
+  },
   subtitle: {
-    marginTop: SPACING[1],
+    marginTop: 3,
     fontFamily: FONT_FAMILIES.body.regular,
     fontWeight: FONT_WEIGHTS.regular,
     fontSize: TYPOGRAPHY.sizes.sm,
     lineHeight: Math.round(TYPOGRAPHY.sizes.sm * TYPOGRAPHY.lineHeights.snug),
     color: COLORS.textSecondary,
     includeFontPadding: false,
+  },
+  subtitleCompact: {
+    fontSize: 12.5,
+    lineHeight: 16,
   },
   closeButton: {
     flexShrink: 0,
@@ -310,6 +430,10 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: COLORS.borderStone,
     backgroundColor: COLORS.bgChamber,
+  },
+  closeButtonCompact: {
+    width: 34,
+    height: 34,
   },
   closeButtonPressed: {
     borderColor: COLORS.borderActive,
@@ -348,7 +472,7 @@ const styles = StyleSheet.create({
   },
   footer: {
     flexShrink: 0,
-    marginTop: SPACING[6],
+    marginTop: SPACING[5],
     flexDirection: 'row',
     flexWrap: 'wrap',
     alignItems: 'center',
@@ -356,7 +480,7 @@ const styles = StyleSheet.create({
     gap: SPACING[3],
   },
   footerCompact: {
-    marginTop: SPACING[4],
+    marginTop: SPACING[3],
   },
 });
 

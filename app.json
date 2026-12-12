@@ -12,6 +12,7 @@
     },
     "android": {
       "backgroundColor": "#090D14",
+      "softwareKeyboardLayoutMode": "pan",
       "adaptiveIcon": {
         "backgroundColor": "#090D14",
         "foregroundImage": "./assets/android-icon-foreground.png",

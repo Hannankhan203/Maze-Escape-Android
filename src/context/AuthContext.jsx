@@ -75,6 +75,7 @@ export function AuthProvider({ authAdapter = null, children }) {
     Boolean(isConfigured && typeof authAdapter?.subscribe === 'function')
   );
   const [authError, setAuthError] = useState(null);
+  const [authErrorCode, setAuthErrorCode] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const isMountedRef = useRef(true);
@@ -92,7 +93,7 @@ export function AuthProvider({ authAdapter = null, children }) {
     };
   }, []);
 
-  // Optional future Firebase adapter subscription lifecycle
+  // Firebase / auth adapter subscription lifecycle
   useEffect(() => {
     if (!isConfigured || typeof authAdapter?.subscribe !== 'function') {
       setIsLoading(false);
@@ -104,12 +105,21 @@ export function AuthProvider({ authAdapter = null, children }) {
     const unsubscribe = authAdapter.subscribe(
       (remoteUser) => {
         if (!active || !isMountedRef.current) return;
-        setSession(toRemoteSession(remoteUser));
+        setSession((prev) => {
+          // Preserve an explicit offline local-guest session if Firebase still has no remote user.
+          if (!remoteUser && prev.isLocalOnly) {
+            return prev;
+          }
+          return toRemoteSession(remoteUser);
+        });
         setIsLoading(false);
       },
       (error) => {
         if (!active || !isMountedRef.current) return;
         setAuthError(mapAuthError(error));
+        setAuthErrorCode(
+          error && typeof error.code === 'string' ? error.code : null
+        );
         setIsLoading(false);
       }
     );
@@ -124,6 +134,7 @@ export function AuthProvider({ authAdapter = null, children }) {
 
   const clearError = useCallback(() => {
     setAuthError(null);
+    setAuthErrorCode(null);
   }, []);
 
   const withSubmissionLock = useCallback(async (actionFn) => {
@@ -134,18 +145,21 @@ export function AuthProvider({ authAdapter = null, children }) {
     if (isMountedRef.current) {
       setIsSubmitting(true);
       setAuthError(null);
+      setAuthErrorCode(null);
     }
 
     try {
       return await actionFn();
     } catch (err) {
       const mappedMessage = mapAuthError(err);
+      const errorCode = err && typeof err.code === 'string' ? err.code : null;
       if (isMountedRef.current) {
         setAuthError(mappedMessage);
+        setAuthErrorCode(errorCode);
       }
       const normalizedError = new Error(mappedMessage);
-      if (err && typeof err.code === 'string') {
-        normalizedError.code = err.code;
+      if (errorCode) {
+        normalizedError.code = errorCode;
       }
       throw normalizedError;
     } finally {
@@ -156,7 +170,22 @@ export function AuthProvider({ authAdapter = null, children }) {
     }
   }, []);
 
-  // 1. Continue as Guest (Local in-memory guest when offline; adapter anonymous auth if configured)
+  // 1a. Explicit Local Guest Session (uid: null, isLocalOnly: true, never Firestore-authenticated)
+  const continueAsLocalGuest = useCallback(async () => {
+    return withSubmissionLock(async () => {
+      const current = sessionRef.current;
+      if (current.user && !current.isLocalOnly) {
+        return current.user;
+      }
+      const localSession = createLocalGuestSession();
+      if (isMountedRef.current) {
+        setSession(localSession);
+      }
+      return localSession.user;
+    });
+  }, [withSubmissionLock]);
+
+  // 1b. Continue as Guest (Firebase Anonymous Auth when configured; Local Guest only when unconfigured)
   const continueAsGuest = useCallback(async () => {
     return withSubmissionLock(async () => {
       if (isConfigured && typeof authAdapter?.signInAnonymously === 'function') {
@@ -231,13 +260,18 @@ export function AuthProvider({ authAdapter = null, children }) {
     [authAdapter, isConfigured, withSubmissionLock]
   );
 
-  // 4. Convert / Upgrade Guest Account (Requires configured remote authentication adapter)
+  // 4. Convert / Upgrade Firebase Anonymous Guest Account (Preserves Firebase UID)
   const convertGuestToAccount = useCallback(
     async (email, password) => {
       return withSubmissionLock(async () => {
         const { email: normalizedEmail } = validateCredentials(email, password);
         const current = sessionRef.current;
-        if (!current.user || (!current.isAnonymous && !current.isLocalOnly)) {
+        if (current.isLocalOnly) {
+          throw new Error(
+            'Offline local guest sessions do not have a cloud identity to upgrade. Create an account or sign in instead.'
+          );
+        }
+        if (!current.user || !current.isAnonymous) {
           throw new Error('No active guest session found to upgrade.');
         }
         if (
@@ -302,9 +336,11 @@ export function AuthProvider({ authAdapter = null, children }) {
       isConfigured,
       authProviderStatus,
       authError,
+      authErrorCode,
       isSubmitting,
       clearError,
       continueAsGuest,
+      continueAsLocalGuest,
       signInAsGuest: continueAsGuest,
       signIn,
       createAccount,
@@ -317,9 +353,11 @@ export function AuthProvider({ authAdapter = null, children }) {
     isConfigured,
     authProviderStatus,
     authError,
+    authErrorCode,
     isSubmitting,
     clearError,
     continueAsGuest,
+    continueAsLocalGuest,
     signIn,
     createAccount,
     convertGuestToAccount,

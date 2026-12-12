@@ -47,6 +47,7 @@ export const COLORS = Object.freeze({
   playerHover: '#FBBF24',
   playerGlow: '#FDE68A',
   playerLip: '#B45309',
+  playerBorder: 'rgba(245, 158, 11, 0.42)',
 
   exit: '#10B981',
   exitGlow: '#6EE7B7',
