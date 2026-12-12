@@ -43,6 +43,8 @@ import {
 import AuthModal from './src/components/auth/AuthModal';
 import SaveLoadView from './src/components/saves/SaveLoadView';
 import SettingsView from './src/components/settings/SettingsView';
+import AboutView from './src/components/game/AboutView';
+import HowToPlayView from './src/components/game/HowToPlayView';
 import StartTransitionOverlay from './src/components/game/StartTransitionOverlay';
 import StartScreen from './src/screens/StartScreen';
 import { COLORS } from './src/theme/tokens';
@@ -69,7 +71,8 @@ const FONT_ASSETS = {
  * Owns the authoritative AuthModal instance (serving Start Screen Launch Gate,
  * AccountStatusBar actions, and Save/Load auth prompts), mounts ModalPortalHost
  * for flicker-free in-tree overlays, coordinates Prompt 5's audio fade-out via
- * AudioEngineProvider, and handles Settings and Load Game dialogs.
+ * AudioEngineProvider, and handles Settings, Load Game, How to Play, and
+ * About / Credits sub-pages.
  */
 function StartLaunchCoordinator({
   reducedMotion = false,
@@ -84,6 +87,8 @@ function StartLaunchCoordinator({
   const [systemReducedMotion, setSystemReducedMotion] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isLoadGameOpen, setIsLoadGameOpen] = useState(false);
+  const [isHowToPlayOpen, setIsHowToPlayOpen] = useState(false);
+  const [isAboutOpen, setIsAboutOpen] = useState(false);
   const [isPendingStartLaunch, setIsPendingStartLaunch] = useState(false);
   const [authModalState, setAuthModalState] = useState({
     open: false,
@@ -170,6 +175,8 @@ function StartLaunchCoordinator({
       setIsPendingStartLaunch(false);
       setIsSettingsOpen(false);
       setIsLoadGameOpen(false);
+      setIsHowToPlayOpen(false);
+      setIsAboutOpen(false);
       setAuthModalState({
         open: false,
         initialMode: 'sign_in',
@@ -234,6 +241,8 @@ function StartLaunchCoordinator({
     pendingStartLaunchRef.current = false;
     setIsPendingStartLaunch(false);
     setIsLoadGameOpen(false);
+    setIsHowToPlayOpen(false);
+    setIsAboutOpen(false);
     setAuthModalState((prev) =>
       prev.open ? { open: false, initialMode: 'sign_in', isLaunchGate: false } : prev
     );
@@ -249,6 +258,8 @@ function StartLaunchCoordinator({
     pendingStartLaunchRef.current = false;
     setIsPendingStartLaunch(false);
     setIsSettingsOpen(false);
+    setIsHowToPlayOpen(false);
+    setIsAboutOpen(false);
     setAuthModalState((prev) =>
       prev.open ? { open: false, initialMode: 'sign_in', isLaunchGate: false } : prev
     );
@@ -257,6 +268,40 @@ function StartLaunchCoordinator({
 
   const handleCloseLoadGame = useCallback(() => {
     setIsLoadGameOpen(false);
+  }, []);
+
+  const handleOpenHowToPlay = useCallback(() => {
+    if (isTransitioningRef.current) return;
+    pendingStartLaunchRef.current = false;
+    setIsPendingStartLaunch(false);
+    setIsSettingsOpen(false);
+    setIsLoadGameOpen(false);
+    setIsAboutOpen(false);
+    setAuthModalState((prev) =>
+      prev.open ? { open: false, initialMode: 'sign_in', isLaunchGate: false } : prev
+    );
+    setIsHowToPlayOpen(true);
+  }, []);
+
+  const handleCloseHowToPlay = useCallback(() => {
+    setIsHowToPlayOpen(false);
+  }, []);
+
+  const handleOpenAbout = useCallback(() => {
+    if (isTransitioningRef.current) return;
+    pendingStartLaunchRef.current = false;
+    setIsPendingStartLaunch(false);
+    setIsSettingsOpen(false);
+    setIsLoadGameOpen(false);
+    setIsHowToPlayOpen(false);
+    setAuthModalState((prev) =>
+      prev.open ? { open: false, initialMode: 'sign_in', isLaunchGate: false } : prev
+    );
+    setIsAboutOpen(true);
+  }, []);
+
+  const handleCloseAbout = useCallback(() => {
+    setIsAboutOpen(false);
   }, []);
 
   const handleOpenAuthModal = useCallback((initialMode = 'sign_in') => {
@@ -331,6 +376,8 @@ function StartLaunchCoordinator({
         onStartGame={handleRequestStartGame}
         onLoadGame={handleOpenLoadGame}
         onOpenSettings={handleOpenSettings}
+        onOpenHowToPlay={handleOpenHowToPlay}
+        onOpenAbout={handleOpenAbout}
         onOpenAuthModal={handleOpenAuthModal}
         isAuthModalOpen={effectiveAuthModalOpen}
         isCheckingSession={Boolean(isAuthLoading && isPendingStartLaunch)}
@@ -347,6 +394,14 @@ function StartLaunchCoordinator({
         onOpenAuthModal={handleOpenAuthModal}
         onMarkManualSaveBaseline={autosaveContext?.markManualSaveBaseline}
         onMarkRestoredSaveBaseline={autosaveContext?.markRestoredSaveBaseline}
+      />
+      <HowToPlayView
+        visible={isHowToPlayOpen && !isTransitioning}
+        onClose={handleCloseHowToPlay}
+      />
+      <AboutView
+        visible={isAboutOpen && !isTransitioning}
+        onClose={handleCloseAbout}
       />
       <AuthModal
         isOpen={effectiveAuthModalOpen}
