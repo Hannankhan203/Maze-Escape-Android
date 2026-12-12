@@ -22,6 +22,11 @@ import {
   RENDER_QUALITY_PRESETS,
 } from './renderConfig';
 import { isSharedResource } from './sharedResources';
+import { buildFlareGun } from './buildFlareGun';
+import {
+  WEAPON_RIGHT_WRIST_SOCKET_POS,
+  WEAPON_RIGHT_WRIST_SOCKET_ROT,
+} from '../mechanics/flareGunConfig';
 
 /**
  * Procedural third-person player character model builder for THE ABYSS Android.
@@ -37,6 +42,14 @@ import { isSharedResource } from './sharedResources';
  */
 
 export { PLAYER_PALETTE };
+
+export const PLAYER_PRESENTATION_MODES = Object.freeze({
+  FULL: 'full',
+  FP_EMBODIED: 'fp_embodied',
+  FP_INTERACTION_ARMS: 'fp_interaction_arms',
+});
+
+export const FP_EMBODIED_BODY_REAR_OFFSET = 0.075;
 
 export const DEFAULT_PLAYER_MODEL_CONFIG = Object.freeze({
   height: 1.8,
@@ -207,11 +220,17 @@ function createPlayerMaterials(config) {
   };
 }
 
-function createPartMesh(name, geometry, material) {
+function createPartMesh(name, geometry, material, partMeta = null) {
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = name;
   mesh.castShadow = false;
   mesh.receiveShadow = false;
+  if (partMeta && typeof partMeta === 'object') {
+    mesh.userData = {
+      ...(mesh.userData || {}),
+      ...partMeta,
+    };
+  }
   return mesh;
 }
 
@@ -415,11 +434,25 @@ export function buildPlayer(options = {}) {
     presentationPivot.add(pelvisPivot);
 
     const pelvisGeo = trackGeoDict(buildPelvisGeometries());
-    pelvisPivot.add(
-      createPartMesh('maze-player-pelvis-trousers', pelvisGeo.trousers, mats.trousers),
-      createPartMesh('maze-player-belt', pelvisGeo.belt, mats.boots),
-      createPartMesh('maze-player-belt-buckle', pelvisGeo.hardware, mats.hardware)
+    const pelvisTrousersMesh = createPartMesh(
+      'maze-player-pelvis-trousers',
+      pelvisGeo.trousers,
+      mats.trousers,
+      { presentationPart: 'pelvis' }
     );
+    const beltMesh = createPartMesh(
+      'maze-player-belt',
+      pelvisGeo.belt,
+      mats.boots,
+      { presentationPart: 'pelvis' }
+    );
+    const beltBuckleMesh = createPartMesh(
+      'maze-player-belt-buckle',
+      pelvisGeo.hardware,
+      mats.hardware,
+      { presentationPart: 'pelvis' }
+    );
+    pelvisPivot.add(pelvisTrousersMesh, beltMesh, beltBuckleMesh);
 
     // Spine / Upper Body Pivot
     const spinePivot = new THREE.Group();
@@ -431,27 +464,32 @@ export function buildPlayer(options = {}) {
     const torsoJacketMesh = createPartMesh(
       'maze-player-torso-jacket',
       torsoGeo.jacket,
-      mats.jacket
+      mats.jacket,
+      { presentationPart: 'torso' }
     );
     const backpackRearMesh = createPartMesh(
       'maze-player-backpack',
       torsoGeo.backpack,
-      mats.backpack
+      mats.backpack,
+      { presentationPart: 'rearBackpack', isRearBackpack: true }
     );
     const frontHarnessMesh = createPartMesh(
       'maze-player-backpack-harness-front',
       torsoGeo.frontHarness,
-      mats.backpack
+      mats.backpack,
+      { presentationPart: 'frontHarness' }
     );
     const torsoHardwareMesh = createPartMesh(
       'maze-player-torso-hardware',
       torsoGeo.hardware,
-      mats.hardware
+      mats.hardware,
+      { presentationPart: 'torso' }
     );
     const backpackRearHardwareMesh = createPartMesh(
       'maze-player-backpack-hardware',
       torsoGeo.backpackHardware,
-      mats.hardware
+      mats.hardware,
+      { presentationPart: 'rearBackpack', isRearBackpack: true }
     );
     spinePivot.add(
       torsoJacketMesh,
@@ -467,9 +505,13 @@ export function buildPlayer(options = {}) {
     neckPivot.position.set(0, neckOffsetY, -0.005);
     spinePivot.add(neckPivot);
 
-    neckPivot.add(
-      createPartMesh('maze-player-neck', trackGeo(buildNeckGeometry()), mats.skin)
+    const neckMesh = createPartMesh(
+      'maze-player-neck',
+      trackGeo(buildNeckGeometry()),
+      mats.skin,
+      { presentationPart: 'neck', isHeadOrNeck: true }
     );
+    neckPivot.add(neckMesh);
 
     const headPivot = new THREE.Group();
     headPivot.name = 'maze-player-head-pivot';
@@ -477,12 +519,42 @@ export function buildPlayer(options = {}) {
     neckPivot.add(headPivot);
 
     const headGeo = trackGeoDict(buildHeadSegmentGeometries());
+    const headSkinMesh = createPartMesh(
+      'maze-player-head-skin',
+      headGeo.skin,
+      mats.skin,
+      { presentationPart: 'head', isHeadOrNeck: true }
+    );
+    const lipsMesh = createPartMesh(
+      'maze-player-lips',
+      headGeo.lips,
+      mats.lips,
+      { presentationPart: 'head', isHeadOrNeck: true }
+    );
+    const hairMesh = createPartMesh(
+      'maze-player-hair',
+      headGeo.hair,
+      mats.hair,
+      { presentationPart: 'head', isHeadOrNeck: true }
+    );
+    const eyesScleraMesh = createPartMesh(
+      'maze-player-eyes-sclera',
+      headGeo.eyesSclera,
+      mats.eyesSclera,
+      { presentationPart: 'head', isHeadOrNeck: true }
+    );
+    const eyesIrisMesh = createPartMesh(
+      'maze-player-eyes-iris',
+      headGeo.eyesIris,
+      mats.eyesIris,
+      { presentationPart: 'head', isHeadOrNeck: true }
+    );
     headPivot.add(
-      createPartMesh('maze-player-head-skin', headGeo.skin, mats.skin),
-      createPartMesh('maze-player-lips', headGeo.lips, mats.lips),
-      createPartMesh('maze-player-hair', headGeo.hair, mats.hair),
-      createPartMesh('maze-player-eyes-sclera', headGeo.eyesSclera, mats.eyesSclera),
-      createPartMesh('maze-player-eyes-iris', headGeo.eyesIris, mats.eyesIris)
+      headSkinMesh,
+      lipsMesh,
+      hairMesh,
+      eyesScleraMesh,
+      eyesIrisMesh
     );
 
     // Articulated Arms (Shoulder -> Elbow -> Wrist)
@@ -493,10 +565,13 @@ export function buildPlayer(options = {}) {
     const shoulderPivots = { left: null, right: null };
     const elbowPivots = { left: null, right: null };
     const wristPivots = { left: null, right: null };
+    const leftArmMeshes = [];
+    const rightArmMeshes = [];
 
     for (let i = 0; i < armSideConfigs.length; i += 1) {
       const { tag, sign } = armSideConfigs[i];
       const armGeo = trackGeoDict(buildArmSegmentGeometries(sign));
+      const armList = tag === 'left' ? leftArmMeshes : rightArmMeshes;
 
       const shoulderPivot = new THREE.Group();
       shoulderPivot.name = `maze-player-shoulder-pivot-${tag}`;
@@ -504,9 +579,14 @@ export function buildPlayer(options = {}) {
       spinePivot.add(shoulderPivot);
       shoulderPivots[tag] = shoulderPivot;
 
-      shoulderPivot.add(
-        createPartMesh(`maze-player-upper-arm-${tag}`, armGeo.upperArm, mats.jacket)
+      const upperArmMesh = createPartMesh(
+        `maze-player-upper-arm-${tag}`,
+        armGeo.upperArm,
+        mats.jacket,
+        { presentationPart: 'arm', isArm: true, armSide: tag }
       );
+      shoulderPivot.add(upperArmMesh);
+      armList.push(upperArmMesh);
 
       const elbowPivot = new THREE.Group();
       elbowPivot.name = `maze-player-elbow-pivot-${tag}`;
@@ -514,9 +594,14 @@ export function buildPlayer(options = {}) {
       shoulderPivot.add(elbowPivot);
       elbowPivots[tag] = elbowPivot;
 
-      elbowPivot.add(
-        createPartMesh(`maze-player-forearm-${tag}`, armGeo.forearm, mats.jacket)
+      const forearmMesh = createPartMesh(
+        `maze-player-forearm-${tag}`,
+        armGeo.forearm,
+        mats.jacket,
+        { presentationPart: 'arm', isArm: true, armSide: tag }
       );
+      elbowPivot.add(forearmMesh);
+      armList.push(forearmMesh);
 
       const wristPivot = new THREE.Group();
       wristPivot.name = `maze-player-wrist-pivot-${tag}`;
@@ -524,10 +609,54 @@ export function buildPlayer(options = {}) {
       elbowPivot.add(wristPivot);
       wristPivots[tag] = wristPivot;
 
-      wristPivot.add(
-        createPartMesh(`maze-player-hand-${tag}`, armGeo.hand, mats.gloves)
+      const handMesh = createPartMesh(
+        `maze-player-hand-${tag}`,
+        armGeo.hand,
+        mats.gloves,
+        { presentationPart: 'arm', isArm: true, armSide: tag }
       );
+      wristPivot.add(handMesh);
+      armList.push(handMesh);
     }
+
+    // Physical third-person weapon socket on right wrist (mutual-exclusion managed by NativeSceneSession)
+    const rightWeaponSocket = new THREE.Group();
+    rightWeaponSocket.name = 'player-right-weapon-socket';
+    rightWeaponSocket.position.set(
+      WEAPON_RIGHT_WRIST_SOCKET_POS.x,
+      WEAPON_RIGHT_WRIST_SOCKET_POS.y,
+      WEAPON_RIGHT_WRIST_SOCKET_POS.z
+    );
+    rightWeaponSocket.rotation.set(
+      WEAPON_RIGHT_WRIST_SOCKET_ROT.x,
+      WEAPON_RIGHT_WRIST_SOCKET_ROT.y,
+      WEAPON_RIGHT_WRIST_SOCKET_ROT.z
+    );
+    rightWeaponSocket.visible = false;
+    wristPivots.right.add(rightWeaponSocket);
+
+    const tpFlareGun = buildFlareGun({
+      namePrefix: 'tp-flare-gun',
+      castShadow: false,
+      receiveShadow: false,
+      chamberShellVisible: true,
+    });
+    const tpWeaponMeshes = [];
+    tpFlareGun.root.traverse((node) => {
+      if (node && node.isMesh) {
+        node.castShadow = false;
+        node.receiveShadow = false;
+        node.userData = {
+          ...(node.userData || {}),
+          presentationPart: 'weapon',
+          isTpWeapon: true,
+          baseCastShadow: false,
+          baseVisible: true,
+        };
+        tpWeaponMeshes.push(node);
+      }
+    });
+    rightWeaponSocket.add(tpFlareGun.root);
 
     // Articulated Legs (Hip -> Knee -> Ankle)
     const legSideConfigs = [
@@ -537,6 +666,7 @@ export function buildPlayer(options = {}) {
     const hipPivots = { left: null, right: null };
     const kneePivots = { left: null, right: null };
     const anklePivots = { left: null, right: null };
+    const lowerBodyMeshes = [pelvisTrousersMesh, beltMesh, beltBuckleMesh];
 
     for (let i = 0; i < legSideConfigs.length; i += 1) {
       const { tag, sign } = legSideConfigs[i];
@@ -548,9 +678,14 @@ export function buildPlayer(options = {}) {
       pelvisPivot.add(hipPivot);
       hipPivots[tag] = hipPivot;
 
-      hipPivot.add(
-        createPartMesh(`maze-player-thigh-${tag}`, legGeo.thigh, mats.trousers)
+      const thighMesh = createPartMesh(
+        `maze-player-thigh-${tag}`,
+        legGeo.thigh,
+        mats.trousers,
+        { presentationPart: 'leg' }
       );
+      hipPivot.add(thighMesh);
+      lowerBodyMeshes.push(thighMesh);
 
       const kneePivot = new THREE.Group();
       kneePivot.name = `maze-player-knee-pivot-${tag}`;
@@ -558,9 +693,14 @@ export function buildPlayer(options = {}) {
       hipPivot.add(kneePivot);
       kneePivots[tag] = kneePivot;
 
-      kneePivot.add(
-        createPartMesh(`maze-player-shin-${tag}`, legGeo.shin, mats.trousers)
+      const shinMesh = createPartMesh(
+        `maze-player-shin-${tag}`,
+        legGeo.shin,
+        mats.trousers,
+        { presentationPart: 'leg' }
       );
+      kneePivot.add(shinMesh);
+      lowerBodyMeshes.push(shinMesh);
 
       const anklePivot = new THREE.Group();
       anklePivot.name = `maze-player-ankle-pivot-${tag}`;
@@ -568,14 +708,20 @@ export function buildPlayer(options = {}) {
       kneePivot.add(anklePivot);
       anklePivots[tag] = anklePivot;
 
-      anklePivot.add(
-        createPartMesh(`maze-player-boot-${tag}`, legGeo.boot, mats.boots),
-        createPartMesh(
-          `maze-player-boot-hardware-${tag}`,
-          legGeo.hardware,
-          mats.hardware
-        )
+      const bootMesh = createPartMesh(
+        `maze-player-boot-${tag}`,
+        legGeo.boot,
+        mats.boots,
+        { presentationPart: 'boot' }
       );
+      const bootHardwareMesh = createPartMesh(
+        `maze-player-boot-hardware-${tag}`,
+        legGeo.hardware,
+        mats.hardware,
+        { presentationPart: 'boot' }
+      );
+      anklePivot.add(bootMesh, bootHardwareMesh);
+      lowerBodyMeshes.push(bootMesh, bootHardwareMesh);
     }
 
     // Initial placement: explicit world override > maze grid spawn > origin
@@ -601,14 +747,38 @@ export function buildPlayer(options = {}) {
       }
     }
 
-    let meshCount = 0;
+    const allMeshes = [];
     root.traverse((node) => {
-      if (node.isMesh) {
-        meshCount += 1;
+      if (node.isMesh && !node.userData?.isTpWeapon) {
         node.castShadow = false;
         node.receiveShadow = false;
+        node.userData = {
+          ...(node.userData || {}),
+          baseCastShadow: node.castShadow,
+          baseVisible: node.visible,
+        };
+        allMeshes.push(node);
       }
     });
+    const meshCount = allMeshes.length + tpWeaponMeshes.length;
+
+    const headMeshes = [
+      headSkinMesh,
+      lipsMesh,
+      hairMesh,
+      eyesScleraMesh,
+      eyesIrisMesh,
+    ];
+    const neckMeshes = [neckMesh];
+    const headAndNeckMeshes = [neckMesh, ...headMeshes];
+    const rearBackpackMeshes = [backpackRearMesh, backpackRearHardwareMesh];
+    const armMeshes = [...leftArmMeshes, ...rightArmMeshes];
+    const torsoMeshes = [torsoJacketMesh, torsoHardwareMesh, frontHarnessMesh];
+    const embodiedBodyMeshes = [
+      ...torsoMeshes,
+      ...lowerBodyMeshes,
+      ...armMeshes,
+    ];
 
     root.userData = {
       isPlayerModel: true,
@@ -643,20 +813,34 @@ export function buildPlayer(options = {}) {
         rightShoulderPivot: shoulderPivots.right,
         rightElbowPivot: elbowPivots.right,
         rightWristPivot: wristPivots.right,
+        rightWeaponSocket,
+        flareGun: tpFlareGun,
         leftHipPivot: hipPivots.left,
         leftKneePivot: kneePivots.left,
         leftAnklePivot: anklePivots.left,
         rightHipPivot: hipPivots.right,
         rightKneePivot: kneePivots.right,
         rightAnklePivot: anklePivots.right,
-        // Explicit mesh references for future visibility/camera modes
+        // Explicit mesh references for first-person / third-person visibility modes
         torsoJacketMesh,
         torsoHardwareMesh,
         frontHarnessMesh,
         backpackRearMesh,
         backpackRearHardwareMesh,
-        rearBackpackMeshes: [backpackRearMesh, backpackRearHardwareMesh],
-        // Legacy rig aliases for future PlayerAnimator compatibility
+        rearBackpackMeshes,
+        neckMesh,
+        neckMeshes,
+        headMeshes,
+        headAndNeckMeshes,
+        leftArmMeshes,
+        rightArmMeshes,
+        armMeshes,
+        tpWeaponMeshes,
+        torsoMeshes,
+        lowerBodyMeshes,
+        embodiedBodyMeshes,
+        allMeshes,
+        // Legacy rig aliases for PlayerAnimator compatibility
         upperBodyPivot: spinePivot,
         leftLegPivot: hipPivots.left,
         rightLegPivot: hipPivots.right,
@@ -686,6 +870,15 @@ export function buildPlayer(options = {}) {
 
     return root;
   } catch (error) {
+    try {
+      root.traverse?.((node) => {
+        if (node?.userData?.isFlareGun && typeof node.userData?.flareGun?.dispose === 'function') {
+          node.userData.flareGun.dispose();
+        }
+      });
+    } catch {
+      // Ignore partial flare-gun teardown errors.
+    }
     releasePlayerTexturePreset(root);
     for (let i = 0; i < createdGeometries.length; i += 1) {
       const geo = createdGeometries[i];
@@ -807,6 +1000,12 @@ export function syncPlayerQuality(
  */
 export function disposePlayer(playerGroup) {
   if (!playerGroup || typeof playerGroup !== 'object') return false;
+
+  try {
+    playerGroup.userData?.rig?.flareGun?.dispose?.();
+  } catch {
+    // Ignore teardown errors on lost GL contexts.
+  }
 
   const disposedGeometries = new Set();
   const disposedMaterials = new Set();

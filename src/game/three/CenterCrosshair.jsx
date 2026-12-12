@@ -1,0 +1,277 @@
+import React, { useMemo } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
+import {
+  CROSSHAIR_TARGET_STATES,
+  resolveCrosshairFeedbackState,
+} from './centerCrosshairState';
+import {
+  COLORS,
+  FONT_FAMILIES,
+  FONT_WEIGHTS,
+  RADII,
+  SPACING,
+} from '../../theme/tokens';
+
+/**
+ * Persistent Center-Screen Gameplay Crosshair for THE ABYSS Android.
+ *
+ * Strictly `pointerEvents="none"` so touch-look dragging across the center-right
+ * viewport is never intercepted. Visually reflects:
+ *   - NORMAL: subtle contrast-backed center dot
+ *   - WEAPON_READY: 4-tick tactical reticle + center pip
+ *   - WEAPON_AIMING: tightened ADS focus sight
+ *   - WEAPON_NEEDS_RELOAD: amber warning reticle + concise RELOAD / RELOADING... caption
+ */
+export default function CenterCrosshair({
+  visible = true,
+  weaponState = null,
+  stealthState = null,
+  reloadKeyLabel = 'RELOAD',
+  reducedMotion = false,
+  testID = 'center-crosshair',
+}) {
+  const feedback = useMemo(
+    () =>
+      resolveCrosshairFeedbackState(
+        stealthState || {},
+        weaponState,
+        reloadKeyLabel
+      ),
+    [stealthState, weaponState, reloadKeyLabel]
+  );
+
+  if (!visible) {
+    return null;
+  }
+
+  const targetState = feedback.targetState;
+  const isAiming = targetState === CROSSHAIR_TARGET_STATES.WEAPON_AIMING;
+  const isReady = targetState === CROSSHAIR_TARGET_STATES.WEAPON_READY;
+  const isNeedsReload =
+    targetState === CROSSHAIR_TARGET_STATES.WEAPON_NEEDS_RELOAD;
+  const isInvalid =
+    targetState === CROSSHAIR_TARGET_STATES.INVALID_PLACEMENT;
+  const isWeaponReticle = isAiming || isReady || isNeedsReload;
+
+  const isEmptyClip = Boolean(
+    weaponState &&
+      !weaponState.chamberLoaded &&
+      Number(weaponState.flareAmmo) <= 0
+  );
+
+  const tickGap = isAiming ? 6 : isNeedsReload ? 11 : 10;
+  const tickLength = isAiming ? 7 : 6;
+  const tickColor = isNeedsReload
+    ? COLORS.player
+    : isAiming
+      ? COLORS.playerGlow
+      : isEmptyClip
+        ? COLORS.textMuted
+        : COLORS.textPrimary;
+
+  const pipStyle = isAiming
+    ? styles.pipAiming
+    : isNeedsReload
+      ? styles.pipWarning
+      : isInvalid
+        ? styles.pipDanger
+        : isReady
+          ? isEmptyClip
+            ? styles.pipDimmed
+            : styles.pipReady
+          : styles.pipNormal;
+
+  const hintLabel = feedback.hintText || feedback.hintKey || null;
+
+  return (
+    <View
+      pointerEvents="none"
+      accessible={false}
+      importantForAccessibility="no-hide-descendants"
+      style={styles.overlay}
+      testID={testID}
+    >
+      <View
+        style={[
+          styles.reticleBox,
+          reducedMotion ? styles.reticleStatic : null,
+        ]}
+        testID={`${testID}-${targetState}`}
+      >
+        {isWeaponReticle ? (
+          <>
+            <View
+              style={[
+                styles.tickVertical,
+                {
+                  height: tickLength,
+                  bottom: 18 + tickGap,
+                  backgroundColor: tickColor,
+                },
+              ]}
+            />
+            <View
+              style={[
+                styles.tickVertical,
+                {
+                  height: tickLength,
+                  top: 18 + tickGap,
+                  backgroundColor: tickColor,
+                },
+              ]}
+            />
+            <View
+              style={[
+                styles.tickHorizontal,
+                {
+                  width: tickLength,
+                  right: 18 + tickGap,
+                  backgroundColor: tickColor,
+                },
+              ]}
+            />
+            <View
+              style={[
+                styles.tickHorizontal,
+                {
+                  width: tickLength,
+                  left: 18 + tickGap,
+                  backgroundColor: tickColor,
+                },
+              ]}
+            />
+          </>
+        ) : null}
+
+        <View style={[styles.pipBase, pipStyle]} />
+      </View>
+
+      {hintLabel ? (
+        <View
+          style={[
+            styles.hintBadge,
+            isNeedsReload
+              ? styles.hintBadgeWarning
+              : isInvalid
+                ? styles.hintBadgeDanger
+                : null,
+          ]}
+          testID={`${testID}-hint`}
+        >
+          <Text
+            style={[
+              styles.hintText,
+              isNeedsReload
+                ? styles.hintTextWarning
+                : isInvalid
+                  ? styles.hintTextDanger
+                  : null,
+            ]}
+          >
+            {hintLabel}
+          </Text>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  overlay: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  reticleBox: {
+    width: 36,
+    height: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  reticleStatic: {
+    opacity: 0.96,
+  },
+  pipBase: {
+    borderRadius: RADII.full,
+    borderWidth: 1,
+    borderColor: 'rgba(5, 8, 14, 0.85)',
+  },
+  pipNormal: {
+    width: 5,
+    height: 5,
+    backgroundColor: 'rgba(241, 245, 249, 0.72)',
+  },
+  pipReady: {
+    width: 5,
+    height: 5,
+    backgroundColor: COLORS.textPrimary,
+  },
+  pipDimmed: {
+    width: 5,
+    height: 5,
+    backgroundColor: COLORS.textMuted,
+  },
+  pipAiming: {
+    width: 4,
+    height: 4,
+    backgroundColor: COLORS.playerGlow,
+    borderColor: 'rgba(180, 83, 9, 0.95)',
+  },
+  pipWarning: {
+    width: 6,
+    height: 6,
+    backgroundColor: COLORS.player,
+  },
+  pipDanger: {
+    width: 6,
+    height: 6,
+    backgroundColor: COLORS.danger,
+  },
+  tickVertical: {
+    position: 'absolute',
+    width: 2,
+    borderRadius: 1,
+    left: 17,
+  },
+  tickHorizontal: {
+    position: 'absolute',
+    height: 2,
+    borderRadius: 1,
+    top: 17,
+  },
+  hintBadge: {
+    position: 'absolute',
+    top: '50%',
+    marginTop: 26,
+    paddingHorizontal: SPACING[2],
+    paddingVertical: 3,
+    borderRadius: RADII.xs,
+    backgroundColor: 'rgba(10, 15, 24, 0.82)',
+    borderWidth: 1,
+    borderColor: COLORS.borderActive,
+  },
+  hintBadgeWarning: {
+    borderColor: COLORS.warningBorder,
+    backgroundColor: 'rgba(24, 18, 10, 0.86)',
+  },
+  hintBadgeDanger: {
+    borderColor: COLORS.errorBorder,
+    backgroundColor: 'rgba(28, 12, 18, 0.86)',
+  },
+  hintText: {
+    fontFamily: FONT_FAMILIES.mono.bold,
+    fontWeight: FONT_WEIGHTS.bold,
+    fontSize: 10,
+    letterSpacing: 1.1,
+    color: COLORS.textPrimary,
+    includeFontPadding: false,
+  },
+  hintTextWarning: {
+    color: COLORS.playerGlow,
+  },
+  hintTextDanger: {
+    color: COLORS.dangerText,
+  },
+});

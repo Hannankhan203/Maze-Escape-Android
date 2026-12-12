@@ -237,6 +237,30 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     return persistedStateRef.current?.camera || null;
   }, []);
 
+  const setCameraMode = useCallback((mode, options = {}) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.setCameraMode(mode, options);
+    }
+    return configRef.current.cameraRig.mode;
+  }, []);
+
+  const toggleCameraMode = useCallback((options = {}) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.toggleCameraMode(options);
+    }
+    return configRef.current.cameraRig.mode;
+  }, []);
+
+  const getCameraMode = useCallback(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.getCameraMode();
+    }
+    return persistedStateRef.current?.camera?.mode || configRef.current.cameraRig.mode;
+  }, []);
+
   const setThirdPersonMode = useCallback((mode, options = {}) => {
     const activeSession = sessionRef.current;
     if (activeSession && !activeSession.isDisposed) {
@@ -358,6 +382,9 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       getMovementInput,
       getPlayerState,
       getCameraState,
+      setCameraMode,
+      toggleCameraMode,
+      getCameraMode,
       setThirdPersonMode,
       cycleCameraDistance,
       beginLookTouch,
@@ -374,6 +401,9 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       getMovementInput,
       getPlayerState,
       getCameraState,
+      setCameraMode,
+      toggleCameraMode,
+      getCameraMode,
       setThirdPersonMode,
       cycleCameraDistance,
       beginLookTouch,
@@ -595,6 +625,10 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     const explicitDistancePreset =
       renderConfigInput?.cameraDistancePreset ??
       renderConfigInput?.cameraRig?.distancePreset;
+    const explicitCameraMode =
+      renderConfigInput?.cameraMode ??
+      renderConfigInput?.mode ??
+      renderConfigInput?.cameraRig?.mode;
 
     session.updateConfig({
       qualityPreset: resolvedConfig.presetId,
@@ -606,6 +640,9 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       particlesEnabled: resolvedConfig.environment.particlesEnabled,
       invertY: resolvedConfig.cameraRig.invertY,
       touchLookSensitivityRad: resolvedConfig.cameraRig.touchLookSensitivity,
+      ...(explicitCameraMode !== undefined
+        ? { cameraMode: resolvedConfig.cameraRig.mode }
+        : {}),
       ...(explicitDistancePreset !== undefined
         ? { cameraDistancePreset: resolvedConfig.cameraRig.distancePreset }
         : {}),
@@ -680,6 +717,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
             particlesEnabled: currentConfig.environment.particlesEnabled,
             invertY: currentConfig.cameraRig.invertY,
             touchLookSensitivityRad: currentConfig.cameraRig.touchLookSensitivity,
+            cameraMode: currentConfig.cameraRig.mode,
             cameraDistancePreset: currentConfig.cameraRig.distancePreset,
             thirdPersonMode: currentConfig.cameraRig.thirdPersonMode,
           },

@@ -7,8 +7,11 @@ import {
   StyleSheet,
   Text,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import CenterCrosshair from '../components/game/CenterCrosshair';
+import { resolveCrosshairVisibility } from '../components/game/centerCrosshairState';
 import NativeGameplayViewport from '../components/game/NativeGameplayViewport';
 import PauseMenu from '../components/game/PauseMenu';
 import StaminaIndicator from '../components/game/StaminaIndicator';
@@ -26,10 +29,21 @@ import {
 } from '../components/game/touchControlUtils';
 import { useSettingsOptional } from '../context/SettingsContext';
 import {
+  CAMERA_MODES,
+  DEFAULT_CAMERA_MODE,
   DEFAULT_RENDER_QUALITY_PRESET,
   RENDERER_DEFAULTS,
+  normalizeCameraMode,
   resolveRenderConfig,
 } from '../game/three/renderConfig';
+import {
+  FLARE_FEEDBACK_TYPES,
+  MAX_FLARE_AMMO,
+  STARTING_FLARE_AMMO,
+  WEAPON_SLOTS,
+  WEAPON_STATES,
+  computeFlareReserveAmmo,
+} from '../game/mechanics/flareGunConfig';
 import { buildStaminaHudSnapshot } from '../game/three/staminaHudUtils';
 import { createMazeSceneData } from '../game/world/mazeSceneModel';
 import {
@@ -44,6 +58,24 @@ import {
 const SPRINT_BUTTON_SIZE = 58;
 const SPRINT_HIT_PADDING = 8;
 const JOYSTICK_HIT_PADDING = 14;
+const WEAPON_FEEDBACK_DURATION_MS = 1500;
+
+function buildInitialWeaponHud() {
+  return {
+    equippedSlot: WEAPON_SLOTS.EMPTY_HANDS,
+    state: WEAPON_STATES.EMPTY_HANDS,
+    flareAmmo: STARTING_FLARE_AMMO,
+    maxFlareAmmo: MAX_FLARE_AMMO,
+    reserveAmmo: computeFlareReserveAmmo(STARTING_FLARE_AMMO, true),
+    chamberLoaded: true,
+    isAiming: false,
+    aimWeight: 0,
+    isReloading: false,
+    reloadProgress: 0,
+    canFire: false,
+    canReload: false,
+  };
+}
 
 /**
  * Full-screen landscape gameplay viewport host for THE ABYSS Android.
@@ -69,11 +101,15 @@ export default function GameplayScreen({
   onOpenAuthModal = null,
 }) {
   const insets = useSafeAreaInsets();
+  const { width: windowWidth } = useWindowDimensions();
   const settingsContext = useSettingsOptional();
 
+  const [cameraMode, setCameraMode] = useState(DEFAULT_CAMERA_MODE);
   const [isPauseMenuOpen, setIsPauseMenuOpen] = useState(false);
   const [isSprintPressed, setIsSprintPressed] = useState(false);
   const [staminaHud, setStaminaHud] = useState(() => buildStaminaHudSnapshot());
+  const [weaponHud, setWeaponHud] = useState(() => buildInitialWeaponHud());
+  const [weaponFeedbackMessage, setWeaponFeedbackMessage] = useState(null);
   const [isAppActive, setIsAppActive] = useState(
     () => !AppState.currentState || AppState.currentState === 'active'
   );
@@ -108,9 +144,11 @@ export default function GameplayScreen({
       mouseSensitivity: controls?.mouseSensitivity,
       touchLookSensitivity: controls?.touchLookSensitivity,
       invertY: controls?.invertY,
+      cameraMode,
       thirdPersonCameraMode: gameplay?.thirdPersonCameraMode,
     });
   }, [
+    cameraMode,
     reducedMotion,
     settingsContext?.graphics?.qualityPreset,
     settingsContext?.graphics?.antialias,
@@ -140,6 +178,7 @@ export default function GameplayScreen({
   const coordinatorSizeRef = useRef({ width: 0, height: 0 });
   const joystickLayoutRef = useRef(null);
   const sprintLayoutRef = useRef(null);
+  const weaponFeedbackTimerRef = useRef(null);
 
   const movementInputRef = useRef({ ...NEUTRAL_MOVEMENT_INPUT });
   const joystickVectorRef = useRef({ forward: 0, strafe: 0 });
@@ -466,12 +505,22 @@ export default function GameplayScreen({
     [touchRouter]
   );
 
+  const clearWeaponFeedback = useCallback(() => {
+    if (weaponFeedbackTimerRef.current) {
+      clearTimeout(weaponFeedbackTimerRef.current);
+      weaponFeedbackTimerRef.current = null;
+    }
+    setWeaponFeedbackMessage(null);
+  }, []);
+
   const handleOpenPause = useCallback(() => {
     if (isTransitioning) return;
     touchRouter.resetAll();
     resetAllControlInputs();
+    viewportBridgeRef.current?.setWeaponAiming?.(false);
+    clearWeaponFeedback();
     setIsPauseMenuOpen(true);
-  }, [isTransitioning, resetAllControlInputs, touchRouter]);
+  }, [clearWeaponFeedback, isTransitioning, resetAllControlInputs, touchRouter]);
 
   const handleResume = useCallback(() => {
     setIsPauseMenuOpen(false);
@@ -480,11 +529,13 @@ export default function GameplayScreen({
   const handleExitToMenu = useCallback(() => {
     touchRouter.resetAll();
     resetAllControlInputs();
+    viewportBridgeRef.current?.setWeaponAiming?.(false);
+    clearWeaponFeedback();
     setIsPauseMenuOpen(false);
     if (typeof onExitToMenu === 'function') {
       onExitToMenu();
     }
-  }, [onExitToMenu, resetAllControlInputs, touchRouter]);
+  }, [clearWeaponFeedback, onExitToMenu, resetAllControlInputs, touchRouter]);
 
   const handleStaminaChange = useCallback((nextStaminaSnapshot) => {
     if (!nextStaminaSnapshot || typeof nextStaminaSnapshot !== 'object') {
@@ -493,22 +544,63 @@ export default function GameplayScreen({
     setStaminaHud(nextStaminaSnapshot);
   }, []);
 
+  const handleWeaponStateChange = useCallback((nextWeaponSnapshot) => {
+    if (!nextWeaponSnapshot || typeof nextWeaponSnapshot !== 'object') {
+      return;
+    }
+    setWeaponHud(nextWeaponSnapshot);
+  }, []);
+
+  const handleWeaponFeedback = useCallback((feedback) => {
+    if (!feedback || typeof feedback !== 'object') {
+      return;
+    }
+    let nextMessage = null;
+    if (feedback.type === FLARE_FEEDBACK_TYPES.BLOCKED_BY_WALL) {
+      nextMessage = 'MUZZLE BLOCKED';
+    } else if (feedback.type === FLARE_FEEDBACK_TYPES.EMPTY) {
+      nextMessage = 'NO FLARES LEFT';
+    } else if (feedback.type === FLARE_FEEDBACK_TYPES.NEEDS_RELOAD) {
+      nextMessage = 'RELOAD REQUIRED';
+    } else if (feedback.type === FLARE_FEEDBACK_TYPES.RELOAD_CANCELED) {
+      nextMessage = 'RELOAD CANCELED';
+    }
+
+    if (!nextMessage) {
+      return;
+    }
+
+    if (weaponFeedbackTimerRef.current) {
+      clearTimeout(weaponFeedbackTimerRef.current);
+      weaponFeedbackTimerRef.current = null;
+    }
+    setWeaponFeedbackMessage(nextMessage);
+    weaponFeedbackTimerRef.current = setTimeout(() => {
+      weaponFeedbackTimerRef.current = null;
+      setWeaponFeedbackMessage(null);
+    }, WEAPON_FEEDBACK_DURATION_MS);
+  }, []);
+
   const handleViewportContextLost = useCallback(() => {
     touchRouter.resetAll();
     resetAllControlInputs();
+    clearWeaponFeedback();
     setStaminaHud(buildStaminaHudSnapshot());
-  }, [resetAllControlInputs, touchRouter]);
+    setWeaponHud(buildInitialWeaponHud());
+  }, [clearWeaponFeedback, resetAllControlInputs, touchRouter]);
 
   const handleViewportError = useCallback(
     (error) => {
       touchRouter.resetAll();
       resetAllControlInputs();
+      clearWeaponFeedback();
       setStaminaHud(buildStaminaHudSnapshot());
+      setWeaponHud(buildInitialWeaponHud());
       if (typeof onViewportError === 'function') {
         onViewportError(error);
       }
     },
-    [onViewportError, resetAllControlInputs, touchRouter]
+    [clearWeaponFeedback, onViewportError, resetAllControlInputs, touchRouter]
   );
 
   // Intercept Android hardware back button to toggle the pause overlay cleanly.
@@ -565,6 +657,7 @@ export default function GameplayScreen({
 
     if (controlsBlocked) {
       resetAllControlInputs();
+      viewportBridgeRef.current?.setWeaponAiming?.(false);
     } else if (!showTouchControls) {
       joystickLayoutRef.current = null;
       sprintLayoutRef.current = null;
@@ -585,6 +678,10 @@ export default function GameplayScreen({
 
   useEffect(
     () => () => {
+      if (weaponFeedbackTimerRef.current) {
+        clearTimeout(weaponFeedbackTimerRef.current);
+        weaponFeedbackTimerRef.current = null;
+      }
       touchRouter.resetAll();
       resetAllControlInputs();
     },
@@ -598,16 +695,67 @@ export default function GameplayScreen({
       isAppActive
   );
 
+  const isWeaponHudVisible = isStaminaHudVisible;
+
+  const isCrosshairVisible = Boolean(
+    resolveCrosshairVisibility({
+      controlsEnabled: !controlsBlocked && isAppActive,
+      isPaused: isPauseMenuOpen,
+      isTransitioning,
+    }) && !isExternalOverlayOpen
+  );
+
   useEffect(() => {
     if (isTransitioning) {
       setStaminaHud(buildStaminaHudSnapshot());
     }
   }, [isTransitioning]);
 
+  const handleSelectCameraMode = useCallback(
+    (nextMode) => {
+      if (controlsBlocked) return;
+      const normalized = normalizeCameraMode(nextMode, DEFAULT_CAMERA_MODE);
+      viewportBridgeRef.current?.setWeaponAiming?.(false);
+      viewportBridgeRef.current?.setCameraMode?.(normalized);
+      setCameraMode(normalized);
+    },
+    [controlsBlocked]
+  );
+
+  const handleToggleFlareGun = useCallback(() => {
+    if (controlsBlocked) return;
+    viewportBridgeRef.current?.toggleFlareGun?.();
+  }, [controlsBlocked]);
+
+  const handleToggleWeaponAim = useCallback(() => {
+    if (controlsBlocked) return;
+    viewportBridgeRef.current?.setWeaponAiming?.(!weaponHud.isAiming);
+  }, [controlsBlocked, weaponHud.isAiming]);
+
+  const handleFireFlareGun = useCallback(() => {
+    if (controlsBlocked) return;
+    viewportBridgeRef.current?.fireFlareGun?.();
+  }, [controlsBlocked]);
+
+  const handleReloadFlareGun = useCallback(() => {
+    if (controlsBlocked) return;
+    viewportBridgeRef.current?.reloadFlareGun?.();
+  }, [controlsBlocked]);
+
   const topInset = Math.max(insets.top, SPACING[3]);
   const bottomInset = Math.max(insets.bottom, SPACING[4]);
   const leftInset = Math.max(insets.left, SPACING[5]);
   const rightInset = Math.max(insets.right, SPACING[5]);
+  const isCompactTopHud = windowWidth > 0 && windowWidth < 480;
+  const isFirstPersonActive = cameraMode === CAMERA_MODES.FIRST_PERSON;
+  const isFlareEquipped = weaponHud.equippedSlot === WEAPON_SLOTS.FLARE_GUN;
+  const isSlotTransitioning =
+    weaponHud.state === WEAPON_STATES.DRAWING ||
+    weaponHud.state === WEAPON_STATES.HOLSTERING;
+  const chamberRoundCount = weaponHud.chamberLoaded ? 1 : 0;
+  const ammoReadout = `${chamberRoundCount}+${weaponHud.reserveAmmo}`;
+  const weaponHudBottomOffset =
+    bottomInset + (isTouchHudVisible ? SPRINT_BUTTON_SIZE + 26 : 12);
 
   return (
     <View
@@ -643,6 +791,8 @@ export default function GameplayScreen({
           externalTouchCoordinator
           onLookRegionLayout={handleLookRegionLayout}
           onStaminaChange={handleStaminaChange}
+          onWeaponStateChange={handleWeaponStateChange}
+          onWeaponFeedback={handleWeaponFeedback}
           onReady={onViewportReady}
           onContextLost={handleViewportContextLost}
           onError={handleViewportError}
@@ -735,7 +885,11 @@ export default function GameplayScreen({
       {!isTransitioning ? (
         <View
           pointerEvents="box-none"
-          style={[styles.hudOverlay, { top: topInset, left: leftInset }]}
+          style={[
+            styles.hudOverlay,
+            isCompactTopHud ? styles.hudOverlayCompact : null,
+            { top: topInset, left: leftInset },
+          ]}
         >
           <Pressable
             onPress={handleOpenPause}
@@ -757,6 +911,74 @@ export default function GameplayScreen({
             </View>
             <Text style={styles.pauseLabel}>PAUSE</Text>
           </Pressable>
+
+          <View
+            style={styles.cameraModeToggle}
+            testID="gameplay-camera-mode-toggle"
+            accessibilityLabel="Camera Perspective"
+          >
+            <Pressable
+              onPress={() => handleSelectCameraMode(CAMERA_MODES.FIRST_PERSON)}
+              disabled={controlsBlocked}
+              hitSlop={{ top: 4, bottom: 4, left: 4, right: 2 }}
+              accessibilityRole="button"
+              accessibilityLabel="First-person camera"
+              accessibilityState={{
+                selected: isFirstPersonActive,
+                disabled: controlsBlocked,
+              }}
+              testID="gameplay-camera-mode-1p"
+              style={({ pressed }) => [
+                styles.cameraModeOption,
+                isFirstPersonActive ? styles.cameraModeOptionActive : null,
+                pressed && !controlsBlocked
+                  ? styles.cameraModeOptionPressed
+                  : null,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.cameraModeOptionText,
+                  isFirstPersonActive
+                    ? styles.cameraModeOptionTextActive
+                    : null,
+                ]}
+              >
+                1P
+              </Text>
+            </Pressable>
+
+            <Pressable
+              onPress={() => handleSelectCameraMode(CAMERA_MODES.THIRD_PERSON)}
+              disabled={controlsBlocked}
+              hitSlop={{ top: 4, bottom: 4, left: 2, right: 4 }}
+              accessibilityRole="button"
+              accessibilityLabel="Third-person camera"
+              accessibilityState={{
+                selected: !isFirstPersonActive,
+                disabled: controlsBlocked,
+              }}
+              testID="gameplay-camera-mode-3p"
+              style={({ pressed }) => [
+                styles.cameraModeOption,
+                !isFirstPersonActive ? styles.cameraModeOptionActive : null,
+                pressed && !controlsBlocked
+                  ? styles.cameraModeOptionPressed
+                  : null,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.cameraModeOptionText,
+                  !isFirstPersonActive
+                    ? styles.cameraModeOptionTextActive
+                    : null,
+                ]}
+              >
+                3P
+              </Text>
+            </Pressable>
+          </View>
         </View>
       ) : null}
 
@@ -774,6 +996,190 @@ export default function GameplayScreen({
             status={staminaHud.status}
             reducedMotion={renderConfig.reducedMotion}
           />
+        </View>
+      ) : null}
+
+      <CenterCrosshair
+        visible={isCrosshairVisible}
+        weaponState={weaponHud}
+        reloadKeyLabel="RELOAD"
+        reducedMotion={renderConfig.reducedMotion}
+      />
+
+      {isWeaponHudVisible ? (
+        <View
+          pointerEvents="box-none"
+          style={[
+            styles.weaponHudOverlay,
+            { bottom: weaponHudBottomOffset, right: rightInset },
+          ]}
+          testID="gameplay-weapon-hud"
+        >
+          {weaponFeedbackMessage ? (
+            <View
+              pointerEvents="none"
+              style={styles.weaponFeedbackBadge}
+              testID="gameplay-weapon-feedback"
+            >
+              <Text style={styles.weaponFeedbackText}>
+                {weaponFeedbackMessage}
+              </Text>
+            </View>
+          ) : null}
+
+          {isFlareEquipped ? (
+            <View
+              pointerEvents="box-none"
+              style={styles.weaponActionsRow}
+            >
+              <Pressable
+                onPress={handleToggleWeaponAim}
+                disabled={
+                  controlsBlocked || weaponHud.isReloading || isSlotTransitioning
+                }
+                hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+                accessibilityRole="button"
+                accessibilityLabel="Toggle Aim Down Sights"
+                accessibilityState={{
+                  selected: weaponHud.isAiming,
+                  disabled:
+                    controlsBlocked || weaponHud.isReloading || isSlotTransitioning,
+                }}
+                testID="gameplay-weapon-aim-btn"
+                style={({ pressed }) => [
+                  styles.weaponActionButton,
+                  weaponHud.isAiming ? styles.weaponActionButtonActive : null,
+                  controlsBlocked || weaponHud.isReloading || isSlotTransitioning
+                    ? styles.weaponActionButtonDisabled
+                    : null,
+                  pressed ? styles.weaponButtonPressed : null,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.weaponActionLabel,
+                    weaponHud.isAiming ? styles.weaponActionLabelActive : null,
+                  ]}
+                >
+                  AIM
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={handleReloadFlareGun}
+                disabled={controlsBlocked || !weaponHud.canReload}
+                hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+                accessibilityRole="button"
+                accessibilityLabel="Reload Flare Gun"
+                accessibilityState={{
+                  disabled: controlsBlocked || !weaponHud.canReload,
+                  busy: weaponHud.isReloading,
+                }}
+                testID="gameplay-weapon-reload-btn"
+                style={({ pressed }) => [
+                  styles.weaponActionButton,
+                  styles.weaponReloadButton,
+                  weaponHud.canReload || weaponHud.isReloading
+                    ? styles.weaponReloadButtonReady
+                    : styles.weaponActionButtonDisabled,
+                  pressed ? styles.weaponButtonPressed : null,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.weaponActionLabel,
+                    weaponHud.canReload || weaponHud.isReloading
+                      ? styles.weaponActionLabelActive
+                      : null,
+                  ]}
+                >
+                  {weaponHud.isReloading
+                    ? `${Math.round(weaponHud.reloadProgress * 100)}%`
+                    : 'RELOAD'}
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={handleFireFlareGun}
+                disabled={
+                  controlsBlocked || weaponHud.isReloading || isSlotTransitioning
+                }
+                hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+                accessibilityRole="button"
+                accessibilityLabel="Fire Flare Gun"
+                accessibilityState={{
+                  disabled:
+                    controlsBlocked || weaponHud.isReloading || isSlotTransitioning,
+                }}
+                testID="gameplay-weapon-fire-btn"
+                style={({ pressed }) => [
+                  styles.weaponActionButton,
+                  weaponHud.canFire
+                    ? styles.weaponFireButtonReady
+                    : styles.weaponActionButtonDimmed,
+                  controlsBlocked || weaponHud.isReloading || isSlotTransitioning
+                    ? styles.weaponActionButtonDisabled
+                    : null,
+                  pressed ? styles.weaponButtonPressed : null,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.weaponActionLabel,
+                    weaponHud.canFire ? styles.weaponFireLabelReady : null,
+                  ]}
+                >
+                  FIRE
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
+
+          <Pressable
+            onPress={handleToggleFlareGun}
+            disabled={controlsBlocked}
+            hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+            accessibilityRole="button"
+            accessibilityLabel={
+              isFlareEquipped ? 'Holster Flare Gun' : 'Equip Flare Gun'
+            }
+            accessibilityState={{
+              selected: isFlareEquipped,
+              disabled: controlsBlocked,
+            }}
+            testID="gameplay-weapon-toggle-btn"
+            style={({ pressed }) => [
+              styles.weaponEquipButton,
+              isFlareEquipped ? styles.weaponEquipButtonActive : null,
+              controlsBlocked ? styles.weaponActionButtonDisabled : null,
+              pressed ? styles.weaponButtonPressed : null,
+            ]}
+          >
+            <Text
+              style={[
+                styles.weaponEquipName,
+                isFlareEquipped ? styles.weaponActionLabelActive : null,
+              ]}
+            >
+              FLARE
+            </Text>
+            <View
+              style={[
+                styles.weaponAmmoBadge,
+                weaponHud.flareAmmo <= 0 ? styles.weaponAmmoBadgeEmpty : null,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.weaponAmmoText,
+                  weaponHud.flareAmmo <= 0 ? styles.weaponAmmoTextEmpty : null,
+                ]}
+                testID="gameplay-weapon-ammo"
+              >
+                {ammoReadout}
+              </Text>
+            </View>
+          </Pressable>
         </View>
       ) : null}
 
@@ -802,6 +1208,13 @@ const styles = StyleSheet.create({
   hudOverlay: {
     position: 'absolute',
     zIndex: 20,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING[2],
+  },
+  hudOverlayCompact: {
+    flexDirection: 'column',
+    alignItems: 'flex-start',
   },
   staminaHudOverlay: {
     position: 'absolute',
@@ -891,5 +1304,168 @@ const styles = StyleSheet.create({
     letterSpacing: 1.2,
     color: COLORS.textPrimary,
     includeFontPadding: false,
+  },
+  cameraModeToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 44,
+    padding: 3,
+    gap: 2,
+    borderRadius: RADII.sm,
+    backgroundColor: 'rgba(13, 18, 28, 0.78)',
+    borderWidth: 1,
+    borderColor: COLORS.borderActive,
+  },
+  cameraModeOption: {
+    minWidth: 38,
+    minHeight: 36,
+    paddingHorizontal: 10,
+    borderRadius: RADII.xs,
+    borderWidth: 1,
+    borderColor: 'transparent',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cameraModeOptionActive: {
+    backgroundColor: 'rgba(245, 158, 11, 0.22)',
+    borderColor: COLORS.playerBorder,
+  },
+  cameraModeOptionPressed: {
+    backgroundColor: 'rgba(26, 35, 50, 0.92)',
+  },
+  cameraModeOptionText: {
+    fontFamily: FONT_FAMILIES.mono.semiBold,
+    fontWeight: FONT_WEIGHTS.semiBold,
+    fontSize: TYPOGRAPHY.sizes.xs,
+    letterSpacing: 1,
+    color: COLORS.textSecondary,
+    includeFontPadding: false,
+  },
+  cameraModeOptionTextActive: {
+    color: COLORS.playerGlow,
+  },
+  weaponHudOverlay: {
+    position: 'absolute',
+    zIndex: 20,
+    alignItems: 'flex-end',
+    gap: SPACING[2],
+  },
+  weaponFeedbackBadge: {
+    paddingHorizontal: SPACING[2],
+    paddingVertical: 4,
+    borderRadius: RADII.xs,
+    backgroundColor: 'rgba(28, 12, 18, 0.88)',
+    borderWidth: 1,
+    borderColor: COLORS.warningBorder,
+  },
+  weaponFeedbackText: {
+    fontFamily: FONT_FAMILIES.mono.bold,
+    fontWeight: FONT_WEIGHTS.bold,
+    fontSize: 10,
+    letterSpacing: 1,
+    color: COLORS.playerGlow,
+    includeFontPadding: false,
+  },
+  weaponActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING[2],
+  },
+  weaponActionButton: {
+    minWidth: 54,
+    minHeight: 44,
+    paddingHorizontal: SPACING[3],
+    paddingVertical: 8,
+    borderRadius: RADII.sm,
+    backgroundColor: 'rgba(13, 18, 28, 0.82)',
+    borderWidth: 1,
+    borderColor: COLORS.borderActive,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  weaponActionButtonActive: {
+    backgroundColor: 'rgba(245, 158, 11, 0.24)',
+    borderColor: COLORS.player,
+  },
+  weaponReloadButton: {
+    minWidth: 68,
+  },
+  weaponReloadButtonReady: {
+    backgroundColor: 'rgba(245, 158, 11, 0.18)',
+    borderColor: COLORS.playerBorder,
+  },
+  weaponFireButtonReady: {
+    minWidth: 58,
+    backgroundColor: 'rgba(244, 63, 94, 0.24)',
+    borderColor: COLORS.danger,
+  },
+  weaponActionButtonDimmed: {
+    minWidth: 58,
+    backgroundColor: 'rgba(13, 18, 28, 0.65)',
+    borderColor: COLORS.borderStone,
+  },
+  weaponActionButtonDisabled: {
+    opacity: 0.48,
+  },
+  weaponButtonPressed: {
+    backgroundColor: 'rgba(26, 35, 50, 0.94)',
+  },
+  weaponActionLabel: {
+    fontFamily: FONT_FAMILIES.mono.semiBold,
+    fontWeight: FONT_WEIGHTS.semiBold,
+    fontSize: 11,
+    letterSpacing: 1,
+    color: COLORS.textSecondary,
+    includeFontPadding: false,
+  },
+  weaponActionLabelActive: {
+    color: COLORS.playerGlow,
+  },
+  weaponFireLabelReady: {
+    color: COLORS.dangerText,
+  },
+  weaponEquipButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING[2],
+    minHeight: 44,
+    paddingHorizontal: SPACING[3],
+    paddingVertical: 8,
+    borderRadius: RADII.sm,
+    backgroundColor: 'rgba(13, 18, 28, 0.82)',
+    borderWidth: 1,
+    borderColor: COLORS.borderActive,
+  },
+  weaponEquipButtonActive: {
+    backgroundColor: 'rgba(245, 158, 11, 0.2)',
+    borderColor: COLORS.player,
+  },
+  weaponEquipName: {
+    fontFamily: FONT_FAMILIES.mono.semiBold,
+    fontWeight: FONT_WEIGHTS.semiBold,
+    fontSize: TYPOGRAPHY.sizes.xs,
+    letterSpacing: 1.1,
+    color: COLORS.textSecondary,
+    includeFontPadding: false,
+  },
+  weaponAmmoBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: RADII.xs,
+    backgroundColor: 'rgba(241, 245, 249, 0.1)',
+  },
+  weaponAmmoBadgeEmpty: {
+    backgroundColor: 'rgba(244, 63, 94, 0.2)',
+  },
+  weaponAmmoText: {
+    fontFamily: FONT_FAMILIES.mono.bold,
+    fontWeight: FONT_WEIGHTS.bold,
+    fontSize: 11,
+    letterSpacing: 0.8,
+    color: COLORS.textPrimary,
+    includeFontPadding: false,
+  },
+  weaponAmmoTextEmpty: {
+    color: COLORS.dangerHover,
   },
 });

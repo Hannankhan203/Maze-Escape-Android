@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { CELL_TYPES } from '../generation/mazeConfig';
-import { CELL_SIZE, gridToWorld } from '../world/worldCoords';
+import { gridToWorld } from '../world/worldCoords';
 import { buildMazeMeshes, disposeMazeGroup } from './buildMazeMeshes';
 import {
   applyEnvironmentConfig,
@@ -52,6 +52,15 @@ import {
   DEFAULT_RENDER_QUALITY_PRESET,
   resolveRenderConfig,
 } from './renderConfig';
+import { FirstPersonWeaponRig } from './FirstPersonWeaponRig';
+import {
+  FLARE_PROJECTILE_GRAVITY,
+  FLARE_PROJECTILE_MAX_DISTANCE,
+  FLARE_PROJECTILE_MAX_LIFETIME_SEC,
+  FLARE_PROJECTILE_RADIUS,
+  FLARE_PROJECTILE_SPEED,
+  traceMazeEnvironmentRay,
+} from '../mechanics/flareGunConfig';
 
 /**
  * Production native 3D underground facility maze scene builder for THE ABYSS Android.
@@ -348,6 +357,242 @@ function createMazeSceneController({
     return lightingFocusWorldPos;
   };
 
+  const initialPlayerX = Number.isFinite(parts.playerGroup?.position?.x)
+    ? parts.playerGroup.position.x
+    : 0;
+  const initialPlayerY = Number.isFinite(parts.playerGroup?.position?.y)
+    ? parts.playerGroup.position.y
+    : 0;
+  const initialPlayerZ = Number.isFinite(parts.playerGroup?.position?.z)
+    ? parts.playerGroup.position.z
+    : 0;
+  const initialPlayerYaw = Number.isFinite(parts.playerGroup?.rotation?.y)
+    ? parts.playerGroup.rotation.y
+    : playerOrientation?.yaw ?? 0;
+
+  // Single reusable flashlight rig / SpotLight pair owned by the scene controller.
+  // Initialized hidden (`visible = false`) and shadowless (`castShadow = false`)
+  // since Android has no user flashlight toggle yet; NativeSceneSession re-parents
+  // `spotlight` + `spotlightTarget` between `camera` (1P) and `flashlightRig` (3P).
+  const flashlightRig = new THREE.Group();
+  flashlightRig.name = 'maze-player-flashlight-rig';
+  flashlightRig.rotation.order = 'YXZ';
+  flashlightRig.position.set(initialPlayerX, initialPlayerY + 1.35, initialPlayerZ);
+  flashlightRig.rotation.set(0, initialPlayerYaw, 0);
+
+  const spotlight = new THREE.SpotLight(
+    0xfff9e6,
+    11.5,
+    48,
+    Math.PI * 0.31,
+    0.62,
+    1.35
+  );
+  spotlight.name = 'maze-player-flashlight';
+  spotlight.castShadow = false;
+  spotlight.visible = false;
+  spotlight.position.set(0, 0, 0);
+
+  const spotlightTarget = new THREE.Object3D();
+  spotlightTarget.name = 'maze-player-flashlight-target';
+  spotlightTarget.position.set(0, 0, -12);
+  spotlight.target = spotlightTarget;
+
+  flashlightRig.add(spotlight);
+  flashlightRig.add(spotlightTarget);
+  root.add(flashlightRig);
+
+  // Reusable camera-space first-person weapon & arms rig (mounted to camera by NativeSceneSession)
+  const fpWeaponRig = new FirstPersonWeaponRig({
+    qualityPreset: activeQualityPreset,
+  });
+
+  // Pooled flare projectile visuals (zero per-frame heap allocations)
+  const MAX_FLARE_PROJECTILES = 6;
+  const FLARE_IMPACT_LINGER_SEC = 0.28;
+  const flareCoreGeo = new THREE.SphereGeometry(0.055, 8, 6);
+  const flareHaloGeo = new THREE.SphereGeometry(0.115, 8, 6);
+  const flareCoreMat = new THREE.MeshBasicMaterial({ color: 0xffd7a3 });
+  const flareHaloMat = new THREE.MeshBasicMaterial({
+    color: 0xff5a1f,
+    transparent: true,
+    opacity: 0.65,
+    depthWrite: false,
+  });
+  const projectileRoot = new THREE.Group();
+  projectileRoot.name = 'maze-flare-projectiles';
+  root.add(projectileRoot);
+
+  const flarePointLight = new THREE.PointLight(0xff7733, 3.2, 11, 1.8);
+  flarePointLight.name = 'maze-flare-projectile-light';
+  flarePointLight.castShadow = false;
+  flarePointLight.visible = false;
+  projectileRoot.add(flarePointLight);
+
+  const projectilePool = [];
+  for (let i = 0; i < MAX_FLARE_PROJECTILES; i += 1) {
+    const group = new THREE.Group();
+    group.name = `flare-projectile-${i}`;
+    group.visible = false;
+
+    const coreMesh = new THREE.Mesh(flareCoreGeo, flareCoreMat);
+    coreMesh.name = `flare-projectile-core-${i}`;
+    coreMesh.castShadow = false;
+    coreMesh.receiveShadow = false;
+    group.add(coreMesh);
+
+    const haloMesh = new THREE.Mesh(flareHaloGeo, flareHaloMat);
+    haloMesh.name = `flare-projectile-halo-${i}`;
+    haloMesh.castShadow = false;
+    haloMesh.receiveShadow = false;
+    group.add(haloMesh);
+
+    projectileRoot.add(group);
+    projectilePool.push({
+      active: false,
+      impacted: false,
+      age: 0,
+      linger: 0,
+      distance: 0,
+      group,
+      pos: new THREE.Vector3(),
+      vel: new THREE.Vector3(),
+    });
+  }
+  const projDirScratch = new THREE.Vector3();
+  const projRayHitScratch = {
+    hit: false,
+    distance: 0,
+    hitType: null,
+    x: 0,
+    y: 0,
+    z: 0,
+    nx: 0,
+    ny: 0,
+    nz: 0,
+  };
+  const activeMaze = mazeSceneData?.maze ?? null;
+
+  const spawnFlareProjectile = ({
+    origin,
+    direction,
+    speed = FLARE_PROJECTILE_SPEED,
+  } = {}) => {
+    if (disposed || !origin || !direction) return false;
+    let slot = null;
+    for (let i = 0; i < projectilePool.length; i += 1) {
+      if (!projectilePool[i].active) {
+        slot = projectilePool[i];
+        break;
+      }
+    }
+    if (!slot) {
+      // Recycle oldest active projectile slot cleanly without allocating
+      slot = projectilePool[0];
+      for (let i = 1; i < projectilePool.length; i += 1) {
+        if (projectilePool[i].age > slot.age) {
+          slot = projectilePool[i];
+        }
+      }
+    }
+    projDirScratch
+      .set(direction.x || 0, direction.y || 0, direction.z || -1)
+      .normalize();
+    const launchSpeed =
+      Number.isFinite(speed) && speed > 0 ? speed : FLARE_PROJECTILE_SPEED;
+
+    slot.active = true;
+    slot.impacted = false;
+    slot.age = 0;
+    slot.linger = 0;
+    slot.distance = 0;
+    slot.pos.set(origin.x, origin.y, origin.z);
+    slot.vel.copy(projDirScratch).multiplyScalar(launchSpeed);
+    slot.group.position.copy(slot.pos);
+    slot.group.scale.setScalar(1);
+    slot.group.visible = true;
+    return true;
+  };
+
+  const stepFlareProjectiles = (dt) => {
+    const allowDynamicLight = (activeConfig?.environment?.maxDynamicLights || 0) > 0;
+    let newestSlot = null;
+    let newestAge = Infinity;
+
+    for (let i = 0; i < projectilePool.length; i += 1) {
+      const slot = projectilePool[i];
+      if (!slot.active) continue;
+
+      slot.age += dt;
+      if (slot.impacted) {
+        slot.linger += dt;
+        if (slot.linger >= FLARE_IMPACT_LINGER_SEC) {
+          slot.active = false;
+          slot.group.visible = false;
+          continue;
+        }
+        const fadeScale = Math.max(0.15, 1 - slot.linger / FLARE_IMPACT_LINGER_SEC);
+        slot.group.scale.setScalar(fadeScale);
+      } else {
+        if (
+          slot.age >= FLARE_PROJECTILE_MAX_LIFETIME_SEC ||
+          slot.distance >= FLARE_PROJECTILE_MAX_DISTANCE
+        ) {
+          slot.active = false;
+          slot.group.visible = false;
+          continue;
+        }
+
+        if (dt > 0) {
+          slot.vel.y -= FLARE_PROJECTILE_GRAVITY * dt;
+          const stepDx = slot.vel.x * dt;
+          const stepDy = slot.vel.y * dt;
+          const stepDz = slot.vel.z * dt;
+          const stepLen = Math.hypot(stepDx, stepDy, stepDz);
+
+          if (stepLen > 1e-6) {
+            projDirScratch.set(stepDx / stepLen, stepDy / stepLen, stepDz / stepLen);
+            const hit = traceMazeEnvironmentRay(
+              slot.pos,
+              projDirScratch,
+              stepLen,
+              activeMaze,
+              FLARE_PROJECTILE_RADIUS,
+              projRayHitScratch
+            );
+            if (hit) {
+              slot.pos.set(hit.x, hit.y, hit.z);
+              slot.distance += hit.distance;
+              slot.impacted = true;
+              slot.linger = 0;
+            } else {
+              slot.pos.x += stepDx;
+              slot.pos.y += stepDy;
+              slot.pos.z += stepDz;
+              slot.distance += stepLen;
+            }
+          }
+          slot.group.position.copy(slot.pos);
+        }
+      }
+
+      if (slot.active && slot.age < newestAge) {
+        newestAge = slot.age;
+        newestSlot = slot;
+      }
+    }
+
+    if (allowDynamicLight && newestSlot) {
+      flarePointLight.position.copy(newestSlot.pos);
+      flarePointLight.intensity = newestSlot.impacted
+        ? Math.max(0, 3.2 * (1 - newestSlot.linger / FLARE_IMPACT_LINGER_SEC))
+        : 3.2;
+      flarePointLight.visible = true;
+    } else {
+      flarePointLight.visible = false;
+    }
+  };
+
   scene.add(root);
 
   const syncAllSubsystemsToConfig = (nextConfig, activeRenderer = null) => {
@@ -392,12 +637,19 @@ function createMazeSceneController({
       if (parts.playerGroup) {
         syncPlayerQuality(parts.playerGroup, nextPreset);
       }
+      if (fpWeaponRig && !fpWeaponRig.isDisposed) {
+        fpWeaponRig.syncQualityPreset(nextPreset);
+      }
       // Dispose previous quality-tier DataTextures once all materials have
       // rebound to nextPreset so switching presets never stacks GPU memory.
       pruneUnusedMazeSurfacePools(nextPreset);
       pruneUnusedCeilingVentPools(nextPreset);
       pruneUnusedElevatorSceneryPools(nextPreset);
       pruneUnusedPlayerTexturePools(nextPreset);
+    }
+
+    if ((activeConfig?.environment?.maxDynamicLights || 0) <= 0) {
+      flarePointLight.visible = false;
     }
 
     if (activeRenderer) {
@@ -415,6 +667,25 @@ function createMazeSceneController({
     ceilingVentsGroup: parts.ceilingVentsGroup,
     ceilingLightsGroup: parts.ceilingLightsGroup,
     playerGroup: parts.playerGroup,
+    flashlightRig,
+    spotlight,
+    spotlightTarget,
+    fpWeaponRig,
+    spawnFlareProjectile,
+    getActiveProjectileCount() {
+      let count = 0;
+      for (let i = 0; i < projectilePool.length; i += 1) {
+        if (projectilePool[i].active) count += 1;
+      }
+      return count;
+    },
+    clearProjectiles() {
+      for (let i = 0; i < projectilePool.length; i += 1) {
+        projectilePool[i].active = false;
+        projectilePool[i].group.visible = false;
+      }
+      flarePointLight.visible = false;
+    },
     playerAnimator,
     mazeSceneData,
     shaftCutouts,
@@ -437,9 +708,10 @@ function createMazeSceneController({
       if (disposed || !playerAnimator || playerAnimator.isDisposed) return;
       playerAnimator.reset();
     },
-    update(_deltaSec, elapsedSec, frameOptions = {}) {
+    update(deltaSec, elapsedSec, frameOptions = {}) {
       if (disposed || frameOptions.paused) return;
 
+      const dt = Number.isFinite(deltaSec) && deltaSec > 0 ? Math.min(deltaSec, 0.1) : 0;
       const reducedMotion = Boolean(
         frameOptions.reducedMotion ?? activeConfig.reducedMotion
       );
@@ -451,6 +723,8 @@ function createMazeSceneController({
         frameOptions.playerPosition,
         frameOptions.cameraPosition
       );
+
+      stepFlareProjectiles(dt);
 
       if (parts.ceilingLightsGroup) {
         stepCeilingLights(parts.ceilingLightsGroup, elapsedSec, {
@@ -473,6 +747,60 @@ function createMazeSceneController({
     dispose() {
       if (disposed) return;
       disposed = true;
+
+      if (spotlight) {
+        if (spotlight.parent && typeof spotlight.parent.remove === 'function') {
+          spotlight.parent.remove(spotlight);
+        }
+        try {
+          spotlight.dispose?.();
+        } catch {
+          // Ignore spotlight teardown errors.
+        }
+      }
+      if (
+        spotlightTarget &&
+        spotlightTarget.parent &&
+        typeof spotlightTarget.parent.remove === 'function'
+      ) {
+        spotlightTarget.parent.remove(spotlightTarget);
+      }
+      if (flashlightRig) {
+        if (
+          flashlightRig.parent &&
+          typeof flashlightRig.parent.remove === 'function'
+        ) {
+          flashlightRig.parent.remove(flashlightRig);
+        }
+        flashlightRig.clear?.();
+      }
+
+      if (fpWeaponRig && !fpWeaponRig.isDisposed) {
+        try {
+          fpWeaponRig.dispose();
+        } catch {
+          // Ignore FP weapon rig teardown errors.
+        }
+      }
+
+      for (let i = 0; i < projectilePool.length; i += 1) {
+        projectilePool[i].active = false;
+        projectilePool[i].group?.clear?.();
+      }
+      projectilePool.length = 0;
+      try {
+        flarePointLight?.dispose?.();
+      } catch {
+        // Ignore flare point light teardown errors.
+      }
+      flareCoreGeo?.dispose?.();
+      flareHaloGeo?.dispose?.();
+      flareCoreMat?.dispose?.();
+      flareHaloMat?.dispose?.();
+      if (projectileRoot?.parent) {
+        projectileRoot.parent.remove(projectileRoot);
+      }
+      projectileRoot?.clear?.();
 
       if (playerAnimator && !playerAnimator.isDisposed) {
         try {

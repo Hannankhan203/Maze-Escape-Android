@@ -45,6 +45,13 @@ export const CAMERA_DEFAULTS = Object.freeze({
   maxAdaptiveFov: 84,
 });
 
+export const CAMERA_MODES = Object.freeze({
+  FIRST_PERSON: 'first-person',
+  THIRD_PERSON: 'third-person',
+});
+
+export const DEFAULT_CAMERA_MODE = CAMERA_MODES.THIRD_PERSON;
+
 export const THIRD_PERSON_CAMERA_DISTANCES = Object.freeze({
   close: 2.4,
   medium: 4.2,
@@ -62,6 +69,7 @@ export const DEFAULT_THIRD_PERSON_CAMERA_MODE =
   THIRD_PERSON_CAMERA_MODES.FREE_LOOK;
 
 export const CAMERA_RIG_DEFAULTS = Object.freeze({
+  mode: DEFAULT_CAMERA_MODE,
   thirdPersonMode: DEFAULT_THIRD_PERSON_CAMERA_MODE,
   distancePreset: DEFAULT_THIRD_PERSON_CAMERA_DISTANCE,
   followDistance: THIRD_PERSON_CAMERA_DISTANCES.medium,
@@ -70,6 +78,14 @@ export const CAMERA_RIG_DEFAULTS = Object.freeze({
   lookAheadDistance: 6.0,
   minOrbitDistance: 0.55,
   targetHeight: 1.05,
+  eyeHeight: 1.65,
+  firstPersonForwardOffset: 0.095,
+  firstPersonSettleDuration: 0.12,
+  firstPersonVerticalSmoothing: 24,
+  firstPersonMaxVerticalLag: 0.035,
+  modeTransitionDuration: 0.35,
+  firstPersonMinPitch: -Math.PI / 2.2,
+  firstPersonMaxPitch: Math.PI / 2.2,
   minPitchDeg: -55,
   maxPitchDeg: 65,
   minPitch: (-55 * Math.PI) / 180,
@@ -237,6 +253,19 @@ export function normalizeQualityPreset(preset) {
   return DEFAULT_RENDER_QUALITY_PRESET;
 }
 
+export function normalizeCameraMode(
+  mode,
+  fallback = DEFAULT_CAMERA_MODE
+) {
+  if (
+    mode === CAMERA_MODES.FIRST_PERSON ||
+    mode === CAMERA_MODES.THIRD_PERSON
+  ) {
+    return mode;
+  }
+  return fallback;
+}
+
 export function normalizeThirdPersonCameraMode(
   mode,
   fallback = DEFAULT_THIRD_PERSON_CAMERA_MODE
@@ -360,6 +389,10 @@ export function resolveRenderConfig(options = {}) {
   )
     ? rawDistancePreset
     : DEFAULT_THIRD_PERSON_CAMERA_DISTANCE;
+  const mode = normalizeCameraMode(
+    options.cameraMode ?? options.mode ?? options.cameraRig?.mode,
+    CAMERA_RIG_DEFAULTS.mode
+  );
   const thirdPersonMode = normalizeThirdPersonCameraMode(
     options.thirdPersonMode ??
       options.thirdPersonCameraMode ??
@@ -390,6 +423,7 @@ export function resolveRenderConfig(options = {}) {
     }),
     cameraRig: Object.freeze({
       ...CAMERA_RIG_DEFAULTS,
+      mode,
       thirdPersonMode,
       distancePreset,
       followDistance: THIRD_PERSON_CAMERA_DISTANCES[distancePreset],

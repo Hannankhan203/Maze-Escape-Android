@@ -1,1098 +1,1060 @@
-import * as THREE from 'three';
-import { createExpoWebGLRenderer } from './glRendererAdapter';
-import { buildMazeScene, buildMazeSceneAsync } from './buildMazeScene';
-import { CameraRig } from './CameraRig';
+import React, {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
-  PLAYER_ROTATION_MODES,
-  PlayerController,
-} from './PlayerController';
+  AppState,
+  Platform,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { GLView } from 'expo-gl';
+import Button from '../common/Button';
+import { NativeSceneSession } from '../../game/three/NativeSceneSession';
 import {
-  THIRD_PERSON_CAMERA_MODES,
-  computeAdaptiveFov,
+  CAMERA_RIG_DEFAULTS,
+  DEFAULT_RENDER_QUALITY_PRESET,
+  RENDERER_DEFAULTS,
   resolveRenderConfig,
-} from './renderConfig';
-import { acquireSharedPools, releaseSharedPools } from './sharedResources';
-import { createMazeSceneData } from '../world/mazeSceneModel';
+} from '../../game/three/renderConfig';
+import { createMazeSceneData } from '../../game/world/mazeSceneModel';
 import {
-  buildStaminaHudSnapshot,
-  shouldPublishStaminaHudSnapshot,
-} from './staminaHudUtils';
+  COLORS,
+  FONT_FAMILIES,
+  FONT_WEIGHTS,
+  RADII,
+  SPACING,
+  TYPOGRAPHY,
+} from '../../theme/tokens';
+import {
+  extractTouchPoint,
+  findTouchByIdentifier,
+  RIGHT_LOOK_REGION_LEFT_RATIO,
+} from './touchControlUtils';
 
-function getNowMs() {
-  if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
-    return performance.now();
-  }
-  return Date.now();
-}
+const MAX_AUTO_CONTEXT_RECOVERIES = 1;
 
-function clampInputAxis(value) {
-  const num = Number(value);
-  if (!Number.isFinite(num)) return 0;
-  return num < -1 ? -1 : num > 1 ? 1 : num;
+function clampAxis(value) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return 0;
+  return numeric < -1 ? -1 : numeric > 1 ? 1 : numeric;
 }
 
 /**
- * Imperative native Three.js scene and render-loop session controller.
+ * Native Expo GLView + Three.js gameplay viewport component.
  *
- * Guarantees:
- * - Single active renderer and single requestAnimationFrame loop.
- * - Strict frame order: input -> basis -> PlayerController -> optional animation
- *   -> CameraRig -> scene subsystems -> render.
- * - Zero rendering or movement after disposal, while paused, or on context loss.
- * - Safe frame-delta clamping across app foreground/background pauses.
- * - Accurate surface sizing and camera aspect synchronization.
- * - Deterministic, idempotent disposal of all owned Three.js resources.
+ * Responsibilities:
+ * - Mounts a single native GLView surface sized to its container.
+ * - Creates and owns one NativeSceneSession per GL context.
+ * - Exposes a non-re-rendering ref/imperative bridge for gameplay movement input
+ *   and player/camera state inspection.
+ * - Preserves player & camera state across WebGL context loss and scene rebuilds.
+ * - Handles layout resize, AppState foreground/background transitions,
+ *   external pause state, and GL context loss cleanly.
+ * - Guarantees deterministic disposal on unmount or context replacement.
  */
-export class NativeSceneSession {
-  constructor({
-    gl,
-    renderConfig,
-    mazeSceneData = null,
+const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
+  {
+    renderConfig: renderConfigInput = null,
+    mazeSceneData: mazeSceneDataInput = null,
     mazeOptions = null,
-    layoutWidth = 0,
-    layoutHeight = 0,
-    sceneBuilder = buildMazeScene,
-    asyncSceneBuilder = buildMazeSceneAsync,
-    deferSceneBuild = false,
-    initialSnapshot = null,
-    movementInputRef = null,
-    inputSource = null,
+    movementInputRef: externalMovementInputRef = null,
+    isPaused = false,
+    isInteractionDisabled = false,
+    externalTouchCoordinator = false,
+    onLookRegionLayout = null,
     onStaminaChange = null,
-    onFirstFrame = null,
+    onWeaponStateChange = null,
+    onWeaponFeedback = null,
+    onReady = null,
+    onMovementBridgeReady = null,
     onContextLost = null,
     onError = null,
-  }) {
-    this._config = resolveRenderConfig(renderConfig);
-    this._mazeSceneData =
-      mazeSceneData && typeof mazeSceneData === 'object' && mazeSceneData.maze
-        ? mazeSceneData
-        : createMazeSceneData(mazeOptions || { level: 1 });
-    this._layoutWidth = layoutWidth;
-    this._layoutHeight = layoutHeight;
-    this._sceneBuilder = sceneBuilder;
-    this._asyncSceneBuilder = asyncSceneBuilder;
-    this._onStaminaChange =
-      typeof onStaminaChange === 'function' ? onStaminaChange : null;
-    this._onFirstFrame = onFirstFrame;
-    this._onContextLost = onContextLost;
-    this._onError = onError;
+    onExitToMenu = null,
+  },
+  ref
+) {
+  const resolvedConfig = useMemo(
+    () =>
+      resolveRenderConfig(
+        renderConfigInput || { qualityPreset: DEFAULT_RENDER_QUALITY_PRESET }
+      ),
+    [renderConfigInput]
+  );
 
-    this._rafId = null;
-    this._running = false;
-    this._paused = false;
-    this._disposed = false;
-    this._contextLost = false;
-    this._hasRenderedFirstFrame = false;
-    this._isSceneInitialized = false;
-    this._initPromise = null;
+  // If no pre-built maze scene model was injected by GameplayScreen, generate
+  // one lazily on mount so re-renders, resizes, settings changes, and GL
+  // context recovery never duplicate maze generation.
+  const [fallbackMazeSceneData] = useState(() =>
+    mazeSceneDataInput ? null : createMazeSceneData(mazeOptions || { level: 1 })
+  );
+  const activeMazeSceneData = mazeSceneDataInput || fallbackMazeSceneData;
 
-    this._lastFrameTimeMs = 0;
-    this._elapsedSec = 0;
-    this._lastGlDrawingBufferWidth =
-      Number.isFinite(gl?.drawingBufferWidth) ? gl.drawingBufferWidth : 0;
-    this._lastGlDrawingBufferHeight =
-      Number.isFinite(gl?.drawingBufferHeight) ? gl.drawingBufferHeight : 0;
+  const [surfaceKey, setSurfaceKey] = useState(0);
+  const [viewportError, setViewportError] = useState(null);
+  const [isAppActive, setIsAppActive] = useState(
+    () => !AppState.currentState || AppState.currentState === 'active'
+  );
 
-    this._adapter = createExpoWebGLRenderer({
-      gl,
-      renderConfig: this._config,
-      layoutWidth,
-      layoutHeight,
-    });
+  const isMountedRef = useRef(true);
+  const sessionRef = useRef(null);
+  const persistedStateRef = useRef(null);
+  const internalMovementInputRef = useRef({
+    forward: 0,
+    strafe: 0,
+    sprint: false,
+  });
+  const activeMovementInputRef =
+    externalMovementInputRef && typeof externalMovementInputRef === 'object'
+      ? externalMovementInputRef
+      : internalMovementInputRef;
+  const movementInputRefHandle = useRef(activeMovementInputRef);
+  movementInputRefHandle.current = activeMovementInputRef;
 
-    this._scene = new THREE.Scene();
+  const layoutSizeRef = useRef({ width: 0, height: 0 });
+  const configRef = useRef(resolvedConfig);
+  const mazeSceneDataRef = useRef(activeMazeSceneData);
+  const effectivePausedRef = useRef(Boolean(isPaused || !isAppActive));
+  const interactionBlockedRef = useRef(
+    Boolean(isPaused || !isAppActive || isInteractionDisabled)
+  );
+  const autoRecoveryCountRef = useRef(0);
+  const initTokenRef = useRef(0);
+  const onReadyRef = useRef(onReady);
+  const onErrorRef = useRef(onError);
+  const onContextLostRef = useRef(onContextLost);
+  const onMovementBridgeReadyRef = useRef(onMovementBridgeReady);
+  const onLookRegionLayoutRef = useRef(onLookRegionLayout);
+  const onStaminaChangeRef = useRef(onStaminaChange);
+  const onWeaponStateChangeRef = useRef(onWeaponStateChange);
+  const onWeaponFeedbackRef = useRef(onWeaponFeedback);
+  const lookRegionBoundsRef = useRef(null);
+  const gestureRef = useRef({
+    activeTouchId: null,
+    slopExceeded: false,
+    anchorX: 0,
+    anchorY: 0,
+    lastX: 0,
+    lastY: 0,
+  });
 
-    const initialAspect = this._adapter.initialMetrics.aspect || 16 / 9;
-    this._camera = new THREE.PerspectiveCamera(
-      computeAdaptiveFov(this._config.camera.fov, initialAspect),
-      initialAspect,
-      this._config.camera.near,
-      this._config.camera.far
-    );
+  configRef.current = resolvedConfig;
+  mazeSceneDataRef.current = activeMazeSceneData;
+  onReadyRef.current = onReady;
+  onErrorRef.current = onError;
+  onContextLostRef.current = onContextLost;
+  onMovementBridgeReadyRef.current = onMovementBridgeReady;
+  onLookRegionLayoutRef.current = onLookRegionLayout;
+  onStaminaChangeRef.current = onStaminaChange;
+  onWeaponStateChangeRef.current = onWeaponStateChange;
+  onWeaponFeedbackRef.current = onWeaponFeedback;
 
-    this._sharedPoolAcquired = false;
-    acquireSharedPools(this);
-    this._sharedPoolAcquired = true;
+  const effectivePaused = Boolean(isPaused || !isAppActive);
+  const interactionBlocked = Boolean(effectivePaused || isInteractionDisabled);
+  effectivePausedRef.current = effectivePaused;
+  interactionBlockedRef.current = interactionBlocked;
 
-    this._sceneModule = null;
-    this._cameraRig = null;
-    this._playerController = null;
-    this._movementInputRef =
-      movementInputRef && typeof movementInputRef === 'object'
-        ? movementInputRef
-        : null;
-    this._inputSource = typeof inputSource === 'function' ? inputSource : null;
-    this._movementInput = { forward: 0, strafe: 0, sprint: false };
-    this._movementInputScratch = { forward: 0, strafe: 0, sprint: false };
-    this._movementBasisScratch = {
-      forward: { x: 0, z: -1 },
-      right: { x: 1, z: 0 },
-      targetYaw: 0,
-    };
-    this._playerPosScratch = { x: 0, y: 0, z: 0 };
-    this._animMotionScratch = {
-      moved: false,
-      actualSpeed: 0,
-      isSprinting: false,
-      walkSpeed: 5.5,
-      sprintSpeed: 9.0,
-    };
-    this._staminaCandidateScratch = buildStaminaHudSnapshot(null, 100);
-    this._lastPublishedStamina = null;
-    this._lastStaminaPublishMs = 0;
-    this._cachedPersistenceSnapshot =
-      initialSnapshot && typeof initialSnapshot === 'object'
-        ? initialSnapshot
-        : null;
+  const resetCameraGesture = useCallback(() => {
+    gestureRef.current.activeTouchId = null;
+    gestureRef.current.slopExceeded = false;
+    gestureRef.current.anchorX = 0;
+    gestureRef.current.anchorY = 0;
+    gestureRef.current.lastX = 0;
+    gestureRef.current.lastY = 0;
+  }, []);
 
-    this._tick = this._tick.bind(this);
-
-    if (!deferSceneBuild) {
-      try {
-        const sceneModule = this._sceneBuilder(
-          this._scene,
-          this._config,
-          this._mazeSceneData,
-          { renderer: this._adapter.renderer }
-        );
-        this._attachBuiltScene(sceneModule);
-      } catch (error) {
-        this._cleanupFailedInitialization();
-        throw error;
+  const resetMovementInput = useCallback(() => {
+    const inputHolder = movementInputRefHandle.current;
+    if (inputHolder && typeof inputHolder === 'object') {
+      if (!inputHolder.current || typeof inputHolder.current !== 'object') {
+        inputHolder.current = { forward: 0, strafe: 0, sprint: false };
+      } else {
+        inputHolder.current.forward = 0;
+        inputHolder.current.strafe = 0;
+        inputHolder.current.sprint = false;
       }
     }
-  }
 
-  _cleanupFailedInitialization() {
-    if (this._playerController) {
-      this._playerController.dispose();
-      this._playerController = null;
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      activeSession.resetMovementInput();
     }
-    if (this._adapter) {
-      this._adapter.dispose();
-      this._adapter = null;
-    }
-    if (this._scene) {
-      this._scene.clear();
-      this._scene = null;
-    }
-    this._camera = null;
-    this._sceneModule = null;
-    this._cameraRig = null;
-    this._isSceneInitialized = false;
-    if (this._sharedPoolAcquired) {
-      this._sharedPoolAcquired = false;
-      releaseSharedPools(this);
-    }
-  }
+  }, []);
 
-  _resolveRotationModeForCamera(thirdPersonMode) {
-    return thirdPersonMode === THIRD_PERSON_CAMERA_MODES.CHARACTER_FOLLOW
-      ? PLAYER_ROTATION_MODES.FOLLOW
-      : PLAYER_ROTATION_MODES.FREE_LOOK;
-  }
-
-  _attachBuiltScene(sceneModule) {
-    this._sceneModule = sceneModule;
-
-    const rotationMode = this._resolveRotationModeForCamera(
-      this._config.cameraRig.thirdPersonMode
-    );
-
-    this._playerController = new PlayerController(
-      this._sceneModule?.playerGroup || null,
-      this._mazeSceneData?.maze ?? null,
-      {
-        rotationMode,
-        maxDeltaSec: this._config.frameLoop.maxDeltaSec,
+  const setMovementInput = useCallback(
+    (nextInput = null) => {
+      if (interactionBlockedRef.current || !nextInput || typeof nextInput !== 'object') {
+        resetMovementInput();
+        return false;
       }
-    );
 
-    const snapshot = this._cachedPersistenceSnapshot;
-    if (snapshot?.player) {
-      this._playerController.restoreSnapshot(snapshot.player);
-    }
+      const forward = clampAxis(nextInput.forward);
+      const strafe = clampAxis(nextInput.strafe);
+      const sprint = Boolean(nextInput.sprint);
 
-    const playerPos = this._playerController.getPosition(this._playerPosScratch);
-    const playerAnchor =
-      this._sceneModule?.playerGroup?.position ||
-      (Number.isFinite(playerPos.x) ? playerPos : null) ||
-      this._sceneModule?.cameraPose?.playerAnchor ||
-      null;
-    const playerYaw = snapshot?.player
-      ? this._playerController.yaw
-      : this._sceneModule?.playerOrientation?.yaw ?? this._playerController.yaw;
-
-    this._cameraRig = new CameraRig(this._camera, {
-      maze: this._mazeSceneData?.maze ?? null,
-      playerPosition: playerAnchor,
-      playerYaw,
-      thirdPersonMode: this._config.cameraRig.thirdPersonMode,
-      distancePreset: this._config.cameraRig.distancePreset,
-      followDistance: this._config.cameraRig.followDistance,
-      followHeight: this._config.cameraRig.followHeight,
-      shoulderOffset: this._config.cameraRig.shoulderOffset,
-      lookAheadDistance: this._config.cameraRig.lookAheadDistance,
-      targetHeight: this._config.cameraRig.targetHeight,
-      minPitch: this._config.cameraRig.minPitch,
-      maxPitch: this._config.cameraRig.maxPitch,
-      positionSmoothing: this._config.cameraRig.positionSmoothing,
-      rotationSmoothing: this._config.cameraRig.rotationSmoothing,
-      distanceShrinkRate: this._config.cameraRig.distanceShrinkRate,
-      distanceExpandRate: this._config.cameraRig.distanceExpandRate,
-      cameraCollisionRadius: this._config.cameraRig.cameraCollisionRadius,
-      minFloorY: this._config.cameraRig.minFloorY,
-      maxCameraHeight: this._config.cameraRig.maxCameraHeight,
-      touchLookSensitivity: this._config.cameraRig.touchLookSensitivity,
-      invertY: this._config.cameraRig.invertY,
-      reducedMotion: this._config.reducedMotion,
-    });
-
-    if (snapshot?.camera) {
-      this._cameraRig.restoreState(snapshot.camera, { immediate: true });
-      this._playerController.setRotationMode(
-        this._resolveRotationModeForCamera(this._cameraRig.getThirdPersonMode())
-      );
-    } else if (this._sceneModule?.cameraPose?.position) {
-      const { position, lookAt } = this._sceneModule.cameraPose;
-      this._cameraRig.setInitialOrbitFromPose(position, lookAt, {
-        immediate: true,
-      });
-    } else {
-      this._cameraRig.snap();
-    }
-
-    if (
-      this._sceneModule &&
-      typeof this._sceneModule.resetPlayerAnimation === 'function'
-    ) {
-      this._sceneModule.resetPlayerAnimation();
-    }
-
-    this._cachedPersistenceSnapshot = null;
-    this._isSceneInitialized = true;
-    this._maybePublishStaminaHud(
-      this._playerController.getSnapshot(),
-      { force: true }
-    );
-  }
-
-  /**
-   * Cooperatively builds the 3D scene across yielded JS event-loop ticks so
-   * loading-screen timers and React state transitions continue smoothly on
-   * mobile Hermes runtimes.
-   */
-  async initializeAsync({ isCancelled = null } = {}) {
-    if (this._isSceneInitialized) {
-      return !this._disposed && !this._contextLost;
-    }
-    if (this._disposed || this._contextLost) {
-      return false;
-    }
-    if (this._initPromise) {
-      return this._initPromise;
-    }
-
-    const shouldCancel = () =>
-      Boolean(
-        this._disposed ||
-          this._contextLost ||
-          !this._adapter ||
-          !this._scene ||
-          (typeof isCancelled === 'function' && isCancelled())
-      );
-
-    this._initPromise = (async () => {
-      try {
-        const useAsyncBuilder =
-          typeof this._asyncSceneBuilder === 'function' &&
-          this._sceneBuilder === buildMazeScene;
-
-        const sceneModule = useAsyncBuilder
-          ? await this._asyncSceneBuilder(
-              this._scene,
-              this._config,
-              this._mazeSceneData,
-              {
-                renderer: this._adapter.renderer,
-                shouldCancel,
-              }
-            )
-          : this._sceneBuilder(
-              this._scene,
-              this._config,
-              this._mazeSceneData,
-              { renderer: this._adapter.renderer }
-            );
-
-        if (!sceneModule || shouldCancel()) {
-          if (sceneModule && typeof sceneModule.dispose === 'function') {
-            try {
-              sceneModule.dispose();
-            } catch {
-              // Ignore teardown errors on cancelled initialization.
-            }
-          }
-          return false;
+      const inputHolder = movementInputRefHandle.current;
+      if (inputHolder && typeof inputHolder === 'object') {
+        if (!inputHolder.current || typeof inputHolder.current !== 'object') {
+          inputHolder.current = { forward, strafe, sprint };
+        } else {
+          inputHolder.current.forward = forward;
+          inputHolder.current.strafe = strafe;
+          inputHolder.current.sprint = sprint;
         }
-
-        this._attachBuiltScene(sceneModule);
-        this._applySurfaceSize();
-        if (
-          this._sceneModule &&
-          typeof this._sceneModule.applyConfig === 'function'
-        ) {
-          this._sceneModule.applyConfig(this._config, {
-            renderer: !this._contextLost ? this._adapter?.renderer : null,
-          });
-        }
-        return true;
-      } catch (error) {
-        if (!this._disposed) {
-          this.dispose();
-        }
-        throw error;
-      } finally {
-        this._initPromise = null;
       }
-    })();
 
-    return this._initPromise;
-  }
-
-  get isSceneInitialized() {
-    return this._isSceneInitialized;
-  }
-
-  get isDisposed() {
-    return this._disposed;
-  }
-
-  get isPaused() {
-    return this._paused;
-  }
-
-  get mazeSceneData() {
-    return this._mazeSceneData;
-  }
-
-  get maze() {
-    return this._mazeSceneData?.maze ?? null;
-  }
-
-  get mazeMetadata() {
-    return this._mazeSceneData?.metadata ?? null;
-  }
-
-  get mazeWorld() {
-    return this._mazeSceneData?.world ?? null;
-  }
-
-  get cameraRig() {
-    return this._cameraRig;
-  }
-
-  get playerController() {
-    return this._playerController;
-  }
-
-  setInputSource(sourceOrRef) {
-    if (this._disposed) return;
-    if (typeof sourceOrRef === 'function') {
-      this._inputSource = sourceOrRef;
-      this._movementInputRef = null;
-    } else if (sourceOrRef && typeof sourceOrRef === 'object' && 'current' in sourceOrRef) {
-      this._movementInputRef = sourceOrRef;
-      this._inputSource = null;
-    } else {
-      this._inputSource = null;
-      this._movementInputRef = null;
-    }
-  }
-
-  setMovementInput(input = null) {
-    if (this._disposed || this._contextLost || this._paused || !input || typeof input !== 'object') {
-      if (this._paused && !this._disposed) {
-        this.resetMovementInput();
+      const activeSession = sessionRef.current;
+      if (activeSession && !activeSession.isDisposed) {
+        activeSession.setMovementInput({ forward, strafe, sprint });
       }
-      return false;
-    }
+      return true;
+    },
+    [resetMovementInput]
+  );
 
-    const forward = clampInputAxis(input.forward);
-    const strafe = clampInputAxis(input.strafe);
-    const sprint = Boolean(input.sprint);
-
-    this._movementInput.forward = forward;
-    this._movementInput.strafe = strafe;
-    this._movementInput.sprint = sprint;
-
-    if (this._movementInputRef?.current && typeof this._movementInputRef.current === 'object') {
-      this._movementInputRef.current.forward = forward;
-      this._movementInputRef.current.strafe = strafe;
-      this._movementInputRef.current.sprint = sprint;
-    }
-
-    return true;
-  }
-
-  getMovementInput() {
-    const current = this._readCurrentMovementInput();
+  const getMovementInput = useCallback(() => {
+    const current = movementInputRefHandle.current?.current;
     return {
-      forward: current.forward,
-      strafe: current.strafe,
-      sprint: current.sprint,
+      forward: clampAxis(current?.forward),
+      strafe: clampAxis(current?.strafe),
+      sprint: Boolean(current?.sprint),
     };
-  }
+  }, []);
 
-  resetMovementInput() {
-    this._movementInput.forward = 0;
-    this._movementInput.strafe = 0;
-    this._movementInput.sprint = false;
-
-    if (this._movementInputScratch) {
-      this._movementInputScratch.forward = 0;
-      this._movementInputScratch.strafe = 0;
-      this._movementInputScratch.sprint = false;
+  const getPlayerState = useCallback(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.getPlayerSnapshot();
     }
+    return persistedStateRef.current?.player || null;
+  }, []);
 
-    if (this._movementInputRef?.current && typeof this._movementInputRef.current === 'object') {
-      this._movementInputRef.current.forward = 0;
-      this._movementInputRef.current.strafe = 0;
-      this._movementInputRef.current.sprint = false;
+  const getCameraState = useCallback(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.getCameraOrbitState();
     }
+    return persistedStateRef.current?.camera || null;
+  }, []);
 
-    if (this._playerController && !this._playerController.isDisposed) {
-      this._playerController.resetInput();
+  const setCameraMode = useCallback((mode, options = {}) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.setCameraMode(mode, options);
     }
-  }
+    return configRef.current.cameraRig.mode;
+  }, []);
 
-  _readCurrentMovementInput() {
-    const out = this._movementInputScratch;
-    if (this._disposed || this._paused || this._contextLost) {
-      out.forward = 0;
-      out.strafe = 0;
-      out.sprint = false;
-      return out;
+  const toggleCameraMode = useCallback((options = {}) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.toggleCameraMode(options);
     }
+    return configRef.current.cameraRig.mode;
+  }, []);
 
-    const sourceVal =
-      typeof this._inputSource === 'function'
-        ? this._inputSource()
-        : this._movementInputRef?.current || this._movementInput;
-
-    out.forward = clampInputAxis(sourceVal?.forward);
-    out.strafe = clampInputAxis(sourceVal?.strafe);
-    out.sprint = Boolean(sourceVal?.sprint);
-    return out;
-  }
-
-  getCameraOrbitState() {
-    if (this._disposed || !this._cameraRig || this._cameraRig.isDisposed) {
-      return this._cachedPersistenceSnapshot?.camera || null;
+  const getCameraMode = useCallback(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.getCameraMode();
     }
-    return this._cameraRig.getOrbitAngles();
-  }
+    return persistedStateRef.current?.camera?.mode || configRef.current.cameraRig.mode;
+  }, []);
 
-  getPlayerSnapshot() {
+  const setThirdPersonMode = useCallback((mode, options = {}) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.setThirdPersonMode(mode, options);
+    }
+    return configRef.current.cameraRig.thirdPersonMode;
+  }, []);
+
+  const cycleCameraDistance = useCallback((options = {}) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.cycleCameraDistance(options);
+    }
+    return configRef.current.cameraRig.distancePreset;
+  }, []);
+
+  const equipWeaponSlot = useCallback((slot) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.equipWeaponSlot(slot);
+    }
+    return null;
+  }, []);
+
+  const toggleFlareGun = useCallback(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.toggleFlareGun();
+    }
+    return null;
+  }, []);
+
+  const setWeaponAiming = useCallback((aiming) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.setWeaponAiming(aiming);
+    }
+    return false;
+  }, []);
+
+  const fireFlareGun = useCallback(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.fireFlareGun();
+    }
+    return { fired: false, reason: 'unavailable' };
+  }, []);
+
+  const reloadFlareGun = useCallback(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.reloadFlareGun();
+    }
+    return { started: false, reason: 'unavailable' };
+  }, []);
+
+  const getWeaponState = useCallback(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.getWeaponState();
+    }
+    return persistedStateRef.current?.weapon || null;
+  }, []);
+
+  const beginLookTouch = useCallback((identifier, x, y) => {
+    const session = sessionRef.current;
     if (
-      this._playerController &&
-      !this._playerController.isDisposed &&
-      this._isSceneInitialized
-    ) {
-      return this._playerController.getSnapshot();
-    }
-    return this._cachedPersistenceSnapshot?.player || null;
-  }
-
-  /**
-   * Captures a serializable state snapshot (player position/yaw/stamina/
-   * exhaustion/recoveryTimer + camera mode/angles/distance) for WebGL
-   * context-loss recovery without persisting transient movement input.
-   */
-  getPersistenceSnapshot() {
-    if (
-      this._isSceneInitialized &&
-      !this._disposed &&
-      this._playerController &&
-      !this._playerController.isDisposed &&
-      this._cameraRig &&
-      !this._cameraRig.isDisposed
-    ) {
-      return {
-        player: this._playerController.getSnapshot(),
-        camera: this._cameraRig.getState(),
-      };
-    }
-    return this._cachedPersistenceSnapshot;
-  }
-
-  setThirdPersonMode(mode, options = {}) {
-    if (this._disposed || !this._cameraRig || this._cameraRig.isDisposed) {
-      return this._config.cameraRig.thirdPersonMode;
-    }
-    const nextMode = this._cameraRig.setThirdPersonMode(mode, options);
-    this._config = resolveRenderConfig({
-      qualityPreset: this._config.presetId,
-      antialias: this._config.renderer.antialias,
-      fieldOfView: this._config.camera.fov,
-      reducedMotion: this._config.reducedMotion,
-      highContrast: this._config.highContrast,
-      fogEnabled: this._config.environment.fogEnabled,
-      particlesEnabled: this._config.environment.particlesEnabled,
-      invertY: this._config.cameraRig.invertY,
-      touchLookSensitivityRad: this._config.cameraRig.touchLookSensitivity,
-      cameraDistancePreset: this._cameraRig.getCameraDistancePreset(),
-      thirdPersonMode: nextMode,
-    });
-    if (this._playerController && !this._playerController.isDisposed) {
-      this._playerController.setRotationMode(
-        this._resolveRotationModeForCamera(nextMode)
-      );
-    }
-    return nextMode;
-  }
-
-  getThirdPersonMode() {
-    if (this._disposed || !this._cameraRig || this._cameraRig.isDisposed) {
-      return this._config.cameraRig.thirdPersonMode;
-    }
-    return this._cameraRig.getThirdPersonMode();
-  }
-
-  cycleCameraDistance(options = {}) {
-    if (this._disposed || !this._cameraRig || this._cameraRig.isDisposed) {
-      return this._config.cameraRig.distancePreset;
-    }
-    const nextPreset = this._cameraRig.cycleCameraDistance(options);
-    this._config = resolveRenderConfig({
-      qualityPreset: this._config.presetId,
-      antialias: this._config.renderer.antialias,
-      fieldOfView: this._config.camera.fov,
-      reducedMotion: this._config.reducedMotion,
-      highContrast: this._config.highContrast,
-      fogEnabled: this._config.environment.fogEnabled,
-      particlesEnabled: this._config.environment.particlesEnabled,
-      invertY: this._config.cameraRig.invertY,
-      touchLookSensitivityRad: this._config.cameraRig.touchLookSensitivity,
-      cameraDistancePreset: nextPreset,
-      thirdPersonMode: this._cameraRig.getThirdPersonMode(),
-    });
-    return nextPreset;
-  }
-
-  /**
-   * Feeds single-finger swipe deltas (in density-independent pixels) directly
-   * into the active third-person camera rig. Ignored while paused, disposed,
-   * or during WebGL context loss.
-   */
-  applyCameraLookDelta(deltaX, deltaY, options) {
-    if (
-      this._disposed ||
-      this._paused ||
-      this._contextLost ||
-      !this._cameraRig ||
-      this._cameraRig.isDisposed
+      interactionBlockedRef.current ||
+      !session ||
+      session.isDisposed ||
+      identifier === null ||
+      identifier === undefined ||
+      !Number.isFinite(x) ||
+      !Number.isFinite(y)
     ) {
       return false;
     }
 
-    this._cameraRig.applyLookDelta(deltaX, deltaY, options);
+    // Never steal look control from an already active look finger.
+    if (gestureRef.current.activeTouchId !== null) {
+      return false;
+    }
+
+    gestureRef.current.activeTouchId = identifier;
+    gestureRef.current.slopExceeded = false;
+    gestureRef.current.anchorX = x;
+    gestureRef.current.anchorY = y;
+    gestureRef.current.lastX = x;
+    gestureRef.current.lastY = y;
     return true;
-  }
+  }, []);
 
-  setOnStaminaChange(callback) {
-    this._onStaminaChange = typeof callback === 'function' ? callback : null;
-    if (
-      this._onStaminaChange &&
-      this._playerController &&
-      !this._playerController.isDisposed &&
-      this._isSceneInitialized
-    ) {
-      this._maybePublishStaminaHud(
-        this._playerController.getSnapshot(),
-        { force: true }
-      );
-    }
-  }
-
-  _maybePublishStaminaHud(playerState, { force = false } = {}) {
-    if (
-      this._disposed ||
-      typeof this._onStaminaChange !== 'function' ||
-      !playerState
-    ) {
-      return false;
-    }
-
-    const maxStamina = this._playerController?.config?.maxStamina;
-    const candidate = buildStaminaHudSnapshot(
-      playerState,
-      maxStamina,
-      this._staminaCandidateScratch
-    );
-    const nowMs = getNowMs();
-
-    if (
-      !force &&
-      !shouldPublishStaminaHudSnapshot(
-        this._lastPublishedStamina,
-        candidate,
-        nowMs,
-        this._lastStaminaPublishMs
-      )
-    ) {
-      return false;
-    }
-
-    const published = {
-      stamina: candidate.stamina,
-      maxStamina: candidate.maxStamina,
-      ratio: candidate.ratio,
-      percent: candidate.percent,
-      isExhausted: candidate.isExhausted,
-      isSprinting: candidate.isSprinting,
-      status: candidate.status,
-    };
-    this._lastPublishedStamina = published;
-    this._lastStaminaPublishMs = nowMs;
-    this._onStaminaChange(published);
-    return true;
-  }
-
-  start() {
-    if (this._disposed || this._contextLost || !this._isSceneInitialized) {
-      return;
-    }
-    this._paused = false;
-    this._scheduleLoop();
-  }
-
-  pause() {
-    if (this._disposed) return;
-    this._paused = true;
-    this.resetMovementInput();
-    if (
-      this._sceneModule &&
-      typeof this._sceneModule.resetPlayerAnimation === 'function'
-    ) {
-      this._sceneModule.resetPlayerAnimation();
-    }
-    this._lastPublishedStamina = null;
-    this._cancelLoop();
-  }
-
-  resume() {
-    if (this._disposed || this._contextLost) return;
-    if (!this._isSceneInitialized) {
-      this._paused = false;
-      return;
-    }
-    if (!this._paused && this._running) return;
-    this._paused = false;
-    this._lastFrameTimeMs = 0;
-    if (this._playerController && !this._playerController.isDisposed) {
-      this._maybePublishStaminaHud(
-        this._playerController.getSnapshot(),
-        { force: true }
-      );
-    }
-    this._scheduleLoop();
-  }
-
-  resize(layoutWidth, layoutHeight) {
-    if (this._disposed || this._contextLost) return;
-    if (!Number.isFinite(layoutWidth) || !Number.isFinite(layoutHeight)) return;
-    if (layoutWidth <= 0 || layoutHeight <= 0) return;
-
-    this._layoutWidth = layoutWidth;
-    this._layoutHeight = layoutHeight;
-
-    try {
-      this._applySurfaceSize();
-
-      // Render one fresh frame immediately if active so resizes never show stale content.
-      if (this._isSceneInitialized && !this._paused && this._running) {
-        this._renderSingleFrame(0);
-      }
-    } catch (error) {
-      this._cancelLoop();
-      if (typeof this._onError === 'function') {
-        this._onError(error);
-      }
-    }
-  }
-
-  updateConfig(partialConfig) {
-    if (this._disposed) return;
-    const prevConfig = this._config;
-    const nextConfig = resolveRenderConfig({
-      qualityPreset: partialConfig?.qualityPreset ?? prevConfig.presetId,
-      antialias: partialConfig?.antialias ?? prevConfig.renderer.antialias,
-      fieldOfView: partialConfig?.fieldOfView ?? prevConfig.camera.fov,
-      reducedMotion: partialConfig?.reducedMotion ?? prevConfig.reducedMotion,
-      highContrast: partialConfig?.highContrast ?? prevConfig.highContrast,
-      fogEnabled: partialConfig?.fogEnabled ?? prevConfig.environment.fogEnabled,
-      particlesEnabled:
-        partialConfig?.particlesEnabled ?? prevConfig.environment.particlesEnabled,
-      invertY: partialConfig?.invertY ?? prevConfig.cameraRig.invertY,
-      touchLookSensitivityRad:
-        partialConfig?.touchLookSensitivityRad ??
-        (partialConfig?.mouseSensitivity === undefined &&
-        partialConfig?.touchLookSensitivity === undefined
-          ? prevConfig.cameraRig.touchLookSensitivity
-          : undefined),
-      mouseSensitivity: partialConfig?.mouseSensitivity,
-      touchLookSensitivity: partialConfig?.touchLookSensitivity,
-      cameraDistancePreset:
-        partialConfig?.cameraDistancePreset ??
-        prevConfig.cameraRig.distancePreset,
-      thirdPersonMode:
-        partialConfig?.thirdPersonMode ??
-        partialConfig?.thirdPersonCameraMode ??
-        prevConfig.cameraRig.thirdPersonMode,
-    });
-    this._config = nextConfig;
-
-    const sceneVisualChanged =
-      prevConfig.presetId !== nextConfig.presetId ||
-      prevConfig.reducedMotion !== nextConfig.reducedMotion ||
-      prevConfig.highContrast !== nextConfig.highContrast ||
-      prevConfig.environment.fogEnabled !== nextConfig.environment.fogEnabled ||
-      prevConfig.environment.particlesEnabled !==
-        nextConfig.environment.particlesEnabled;
-
-    try {
-      if (!this._contextLost && this._adapter) {
-        this._adapter.renderer.toneMapping = nextConfig.renderer.toneMapping;
-        this._adapter.renderer.toneMappingExposure =
-          nextConfig.renderer.toneMappingExposure;
-        this._adapter.renderer.outputColorSpace =
-          nextConfig.renderer.outputColorSpace;
-        this._adapter.renderer.shadowMap.enabled = false;
-        this._adapter.renderer.setClearColor(
-          nextConfig.renderer.backgroundColorHex,
-          nextConfig.renderer.clearAlpha
-        );
-        this._applySurfaceSize();
-      }
-
-      if (this._cameraRig && !this._cameraRig.isDisposed) {
-        this._cameraRig.updateSettings({
-          touchLookSensitivity: nextConfig.cameraRig.touchLookSensitivity,
-          invertY: nextConfig.cameraRig.invertY,
-          reducedMotion: nextConfig.reducedMotion,
-          distancePreset: nextConfig.cameraRig.distancePreset,
-          thirdPersonMode: nextConfig.cameraRig.thirdPersonMode,
-        });
-      }
-
-      if (this._playerController && !this._playerController.isDisposed) {
-        this._playerController.setRotationMode(
-          this._resolveRotationModeForCamera(
-            nextConfig.cameraRig.thirdPersonMode
-          )
-        );
+  const moveLookTouch = useCallback(
+    (identifier, x, y) => {
+      const session = sessionRef.current;
+      if (interactionBlockedRef.current || !session || session.isDisposed) {
+        resetCameraGesture();
+        return false;
       }
 
       if (
-        sceneVisualChanged &&
-        this._sceneModule &&
-        typeof this._sceneModule.applyConfig === 'function'
+        gestureRef.current.activeTouchId === null ||
+        gestureRef.current.activeTouchId !== identifier ||
+        !Number.isFinite(x) ||
+        !Number.isFinite(y)
       ) {
-        this._sceneModule.applyConfig(nextConfig, {
-          renderer: !this._contextLost ? this._adapter?.renderer : null,
-        });
+        return false;
       }
-    } catch (error) {
-      this._cancelLoop();
-      if (typeof this._onError === 'function') {
-        this._onError(error);
+
+      if (!gestureRef.current.slopExceeded) {
+        const movedDistance = Math.hypot(
+          x - gestureRef.current.anchorX,
+          y - gestureRef.current.anchorY
+        );
+        if (movedDistance < CAMERA_RIG_DEFAULTS.touchDragSlopDp) {
+          return false;
+        }
+        gestureRef.current.slopExceeded = true;
       }
-    }
-  }
 
-  handleContextLost() {
-    if (this._disposed || this._contextLost) return;
-    const snapshot = this.getPersistenceSnapshot();
-    if (snapshot) {
-      this._cachedPersistenceSnapshot = snapshot;
-    }
-    this._contextLost = true;
-    this.resetMovementInput();
-    if (
-      this._sceneModule &&
-      typeof this._sceneModule.resetPlayerAnimation === 'function'
-    ) {
-      this._sceneModule.resetPlayerAnimation();
-    }
-    this._lastPublishedStamina = null;
-    this._cancelLoop();
-    this._adapter?.dispatchContextLost?.();
-    if (typeof this._onContextLost === 'function') {
-      this._onContextLost();
-    }
-  }
+      const rawDeltaX = x - gestureRef.current.lastX;
+      const rawDeltaY = y - gestureRef.current.lastY;
+      gestureRef.current.lastX = x;
+      gestureRef.current.lastY = y;
 
-  dispose() {
-    if (this._disposed) return;
-    const snapshot = this.getPersistenceSnapshot();
-    if (snapshot) {
-      this._cachedPersistenceSnapshot = snapshot;
-    }
-    this._disposed = true;
-    this._paused = true;
-    this.resetMovementInput();
-    this._cancelLoop();
-
-    if (this._playerController) {
-      try {
-        this._playerController.dispose();
-      } catch {
-        // Ignore player controller teardown errors during unmount.
+      if (rawDeltaX === 0 && rawDeltaY === 0) {
+        return false;
       }
-      this._playerController = null;
-    }
 
-    if (this._sceneModule && typeof this._sceneModule.dispose === 'function') {
-      try {
-        this._sceneModule.dispose();
-      } catch {
-        // Ignore teardown errors during unmount.
+      const maxDelta = CAMERA_RIG_DEFAULTS.maxSingleMoveDeltaDp;
+      const deltaX = Math.max(-maxDelta, Math.min(maxDelta, rawDeltaX));
+      const deltaY = Math.max(-maxDelta, Math.min(maxDelta, rawDeltaY));
+
+      session.applyCameraLookDelta(deltaX, deltaY);
+      return true;
+    },
+    [resetCameraGesture]
+  );
+
+  const endLookTouch = useCallback(
+    (identifier) => {
+      if (gestureRef.current.activeTouchId === null) {
+        return false;
       }
-    }
-    this._sceneModule = null;
-
-    if (this._cameraRig) {
-      try {
-        this._cameraRig.dispose();
-      } catch {
-        // Ignore camera rig teardown errors during unmount.
+      if (
+        identifier !== undefined &&
+        identifier !== null &&
+        gestureRef.current.activeTouchId !== identifier
+      ) {
+        return false;
       }
-      this._cameraRig = null;
+      resetCameraGesture();
+      return true;
+    },
+    [resetCameraGesture]
+  );
+
+  const getLookRegionBounds = useCallback(
+    () => lookRegionBoundsRef.current,
+    []
+  );
+
+  const movementBridge = useMemo(
+    () => ({
+      setMovementInput,
+      resetMovementInput,
+      getMovementInput,
+      getPlayerState,
+      getCameraState,
+      setCameraMode,
+      toggleCameraMode,
+      getCameraMode,
+      setThirdPersonMode,
+      cycleCameraDistance,
+      equipWeaponSlot,
+      toggleFlareGun,
+      setWeaponAiming,
+      fireFlareGun,
+      reloadFlareGun,
+      getWeaponState,
+      beginLookTouch,
+      moveLookTouch,
+      endLookTouch,
+      cancelLookTouch: endLookTouch,
+      resetCameraGesture,
+      getLookRegionBounds,
+      movementInputRef: activeMovementInputRef,
+    }),
+    [
+      setMovementInput,
+      resetMovementInput,
+      getMovementInput,
+      getPlayerState,
+      getCameraState,
+      setCameraMode,
+      toggleCameraMode,
+      getCameraMode,
+      setThirdPersonMode,
+      cycleCameraDistance,
+      equipWeaponSlot,
+      toggleFlareGun,
+      setWeaponAiming,
+      fireFlareGun,
+      reloadFlareGun,
+      getWeaponState,
+      beginLookTouch,
+      moveLookTouch,
+      endLookTouch,
+      resetCameraGesture,
+      getLookRegionBounds,
+      activeMovementInputRef,
+    ]
+  );
+
+  useImperativeHandle(ref, () => movementBridge, [movementBridge]);
+
+  useEffect(() => {
+    if (typeof onMovementBridgeReadyRef.current === 'function') {
+      onMovementBridgeReadyRef.current(movementBridge);
     }
+    return () => {
+      if (typeof onMovementBridgeReadyRef.current === 'function') {
+        onMovementBridgeReadyRef.current(null);
+      }
+    };
+  }, [movementBridge]);
 
-    if (this._scene) {
-      this._scene.clear();
-      this._scene.background = null;
-      this._scene.fog = null;
+  const disposeActiveSession = useCallback(
+    ({ preserveState = false } = {}) => {
+      initTokenRef.current += 1;
+      resetCameraGesture();
+      const activeSession = sessionRef.current;
+      if (preserveState && activeSession && !activeSession.isDisposed) {
+        const snapshot = activeSession.getPersistenceSnapshot();
+        if (snapshot) {
+          persistedStateRef.current = snapshot;
+        }
+      }
+      resetMovementInput();
+      sessionRef.current = null;
+      if (activeSession) {
+        activeSession.dispose();
+      }
+    },
+    [resetCameraGesture, resetMovementInput]
+  );
+
+  // Sync external movementInputRef into active session if caller swaps it.
+  useEffect(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      activeSession.setInputSource(activeMovementInputRef);
     }
-    this._scene = null;
-    this._camera = null;
+  }, [activeMovementInputRef]);
 
-    if (this._adapter) {
-      this._adapter.dispose();
-    }
-    this._adapter = null;
+  // Standalone touch handlers for the right-side look region when not hosted
+  // inside GameplayScreen's unified multi-touch coordinator.
+  const handleLookTouchStart = useCallback(
+    (event) => {
+      if (externalTouchCoordinator || interactionBlockedRef.current) {
+        return;
+      }
+      const changed = event?.nativeEvent?.changedTouches;
+      if (!Array.isArray(changed)) return;
+      for (let i = 0; i < changed.length; i += 1) {
+        const point = extractTouchPoint(changed[i]);
+        if (point && beginLookTouch(point.identifier, point.x, point.y)) {
+          break;
+        }
+      }
+    },
+    [beginLookTouch, externalTouchCoordinator]
+  );
 
-    if (this._sharedPoolAcquired) {
-      this._sharedPoolAcquired = false;
-      releaseSharedPools(this);
-    }
+  const handleLookTouchMove = useCallback(
+    (event) => {
+      if (
+        externalTouchCoordinator ||
+        gestureRef.current.activeTouchId === null
+      ) {
+        return;
+      }
+      const nativeEvent = event?.nativeEvent;
+      const activeTouch =
+        findTouchByIdentifier(
+          nativeEvent?.changedTouches,
+          gestureRef.current.activeTouchId
+        ) ||
+        findTouchByIdentifier(
+          nativeEvent?.touches,
+          gestureRef.current.activeTouchId
+        );
+      if (!activeTouch) return;
+      const point = extractTouchPoint(activeTouch);
+      if (point) {
+        moveLookTouch(point.identifier, point.x, point.y);
+      }
+    },
+    [externalTouchCoordinator, moveLookTouch]
+  );
 
-    this._mazeSceneData = null;
-    this._movementInputRef = null;
-    this._inputSource = null;
-    this._onStaminaChange = null;
-    this._lastPublishedStamina = null;
-    this._onFirstFrame = null;
-    this._onContextLost = null;
-    this._onError = null;
-  }
+  const handleLookTouchEnd = useCallback(
+    (event) => {
+      if (
+        externalTouchCoordinator ||
+        gestureRef.current.activeTouchId === null
+      ) {
+        return;
+      }
+      const nativeEvent = event?.nativeEvent;
+      const ended = findTouchByIdentifier(
+        nativeEvent?.changedTouches,
+        gestureRef.current.activeTouchId
+      );
+      const stillPresent = findTouchByIdentifier(
+        nativeEvent?.touches,
+        gestureRef.current.activeTouchId
+      );
+      if (ended || !stillPresent) {
+        resetCameraGesture();
+      }
+    },
+    [externalTouchCoordinator, resetCameraGesture]
+  );
 
-  _scheduleLoop() {
-    if (this._disposed || this._paused || this._contextLost || this._running) {
+  const handleLookTouchCancel = useCallback(
+    (event) => {
+      if (
+        externalTouchCoordinator ||
+        gestureRef.current.activeTouchId === null
+      ) {
+        return;
+      }
+      const changed = event?.nativeEvent?.changedTouches;
+      if (
+        !Array.isArray(changed) ||
+        changed.length === 0 ||
+        findTouchByIdentifier(changed, gestureRef.current.activeTouchId)
+      ) {
+        resetCameraGesture();
+      }
+    },
+    [externalTouchCoordinator, resetCameraGesture]
+  );
+
+  const handleLookSurfaceLayout = useCallback((event) => {
+    const layout = event?.nativeEvent?.layout;
+    if (!layout || layout.width <= 0 || layout.height <= 0) {
       return;
     }
-    this._running = true;
-    this._lastFrameTimeMs = getNowMs();
-    this._rafId = requestAnimationFrame(this._tick);
-  }
-
-  _cancelLoop() {
-    this._running = false;
-    if (this._rafId !== null) {
-      cancelAnimationFrame(this._rafId);
-      this._rafId = null;
+    const nextBounds = {
+      x: layout.x,
+      y: layout.y,
+      width: layout.width,
+      height: layout.height,
+    };
+    lookRegionBoundsRef.current = nextBounds;
+    if (typeof onLookRegionLayoutRef.current === 'function') {
+      onLookRegionLayoutRef.current(nextBounds);
     }
-  }
+  }, []);
 
-  _applySurfaceSize() {
-    if (this._disposed || this._contextLost || !this._adapter || !this._camera) {
+  // Track React mount lifecycle and unconditionally dispose owned GL resources on unmount.
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      disposeActiveSession({ preserveState: false });
+      persistedStateRef.current = null;
+    };
+  }, [disposeActiveSession]);
+
+  // Pause rendering and clear movement input when Android/iOS moves the app into background/inactive state.
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      if (!isMountedRef.current) return;
+      const nextActive = nextState === 'active';
+      if (!nextActive) {
+        resetCameraGesture();
+        resetMovementInput();
+      }
+      setIsAppActive(nextActive);
+    });
+
+    return () => {
+      if (subscription && typeof subscription.remove === 'function') {
+        subscription.remove();
+      }
+    };
+  }, [resetCameraGesture, resetMovementInput]);
+
+  // Reset any in-flight swipe gesture, ADS hold, or movement input when interaction is blocked.
+  useEffect(() => {
+    if (interactionBlocked) {
+      resetCameraGesture();
+      resetMovementInput();
+      const activeSession = sessionRef.current;
+      if (activeSession && !activeSession.isDisposed) {
+        activeSession.setWeaponAiming(false);
+      }
+    }
+  }, [interactionBlocked, resetCameraGesture, resetMovementInput]);
+
+  // Synchronize pause/resume state with the active session and clear movement/gesture state.
+  useEffect(() => {
+    if (effectivePaused) {
+      resetCameraGesture();
+      resetMovementInput();
+    }
+
+    const session = sessionRef.current;
+    if (!session || session.isDisposed) return;
+
+    if (effectivePaused) {
+      session.pause();
+    } else {
+      session.resume();
+    }
+  }, [effectivePaused, resetCameraGesture, resetMovementInput]);
+
+  // Apply live render and camera configuration updates without rebuilding scene geometry.
+  useEffect(() => {
+    const session = sessionRef.current;
+    if (!session || session.isDisposed) return;
+
+    const explicitDistancePreset =
+      renderConfigInput?.cameraDistancePreset ??
+      renderConfigInput?.cameraRig?.distancePreset;
+    const explicitCameraMode =
+      renderConfigInput?.cameraMode ??
+      renderConfigInput?.mode ??
+      renderConfigInput?.cameraRig?.mode;
+
+    session.updateConfig({
+      qualityPreset: resolvedConfig.presetId,
+      antialias: resolvedConfig.renderer.antialias,
+      fieldOfView: resolvedConfig.camera.fov,
+      reducedMotion: resolvedConfig.reducedMotion,
+      highContrast: resolvedConfig.highContrast,
+      fogEnabled: resolvedConfig.environment.fogEnabled,
+      particlesEnabled: resolvedConfig.environment.particlesEnabled,
+      invertY: resolvedConfig.cameraRig.invertY,
+      touchLookSensitivityRad: resolvedConfig.cameraRig.touchLookSensitivity,
+      ...(explicitCameraMode !== undefined
+        ? { cameraMode: resolvedConfig.cameraRig.mode }
+        : {}),
+      ...(explicitDistancePreset !== undefined
+        ? { cameraDistancePreset: resolvedConfig.cameraRig.distancePreset }
+        : {}),
+      thirdPersonMode: resolvedConfig.cameraRig.thirdPersonMode,
+    });
+  }, [renderConfigInput, resolvedConfig]);
+
+  const reportViewportFailure = useCallback((error, fallbackMessage) => {
+    if (!isMountedRef.current) return;
+    const message =
+      (error && typeof error.message === 'string' && error.message.trim()) ||
+      fallbackMessage ||
+      'Unable to initialize the 3D graphics viewport on this device.';
+
+    setViewportError(message);
+
+    if (typeof onErrorRef.current === 'function') {
+      onErrorRef.current(error instanceof Error ? error : new Error(message));
+    }
+  }, []);
+
+  const handleContextLost = useCallback(() => {
+    disposeActiveSession({ preserveState: true });
+    if (typeof onContextLostRef.current === 'function') {
+      onContextLostRef.current();
+    }
+    if (!isMountedRef.current) return;
+
+    // Attempt a single automatic surface rebuild if the OS reclaimed the GL surface.
+    if (autoRecoveryCountRef.current < MAX_AUTO_CONTEXT_RECOVERIES) {
+      autoRecoveryCountRef.current += 1;
+      setViewportError(null);
+      setSurfaceKey((prev) => prev + 1);
       return;
     }
 
-    const metrics = this._adapter.syncSize(
-      this._layoutWidth,
-      this._layoutHeight,
-      this._config.pixelRatioCap
+    reportViewportFailure(
+      new Error('The 3D graphics context was lost.'),
+      'The 3D graphics context was interrupted. You can retry the viewport or return to the main menu.'
     );
+  }, [disposeActiveSession, reportViewportFailure]);
 
-    const aspect = metrics.aspect > 0 ? metrics.aspect : 16 / 9;
-    this._camera.aspect = aspect;
-    this._camera.fov = computeAdaptiveFov(this._config.camera.fov, aspect);
-    this._camera.updateProjectionMatrix();
-  }
+  const handleContextCreate = useCallback(
+    (gl) => {
+      if (!isMountedRef.current) {
+        return;
+      }
 
-  _syncIfNativeBufferChanged() {
-    if (!this._adapter || !this._adapter.gl) return;
-    const gl = this._adapter.gl;
-    const currentWidth = gl.drawingBufferWidth;
-    const currentHeight = gl.drawingBufferHeight;
+      // Prevent duplicate renderers or render loops if Expo supplies a new GL context,
+      // while preserving player/camera state if replacing a live session.
+      disposeActiveSession({ preserveState: Boolean(sessionRef.current) });
+      const activeInitToken = initTokenRef.current;
+      setViewportError(null);
 
-    if (
-      Number.isFinite(currentWidth) &&
-      Number.isFinite(currentHeight) &&
-      currentWidth > 0 &&
-      currentHeight > 0 &&
-      (currentWidth !== this._lastGlDrawingBufferWidth ||
-        currentHeight !== this._lastGlDrawingBufferHeight)
-    ) {
-      this._lastGlDrawingBufferWidth = currentWidth;
-      this._lastGlDrawingBufferHeight = currentHeight;
-      this._applySurfaceSize();
-    }
-  }
+      try {
+        const { width, height } = layoutSizeRef.current;
+        const currentConfig = configRef.current;
 
-  _renderSingleFrame(deltaSec) {
-    if (
-      this._disposed ||
-      this._paused ||
-      this._contextLost ||
-      !this._adapter ||
-      !this._isSceneInitialized
-    ) {
-      return;
-    }
+        const session = new NativeSceneSession({
+          gl,
+          mazeSceneData: mazeSceneDataRef.current,
+          deferSceneBuild: true,
+          initialSnapshot: persistedStateRef.current,
+          movementInputRef: movementInputRefHandle.current,
+          renderConfig: {
+            qualityPreset: currentConfig.presetId,
+            antialias: currentConfig.renderer.antialias,
+            fieldOfView: currentConfig.camera.fov,
+            reducedMotion: currentConfig.reducedMotion,
+            highContrast: currentConfig.highContrast,
+            fogEnabled: currentConfig.environment.fogEnabled,
+            particlesEnabled: currentConfig.environment.particlesEnabled,
+            invertY: currentConfig.cameraRig.invertY,
+            touchLookSensitivityRad: currentConfig.cameraRig.touchLookSensitivity,
+            cameraMode: currentConfig.cameraRig.mode,
+            cameraDistancePreset: currentConfig.cameraRig.distancePreset,
+            thirdPersonMode: currentConfig.cameraRig.thirdPersonMode,
+          },
+          layoutWidth: width,
+          layoutHeight: height,
+          onStaminaChange: (staminaSnapshot) => {
+            if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
+              return;
+            }
+            if (typeof onStaminaChangeRef.current === 'function') {
+              onStaminaChangeRef.current(staminaSnapshot);
+            }
+          },
+          onWeaponStateChange: (weaponSnapshot) => {
+            if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
+              return;
+            }
+            if (typeof onWeaponStateChangeRef.current === 'function') {
+              onWeaponStateChangeRef.current(weaponSnapshot);
+            }
+          },
+          onWeaponFeedback: (weaponFeedback) => {
+            if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
+              return;
+            }
+            if (typeof onWeaponFeedbackRef.current === 'function') {
+              onWeaponFeedbackRef.current(weaponFeedback);
+            }
+          },
+          onFirstFrame: () => {
+            if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
+              return;
+            }
+            autoRecoveryCountRef.current = 0;
+            if (typeof onReadyRef.current === 'function') {
+              onReadyRef.current();
+            }
+          },
+          onContextLost: handleContextLost,
+          onError: (runtimeError) => {
+            if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
+              return;
+            }
+            disposeActiveSession({ preserveState: true });
+            reportViewportFailure(
+              runtimeError,
+              'A rendering error interrupted the 3D viewport.'
+            );
+          },
+        });
 
-    if (this._adapter.isContextLost()) {
-      this.handleContextLost();
-      return;
-    }
+        if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
+          session.dispose();
+          return;
+        }
 
-    this._syncIfNativeBufferChanged();
+        sessionRef.current = session;
 
-    const dt =
-      Number.isFinite(deltaSec) && deltaSec > 0
-        ? Math.min(deltaSec, this._config.frameLoop.maxDeltaSec)
-        : 0;
-    this._elapsedSec += dt;
+        const isCancelled = () =>
+          !isMountedRef.current ||
+          initTokenRef.current !== activeInitToken ||
+          sessionRef.current !== session ||
+          session.isDisposed;
 
-    // 1. Read the latest movement input.
-    const movementInput = this._readCurrentMovementInput();
-
-    // 2. Obtain camera-relative movement basis vectors.
-    const hasRig = Boolean(this._cameraRig && !this._cameraRig.isDisposed);
-    const basis = hasRig
-      ? this._cameraRig.getMovementBasis(this._movementBasisScratch)
-      : this._movementBasisScratch;
-    const rotationMode = hasRig
-      ? this._resolveRotationModeForCamera(this._cameraRig.getThirdPersonMode())
-      : PLAYER_ROTATION_MODES.FREE_LOOK;
-
-    // 3. Update PlayerController.
-    let playerState = null;
-    if (this._playerController && !this._playerController.isDisposed) {
-      playerState = this._playerController.update(dt, movementInput, basis, {
-        rotationMode,
-      });
-      this._maybePublishStaminaHud(playerState);
-    }
-
-    // 4. Update player animation using authoritative PlayerController outputs.
-    if (
-      playerState &&
-      this._sceneModule &&
-      typeof this._sceneModule.updatePlayerAnimation === 'function'
-    ) {
-      const animMotion = this._animMotionScratch;
-      animMotion.moved = playerState.moved;
-      animMotion.actualSpeed = playerState.actualSpeed;
-      animMotion.isSprinting = playerState.isSprinting;
-      animMotion.walkSpeed =
-        this._playerController?.config?.walkSpeed ?? animMotion.walkSpeed;
-      animMotion.sprintSpeed =
-        this._playerController?.config?.sprintSpeed ?? animMotion.sprintSpeed;
-      this._sceneModule.updatePlayerAnimation(dt, animMotion);
-    }
-
-    // 5. Update CameraRig using the latest player position and orientation (zero 1-frame lag).
-    const activePlayerPos =
-      playerState?.position || this._sceneModule?.playerGroup?.position || null;
-    const activePlayerYaw = Number.isFinite(playerState?.yaw)
-      ? playerState.yaw
-      : this._sceneModule?.playerGroup?.rotation?.y ?? 0;
-
-    if (hasRig) {
-      if (activePlayerPos) {
-        this._cameraRig.setPlayerAnchor(
-          activePlayerPos.x,
-          activePlayerPos.y,
-          activePlayerPos.z,
-          activePlayerYaw
+        session
+          .initializeAsync({ isCancelled })
+          .then((initialized) => {
+            if (!initialized || isCancelled()) {
+              return;
+            }
+            if (!effectivePausedRef.current) {
+              session.start();
+            }
+          })
+          .catch((asyncInitError) => {
+            if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
+              return;
+            }
+            disposeActiveSession({ preserveState: true });
+            reportViewportFailure(
+              asyncInitError,
+              'Unable to initialize the 3D scene on this device.'
+            );
+          });
+      } catch (initError) {
+        disposeActiveSession({ preserveState: true });
+        reportViewportFailure(
+          initError,
+          'Unable to start the 3D renderer on this device.'
         );
       }
-      this._cameraRig.update(dt);
+    },
+    [disposeActiveSession, handleContextLost, reportViewportFailure]
+  );
+
+  const handleLayout = useCallback((event) => {
+    const { width, height } = event?.nativeEvent?.layout || {};
+    if (!Number.isFinite(width) || !Number.isFinite(height)) return;
+    if (width <= 0 || height <= 0) return;
+
+    layoutSizeRef.current = { width, height };
+    if (sessionRef.current && !sessionRef.current.isDisposed) {
+      sessionRef.current.resize(width, height);
     }
+  }, []);
 
-    // 6. Update other player-dependent scene systems.
-    if (this._sceneModule && typeof this._sceneModule.update === 'function') {
-      this._sceneModule.update(dt, this._elapsedSec, {
-        reducedMotion: this._config.reducedMotion,
-        highContrast: this._config.highContrast,
-        qualityPreset: this._config.presetId,
-        playerPosition: activePlayerPos,
-        cameraPosition: this._camera?.position || null,
-        paused: this._paused,
-      });
-    }
+  const handleRetryViewport = useCallback(() => {
+    disposeActiveSession({ preserveState: true });
+    autoRecoveryCountRef.current = 0;
+    setViewportError(null);
+    setSurfaceKey((prev) => prev + 1);
+  }, [disposeActiveSession]);
 
-    // 7. Render.
-    this._adapter.renderer.render(this._scene, this._camera);
-    this._adapter.presentFrame();
+  // Keep webglContextAttributes referentially stable for the lifetime of each
+  // mounted GLView surface so live settings updates (FOV, fog, contrast,
+  // motion, quality) do not trigger GLView.web.js's context-loss reset path.
+  const webContextAttributes = useMemo(() => {
+    const rendererConfig = configRef.current.renderer;
+    return {
+      alpha: rendererConfig.alpha,
+      antialias: rendererConfig.antialias,
+      depth: rendererConfig.depth,
+      stencil: rendererConfig.stencil,
+      preserveDrawingBuffer: rendererConfig.preserveDrawingBuffer,
+      powerPreference: rendererConfig.powerPreference,
+    };
+  }, [surfaceKey]);
 
-    if (!this._hasRenderedFirstFrame) {
-      this._hasRenderedFirstFrame = true;
-      if (typeof this._onFirstFrame === 'function') {
-        const callback = this._onFirstFrame;
-        this._onFirstFrame = null;
-        callback();
-      }
-    }
-  }
+  return (
+    <View
+      style={styles.container}
+      onLayout={handleLayout}
+      collapsable={false}
+      testID="native-gameplay-viewport"
+    >
+      {!viewportError ? (
+        <>
+          <GLView
+            key={surfaceKey}
+            style={styles.glSurface}
+            pointerEvents="none"
+            msaaSamples={Platform.OS === 'ios' ? resolvedConfig.msaaSamples : undefined}
+            webglContextAttributes={
+              Platform.OS === 'web' ? webContextAttributes : undefined
+            }
+            onContextCreate={handleContextCreate}
+            onContextLost={Platform.OS === 'web' ? handleContextLost : undefined}
+          />
+          <View
+            style={styles.rightLookSurface}
+            pointerEvents={
+              interactionBlocked || externalTouchCoordinator ? 'none' : 'auto'
+            }
+            collapsable={false}
+            onLayout={handleLookSurfaceLayout}
+            onTouchStart={
+              externalTouchCoordinator ? undefined : handleLookTouchStart
+            }
+            onTouchMove={
+              externalTouchCoordinator ? undefined : handleLookTouchMove
+            }
+            onTouchEnd={
+              externalTouchCoordinator ? undefined : handleLookTouchEnd
+            }
+            onTouchCancel={
+              externalTouchCoordinator ? undefined : handleLookTouchCancel
+            }
+            testID="gameplay-camera-gesture-layer"
+          />
+        </>
+      ) : (
+        <View style={styles.errorOverlay} testID="viewport-error-fallback">
+          <View style={styles.errorCard}>
+            <Text style={styles.errorHeading}>3D VIEWPORT UNAVAILABLE</Text>
+            <Text style={styles.errorBody}>{viewportError}</Text>
+            <View style={styles.errorActions}>
+              <Button
+                variant="primary"
+                size="md"
+                onPress={handleRetryViewport}
+                testID="viewport-retry-btn"
+              >
+                Retry Viewport
+              </Button>
+              {typeof onExitToMenu === 'function' ? (
+                <Button
+                  variant="secondary"
+                  size="md"
+                  onPress={onExitToMenu}
+                  testID="viewport-exit-menu-btn"
+                >
+                  Return to Menu
+                </Button>
+              ) : null}
+            </View>
+          </View>
+        </View>
+      )}
+    </View>
+  );
+});
 
-  _tick(timestampMs) {
-    if (this._disposed || this._paused || this._contextLost || !this._running) {
-      this._rafId = null;
-      this._running = false;
-      return;
-    }
+export default NativeGameplayViewport;
 
-    const nowMs =
-      Number.isFinite(timestampMs) && timestampMs > 0 ? timestampMs : getNowMs();
-    const rawDeltaSec =
-      this._lastFrameTimeMs > 0 ? (nowMs - this._lastFrameTimeMs) / 1000 : 0;
-    this._lastFrameTimeMs = nowMs;
-
-    const clampedDeltaSec = Math.max(
-      0,
-      Math.min(rawDeltaSec, this._config.frameLoop.maxDeltaSec)
-    );
-
-    try {
-      this._renderSingleFrame(clampedDeltaSec);
-    } catch (error) {
-      this._cancelLoop();
-      if (typeof this._onError === 'function') {
-        this._onError(error);
-      }
-      return;
-    }
-
-    if (!this._disposed && !this._paused && !this._contextLost && this._running) {
-      this._rafId = requestAnimationFrame(this._tick);
-    } else {
-      this._rafId = null;
-      this._running = false;
-    }
-  }
-}
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    position: 'relative',
+    backgroundColor: RENDERER_DEFAULTS.backgroundColorCss,
+    overflow: 'hidden',
+  },
+  glSurface: {
+    flex: 1,
+    width: '100%',
+    height: '100%',
+    zIndex: 0,
+    backgroundColor: RENDERER_DEFAULTS.backgroundColorCss,
+  },
+  rightLookSurface: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: `${Math.round(RIGHT_LOOK_REGION_LEFT_RATIO * 100)}%`,
+    zIndex: 1,
+    backgroundColor: 'transparent',
+  },
+  errorOverlay: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: SPACING[6],
+    backgroundColor: COLORS.bgDeep,
+  },
+  errorCard: {
+    width: '100%',
+    maxWidth: 440,
+    padding: SPACING[5],
+    borderRadius: RADII.md,
+    backgroundColor: COLORS.bgChamber,
+    borderWidth: 1,
+    borderColor: COLORS.borderStone,
+    gap: SPACING[3],
+  },
+  errorHeading: {
+    fontFamily: FONT_FAMILIES.display.bold,
+    fontWeight: FONT_WEIGHTS.bold,
+    fontSize: TYPOGRAPHY.sizes.base,
+    letterSpacing: 1.4,
+    color: COLORS.textPrimary,
+    includeFontPadding: false,
+  },
+  errorBody: {
+    fontFamily: FONT_FAMILIES.body.regular,
+    fontSize: TYPOGRAPHY.sizes.sm,
+    lineHeight: 20,
+    color: COLORS.textSecondary,
+    includeFontPadding: false,
+  },
+  errorActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: SPACING[3],
+    marginTop: SPACING[1],
+  },
+});
