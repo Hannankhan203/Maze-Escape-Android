@@ -91,6 +91,10 @@ export class NativeSceneSession {
     this._sceneModule = null;
     this._cameraRig = null;
     this._tick = this._tick.bind(this);
+    this._diagLastLookLogMs = 0;
+    this._diagLastFramePoseLogMs = 0;
+    this._diagLastPoseYaw = null;
+    this._diagLastPosePitch = null;
 
     if (!deferSceneBuild) {
       try {
@@ -297,6 +301,7 @@ export class NativeSceneSession {
    * or during WebGL context loss. Never rotates or moves the player character.
    */
   applyCameraLookDelta(deltaX, deltaY, options) {
+    const now = Date.now();
     if (
       this._disposed ||
       this._paused ||
@@ -304,21 +309,63 @@ export class NativeSceneSession {
       !this._cameraRig ||
       this._cameraRig.isDisposed
     ) {
+      const reason = this._disposed
+        ? 'disposed'
+        : this._paused
+          ? 'paused'
+          : this._contextLost
+            ? 'contextLost'
+            : !this._cameraRig
+              ? 'missingCameraRig'
+              : 'cameraRigDisposed';
+      if (now - this._diagLastLookLogMs >= 180) {
+        this._diagLastLookLogMs = now;
+        console.log('[ABYSS-TOUCH-DIAG][Session] applyCameraLookDelta.discarded', {
+          reason,
+          deltaX,
+          deltaY,
+          isSceneInitialized: this._isSceneInitialized,
+          running: this._running,
+        });
+      }
       return false;
+    }
+
+    if (now - this._diagLastLookLogMs >= 180) {
+      this._diagLastLookLogMs = now;
+      console.log('[ABYSS-TOUCH-DIAG][Session] applyCameraLookDelta.accepted', {
+        deltaX: Math.round(deltaX * 100) / 100,
+        deltaY: Math.round(deltaY * 100) / 100,
+        isSceneInitialized: this._isSceneInitialized,
+        paused: this._paused,
+        running: this._running,
+      });
     }
     this._cameraRig.applyLookDelta(deltaX, deltaY, options);
     return true;
   }
 
   start() {
-    if (this._disposed || this._contextLost || !this._isSceneInitialized) return;
+    if (this._disposed || this._contextLost || !this._isSceneInitialized) {
+      console.log('[ABYSS-TOUCH-DIAG][Session] start.ignored', {
+        disposed: this._disposed,
+        contextLost: this._contextLost,
+        isSceneInitialized: this._isSceneInitialized,
+      });
+      return;
+    }
     this._paused = false;
+    console.log('[ABYSS-TOUCH-DIAG][Session] start', {
+      isSceneInitialized: this._isSceneInitialized,
+      running: this._running,
+    });
     this._scheduleLoop();
   }
 
   pause() {
     if (this._disposed) return;
     this._paused = true;
+    console.log('[ABYSS-TOUCH-DIAG][Session] pause');
     this._cancelLoop();
   }
 
@@ -326,11 +373,13 @@ export class NativeSceneSession {
     if (this._disposed || this._contextLost) return;
     if (!this._isSceneInitialized) {
       this._paused = false;
+      console.log('[ABYSS-TOUCH-DIAG][Session] resume.deferredUntilInitialized');
       return;
     }
     if (!this._paused && this._running) return;
     this._paused = false;
     this._lastFrameTimeMs = 0;
+    console.log('[ABYSS-TOUCH-DIAG][Session] resume');
     this._scheduleLoop();
   }
 
@@ -436,6 +485,7 @@ export class NativeSceneSession {
   handleContextLost() {
     if (this._disposed || this._contextLost) return;
     this._contextLost = true;
+    console.log('[ABYSS-TOUCH-DIAG][Session] handleContextLost');
     this._cancelLoop();
     this._adapter?.dispatchContextLost?.();
     if (typeof this._onContextLost === 'function') {
@@ -447,6 +497,10 @@ export class NativeSceneSession {
     if (this._disposed) return;
     this._disposed = true;
     this._paused = true;
+    console.log('[ABYSS-TOUCH-DIAG][Session] dispose', {
+      wasSceneInitialized: this._isSceneInitialized,
+      wasRunning: this._running,
+    });
     this._cancelLoop();
 
     if (this._sceneModule && typeof this._sceneModule.dispose === 'function') {
@@ -582,8 +636,38 @@ export class NativeSceneSession {
     this._adapter.renderer.render(this._scene, this._camera);
     this._adapter.presentFrame();
 
+    if (this._cameraRig && !this._cameraRig.isDisposed && this._camera) {
+      const rigYaw = this._cameraRig._orbitYaw;
+      const rigPitch = this._cameraRig._orbitPitch;
+      if (
+        rigYaw !== this._diagLastPoseYaw ||
+        rigPitch !== this._diagLastPosePitch
+      ) {
+        const now = Date.now();
+        if (now - this._diagLastFramePoseLogMs >= 350) {
+          this._diagLastFramePoseLogMs = now;
+          this._diagLastPoseYaw = rigYaw;
+          this._diagLastPosePitch = rigPitch;
+          console.log('[ABYSS-TOUCH-DIAG][Session] frameRenderedAfterOrbitChange', {
+            rigYaw: Math.round(rigYaw * 10000) / 10000,
+            rigPitch: Math.round(rigPitch * 10000) / 10000,
+            camPosX: Math.round(this._camera.position.x * 1000) / 1000,
+            camPosY: Math.round(this._camera.position.y * 1000) / 1000,
+            camPosZ: Math.round(this._camera.position.z * 1000) / 1000,
+            camQuatY: Math.round(this._camera.quaternion.y * 10000) / 10000,
+            camQuatX: Math.round(this._camera.quaternion.x * 10000) / 10000,
+          });
+        }
+      }
+    }
+
     if (!this._hasRenderedFirstFrame) {
       this._hasRenderedFirstFrame = true;
+      console.log('[ABYSS-TOUCH-DIAG][Session] firstFrameRendered', {
+        hasCameraRig: Boolean(this._cameraRig),
+        running: this._running,
+        paused: this._paused,
+      });
       if (typeof this._onFirstFrame === 'function') {
         const callback = this._onFirstFrame;
         this._onFirstFrame = null;

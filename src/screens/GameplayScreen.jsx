@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BackHandler, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import NativeGameplayViewport from '../components/game/NativeGameplayViewport';
@@ -126,11 +126,71 @@ export default function GameplayScreen({
     !isTransitioning && (isPauseMenuOpen || isExternalOverlayOpen)
   );
 
+  const diagMountLoggedRef = useRef(false);
+  useEffect(() => {
+    if (!diagMountLoggedRef.current) {
+      diagMountLoggedRef.current = true;
+      console.log('[ABYSS-TOUCH-DIAG][GameplayScreen] mounted', {
+        platform: Platform.OS,
+        isTransitioning: Boolean(isTransitioning),
+        isPauseMenuOpen: Boolean(isPauseMenuOpen),
+        isExternalOverlayOpen: Boolean(isExternalOverlayOpen),
+        isViewportPaused,
+        hasMazeSceneData: Boolean(activeMazeSceneData),
+      });
+    }
+    return () => {
+      console.log('[ABYSS-TOUCH-DIAG][GameplayScreen] unmounted');
+    };
+    // Mount/unmount diagnostic only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    console.log('[ABYSS-TOUCH-DIAG][GameplayScreen] state', {
+      isTransitioning: Boolean(isTransitioning),
+      isPauseMenuOpen: Boolean(isPauseMenuOpen),
+      isExternalOverlayOpen: Boolean(isExternalOverlayOpen),
+      isViewportPaused,
+      isInteractionDisabled: Boolean(isTransitioning),
+    });
+  }, [
+    isTransitioning,
+    isPauseMenuOpen,
+    isExternalOverlayOpen,
+    isViewportPaused,
+  ]);
+
+  const handleRootLayout = useCallback((event) => {
+    const layout = event?.nativeEvent?.layout || {};
+    console.log('[ABYSS-TOUCH-DIAG][GameplayScreen] root.onLayout', {
+      x: Math.round(layout.x ?? 0),
+      y: Math.round(layout.y ?? 0),
+      width: Math.round(layout.width ?? 0),
+      height: Math.round(layout.height ?? 0),
+    });
+  }, []);
+
+  const handleHudOverlayLayout = useCallback((event) => {
+    const layout = event?.nativeEvent?.layout || {};
+    console.log('[ABYSS-TOUCH-DIAG][GameplayScreen] hudOverlay.onLayout', {
+      x: Math.round(layout.x ?? 0),
+      y: Math.round(layout.y ?? 0),
+      width: Math.round(layout.width ?? 0),
+      height: Math.round(layout.height ?? 0),
+    });
+  }, []);
+
   const topInset = Math.max(insets.top, SPACING[3]);
   const leftInset = Math.max(insets.left, SPACING[4]);
 
   return (
-    <View style={styles.root} collapsable={false} testID="gameplay-screen">
+    <View
+      style={styles.root}
+      collapsable={false}
+      onLayout={handleRootLayout}
+      testID="gameplay-screen"
+    >
       <NativeGameplayViewport
         renderConfig={renderConfig}
         mazeSceneData={activeMazeSceneData}
@@ -144,6 +204,7 @@ export default function GameplayScreen({
       {!isTransitioning ? (
         <View
           pointerEvents="box-none"
+          onLayout={handleHudOverlayLayout}
           style={[styles.hudOverlay, { top: topInset, left: leftInset }]}
         >
           <Pressable

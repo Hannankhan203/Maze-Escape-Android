@@ -147,6 +147,10 @@ export class CameraRig {
     this._targetLookAt = new THREE.Vector3();
     this._targetEuler = new THREE.Euler(0, 0, 0, 'YXZ');
     this._targetQuat = new THREE.Quaternion();
+    this._diagLastLookLogMs = 0;
+    this._diagLastUpdateLogMs = 0;
+    this._diagLastLoggedYaw = this._orbitYaw;
+    this._diagLastLoggedPitch = this._orbitPitch;
 
     this.isDisposed = false;
   }
@@ -307,11 +311,29 @@ export class CameraRig {
    *   (increases `_orbitPitch`, lowering camera smoothly while clamped above floor).
    */
   applyLookDelta(deltaX, deltaY, options = {}) {
-    if (this.isDisposed) return;
+    const now = Date.now();
+    if (this.isDisposed) {
+      console.log('[ABYSS-TOUCH-DIAG][CameraRig] applyLookDelta.discarded', {
+        reason: 'isDisposed',
+        deltaX,
+        deltaY,
+      });
+      return;
+    }
 
     const dx = Number.isFinite(deltaX) ? deltaX : 0;
     const rawDy = Number.isFinite(deltaY) ? deltaY : 0;
-    if (dx === 0 && rawDy === 0) return;
+    if (dx === 0 && rawDy === 0) {
+      if (now - this._diagLastLookLogMs >= 180) {
+        this._diagLastLookLogMs = now;
+        console.log('[ABYSS-TOUCH-DIAG][CameraRig] applyLookDelta.discarded', {
+          reason: 'zeroDelta',
+          deltaX,
+          deltaY,
+        });
+      }
+      return;
+    }
 
     const sensitivity = Number.isFinite(options.sensitivity)
       ? clamp(
@@ -326,6 +348,9 @@ export class CameraRig {
         : this.config.invertY;
     const dy = invertY ? -rawDy : rawDy;
 
+    const beforeYaw = this._orbitYaw;
+    const beforePitch = this._orbitPitch;
+
     if (dx !== 0) {
       this._orbitYaw = normalizeAngle(this._orbitYaw - dx * sensitivity);
     }
@@ -335,6 +360,20 @@ export class CameraRig {
         this.config.minPitch,
         this.config.maxPitch
       );
+    }
+
+    if (now - this._diagLastLookLogMs >= 180) {
+      this._diagLastLookLogMs = now;
+      console.log('[ABYSS-TOUCH-DIAG][CameraRig] applyLookDelta', {
+        dx: Math.round(dx * 100) / 100,
+        rawDy: Math.round(rawDy * 100) / 100,
+        sensitivity,
+        invertY,
+        beforeYaw: Math.round(beforeYaw * 10000) / 10000,
+        beforePitch: Math.round(beforePitch * 10000) / 10000,
+        afterYaw: Math.round(this._orbitYaw * 10000) / 10000,
+        afterPitch: Math.round(this._orbitPitch * 10000) / 10000,
+      });
     }
   }
 
@@ -596,6 +635,27 @@ export class CameraRig {
     }
 
     this.camera.quaternion.slerp(this._targetQuat, rotAlpha);
+
+    if (
+      this._orbitYaw !== this._diagLastLoggedYaw ||
+      this._orbitPitch !== this._diagLastLoggedPitch
+    ) {
+      const now = Date.now();
+      if (now - this._diagLastUpdateLogMs >= 350) {
+        this._diagLastUpdateLogMs = now;
+        this._diagLastLoggedYaw = this._orbitYaw;
+        this._diagLastLoggedPitch = this._orbitPitch;
+        console.log('[ABYSS-TOUCH-DIAG][CameraRig] update.cameraApplied', {
+          orbitYaw: Math.round(this._orbitYaw * 10000) / 10000,
+          orbitPitch: Math.round(this._orbitPitch * 10000) / 10000,
+          camX: Math.round(this.camera.position.x * 1000) / 1000,
+          camY: Math.round(this.camera.position.y * 1000) / 1000,
+          camZ: Math.round(this.camera.position.z * 1000) / 1000,
+          quatX: Math.round(this.camera.quaternion.x * 10000) / 10000,
+          quatY: Math.round(this.camera.quaternion.y * 10000) / 10000,
+        });
+      }
+    }
   }
 
   /**

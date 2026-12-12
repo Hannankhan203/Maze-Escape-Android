@@ -27,6 +27,28 @@ import {
 } from '../../theme/tokens';
 
 const MAX_AUTO_CONTEXT_RECOVERIES = 1;
+const DIAG_TOUCH_MOVE_THROTTLE_MS = 180;
+
+function formatDiagTouchSummary(event) {
+  const nativeEvent = event?.nativeEvent || {};
+  const touches = Array.isArray(nativeEvent.touches) ? nativeEvent.touches : [];
+  const changedTouches = Array.isArray(nativeEvent.changedTouches)
+    ? nativeEvent.changedTouches
+    : [];
+  const primary = touches[0] || changedTouches[0] || nativeEvent;
+  const roundCoord = (val) =>
+    Number.isFinite(val) ? Math.round(val * 10) / 10 : null;
+
+  return {
+    touchesCount: touches.length,
+    changedCount: changedTouches.length,
+    historyActiveTouches: event?.touchHistory?.numberActiveTouches ?? null,
+    pageX: roundCoord(primary?.pageX),
+    pageY: roundCoord(primary?.pageY),
+    locationX: roundCoord(primary?.locationX),
+    locationY: roundCoord(primary?.locationY),
+  };
+}
 
 /**
  * Native Expo GLView + Three.js gameplay viewport component.
@@ -87,9 +109,19 @@ export default function NativeGameplayViewport({
   const onErrorRef = useRef(onError);
   const gestureRef = useRef({
     active: false,
+    slopExceeded: false,
+    slopAnchorDx: 0,
+    slopAnchorDy: 0,
     lastDx: 0,
     lastDy: 0,
   });
+  const diagOverlayLayoutRef = useRef({ width: 0, height: 0 });
+  const diagTouchMoveLastLogMsRef = useRef(0);
+  const diagTouchMoveLoggedSinceStartRef = useRef(false);
+  const diagMoveShouldLastLogMsRef = useRef(0);
+  const diagMoveCaptureLastLogMsRef = useRef(0);
+  const diagPanMoveLastLogMsRef = useRef(0);
+  const diagPanMoveLoggedAfterSlopRef = useRef(false);
 
   configRef.current = resolvedConfig;
   mazeSceneDataRef.current = activeMazeSceneData;
@@ -103,6 +135,9 @@ export default function NativeGameplayViewport({
 
   const resetCameraGesture = useCallback(() => {
     gestureRef.current.active = false;
+    gestureRef.current.slopExceeded = false;
+    gestureRef.current.slopAnchorDx = 0;
+    gestureRef.current.slopAnchorDy = 0;
     gestureRef.current.lastDx = 0;
     gestureRef.current.lastDy = 0;
   }, []);
@@ -117,31 +152,169 @@ export default function NativeGameplayViewport({
     }
   }, [resetCameraGesture]);
 
-  // Single-finger GTA-style free-look swipe responder. Uses refs exclusively so
-  // continuous swiping triggers zero React re-renders.
+  // Single-finger GTA-style free-look swipe responder. Claims responder on
+  // single-touch start so Android's JSResponderHandler calls
+  // requestDisallowInterceptTouchEvent(true) immediately on ACTION_DOWN, while
+  // enforcing the 4dp drag slop before emitting deltas. Uses refs exclusively
+  // so continuous swiping triggers zero React re-renders.
   const panResponder = useMemo(
     () =>
       PanResponder.create({
-        onStartShouldSetPanResponder: () => false,
-        onStartShouldSetPanResponderCapture: () => false,
-        onMoveShouldSetPanResponder: (_event, gestureState) => {
-          if (interactionBlockedRef.current) return false;
-          if (!sessionRef.current || sessionRef.current.isDisposed) return false;
-          if (gestureState.numberActiveTouches !== 1) return false;
-          return (
-            Math.hypot(gestureState.dx, gestureState.dy) >=
-            CAMERA_RIG_DEFAULTS.touchDragSlopDp
-          );
+        onStartShouldSetPanResponder: (event, gestureState) => {
+          const session = sessionRef.current;
+          const blocked = Boolean(interactionBlockedRef.current);
+          const hasSession = Boolean(session);
+          const sessionDisposed = Boolean(session?.isDisposed);
+          const activeTouches =
+            gestureState?.numberActiveTouches ||
+            event?.nativeEvent?.touches?.length ||
+            0;
+
+          let accepted = false;
+          let reason = 'accepted';
+          if (blocked) {
+            reason = 'interactionBlocked';
+          } else if (!hasSession) {
+            reason = 'noSession';
+          } else if (sessionDisposed) {
+            reason = 'sessionDisposed';
+          } else if (activeTouches !== 1) {
+            reason = `activeTouches=${activeTouches}`;
+          } else {
+            accepted = true;
+          }
+
+          console.log('[ABYSS-TOUCH-DIAG][PanResponder] startShouldSet', {
+            accepted,
+            reason,
+            interactionBlocked: blocked,
+            hasSession,
+            isSceneInitialized: Boolean(session?.isSceneInitialized),
+            sessionDisposed,
+            sessionPaused: Boolean(session?.isPaused),
+            gestureNumberActiveTouches: gestureState?.numberActiveTouches ?? null,
+            activeTouches,
+            ...formatDiagTouchSummary(event),
+          });
+
+          return accepted;
         },
-        onMoveShouldSetPanResponderCapture: () => false,
-        onPanResponderGrant: (_event, gestureState) => {
+        onStartShouldSetPanResponderCapture: (event, gestureState) => {
+          console.log('[ABYSS-TOUCH-DIAG][PanResponder] startShouldSetCapture', {
+            accepted: false,
+            gestureNumberActiveTouches: gestureState?.numberActiveTouches ?? null,
+            touchesCount: event?.nativeEvent?.touches?.length ?? 0,
+          });
+          return false;
+        },
+        onMoveShouldSetPanResponder: (event, gestureState) => {
+          const session = sessionRef.current;
+          const blocked = Boolean(interactionBlockedRef.current);
+          const hasSession = Boolean(session);
+          const sessionDisposed = Boolean(session?.isDisposed);
+          const activeTouches = gestureState?.numberActiveTouches ?? 0;
+          const dx = gestureState?.dx ?? 0;
+          const dy = gestureState?.dy ?? 0;
+          const dist = Math.hypot(dx, dy);
+          const slopDp = CAMERA_RIG_DEFAULTS.touchDragSlopDp;
+
+          let accepted = false;
+          let reason = 'accepted';
+          if (blocked) {
+            reason = 'interactionBlocked';
+          } else if (!hasSession) {
+            reason = 'noSession';
+          } else if (sessionDisposed) {
+            reason = 'sessionDisposed';
+          } else if (activeTouches !== 1) {
+            reason = `activeTouches=${activeTouches}`;
+          } else if (dist < slopDp) {
+            reason = 'belowSlop';
+          } else {
+            accepted = true;
+          }
+
+          const now = Date.now();
+          if (
+            accepted ||
+            now - diagMoveShouldLastLogMsRef.current >= DIAG_TOUCH_MOVE_THROTTLE_MS
+          ) {
+            diagMoveShouldLastLogMsRef.current = now;
+            console.log('[ABYSS-TOUCH-DIAG][PanResponder] moveShouldSet', {
+              accepted,
+              reason,
+              dx: Math.round(dx * 10) / 10,
+              dy: Math.round(dy * 10) / 10,
+              hypot: Math.round(dist * 10) / 10,
+              slopDp,
+              activeTouches,
+              touchesCount: event?.nativeEvent?.touches?.length ?? 0,
+            });
+          }
+
+          return accepted;
+        },
+        onMoveShouldSetPanResponderCapture: (_event, gestureState) => {
+          const now = Date.now();
+          if (
+            now - diagMoveCaptureLastLogMsRef.current >= DIAG_TOUCH_MOVE_THROTTLE_MS
+          ) {
+            diagMoveCaptureLastLogMsRef.current = now;
+            console.log('[ABYSS-TOUCH-DIAG][PanResponder] moveShouldSetCapture', {
+              accepted: false,
+              activeTouches: gestureState?.numberActiveTouches ?? 0,
+              dx: Math.round((gestureState?.dx ?? 0) * 10) / 10,
+              dy: Math.round((gestureState?.dy ?? 0) * 10) / 10,
+            });
+          }
+          return false;
+        },
+        onPanResponderGrant: (event, gestureState) => {
           gestureRef.current.active = true;
+          gestureRef.current.slopExceeded = false;
+          gestureRef.current.slopAnchorDx = gestureState.dx;
+          gestureRef.current.slopAnchorDy = gestureState.dy;
           gestureRef.current.lastDx = gestureState.dx;
           gestureRef.current.lastDy = gestureState.dy;
+          diagPanMoveLastLogMsRef.current = 0;
+          diagPanMoveLoggedAfterSlopRef.current = false;
+
+          console.log('[ABYSS-TOUCH-DIAG][PanResponder] grant', {
+            x0: Math.round((gestureState?.x0 ?? 0) * 10) / 10,
+            y0: Math.round((gestureState?.y0 ?? 0) * 10) / 10,
+            dx: gestureState?.dx ?? 0,
+            dy: gestureState?.dy ?? 0,
+            activeTouches: gestureState?.numberActiveTouches ?? null,
+            shouldBlockNative: !interactionBlockedRef.current,
+            overlaySize: diagOverlayLayoutRef.current,
+            ...formatDiagTouchSummary(event),
+          });
+        },
+        onPanResponderStart: (_event, gestureState) => {
+          console.log('[ABYSS-TOUCH-DIAG][PanResponder] responderStart', {
+            activeTouches: gestureState?.numberActiveTouches ?? null,
+            wasActive: gestureRef.current.active,
+          });
+          if (gestureState.numberActiveTouches !== 1) {
+            gestureRef.current.active = false;
+            gestureRef.current.lastDx = gestureState.dx;
+            gestureRef.current.lastDy = gestureState.dy;
+          }
         },
         onPanResponderMove: (_event, gestureState) => {
           const session = sessionRef.current;
+          const now = Date.now();
           if (interactionBlockedRef.current || !session || session.isDisposed) {
+            console.log('[ABYSS-TOUCH-DIAG][PanResponder] move.rejected', {
+              reason: interactionBlockedRef.current
+                ? 'interactionBlocked'
+                : !session
+                  ? 'noSession'
+                  : 'sessionDisposed',
+              activeTouches: gestureState?.numberActiveTouches ?? null,
+              dx: Math.round((gestureState?.dx ?? 0) * 10) / 10,
+              dy: Math.round((gestureState?.dy ?? 0) * 10) / 10,
+            });
             resetCameraGesture();
             return;
           }
@@ -149,6 +322,17 @@ export default function NativeGameplayViewport({
           // Ignore multi-touch / pinch inputs (zoom is excluded in Prompt 6)
           // and re-anchor cleanly so lifting one finger never jumps the camera.
           if (gestureState.numberActiveTouches !== 1) {
+            if (
+              now - diagPanMoveLastLogMsRef.current >= DIAG_TOUCH_MOVE_THROTTLE_MS
+            ) {
+              diagPanMoveLastLogMsRef.current = now;
+              console.log('[ABYSS-TOUCH-DIAG][PanResponder] move.rejected', {
+                reason: 'multiTouch',
+                activeTouches: gestureState?.numberActiveTouches ?? null,
+                dx: Math.round((gestureState?.dx ?? 0) * 10) / 10,
+                dy: Math.round((gestureState?.dy ?? 0) * 10) / 10,
+              });
+            }
             gestureRef.current.active = false;
             gestureRef.current.lastDx = gestureState.dx;
             gestureRef.current.lastDy = gestureState.dy;
@@ -159,7 +343,48 @@ export default function NativeGameplayViewport({
             gestureRef.current.active = true;
             gestureRef.current.lastDx = gestureState.dx;
             gestureRef.current.lastDy = gestureState.dy;
+            if (!gestureRef.current.slopExceeded) {
+              gestureRef.current.slopAnchorDx = gestureState.dx;
+              gestureRef.current.slopAnchorDy = gestureState.dy;
+            }
+            console.log('[ABYSS-TOUCH-DIAG][PanResponder] move.reanchored', {
+              activeTouches: gestureState.numberActiveTouches,
+              dx: Math.round(gestureState.dx * 10) / 10,
+              dy: Math.round(gestureState.dy * 10) / 10,
+              slopExceeded: gestureRef.current.slopExceeded,
+            });
             return;
+          }
+
+          if (!gestureRef.current.slopExceeded) {
+            const movedDistance = Math.hypot(
+              gestureState.dx - gestureRef.current.slopAnchorDx,
+              gestureState.dy - gestureRef.current.slopAnchorDy
+            );
+            if (movedDistance < CAMERA_RIG_DEFAULTS.touchDragSlopDp) {
+              if (
+                now - diagPanMoveLastLogMsRef.current >=
+                DIAG_TOUCH_MOVE_THROTTLE_MS
+              ) {
+                diagPanMoveLastLogMsRef.current = now;
+                console.log('[ABYSS-TOUCH-DIAG][PanResponder] move.deadzone', {
+                  activeTouches: gestureState.numberActiveTouches,
+                  dx: Math.round(gestureState.dx * 10) / 10,
+                  dy: Math.round(gestureState.dy * 10) / 10,
+                  movedDistance: Math.round(movedDistance * 10) / 10,
+                  slopDp: CAMERA_RIG_DEFAULTS.touchDragSlopDp,
+                  slopExceeded: false,
+                });
+              }
+              return;
+            }
+            gestureRef.current.slopExceeded = true;
+            console.log('[ABYSS-TOUCH-DIAG][PanResponder] move.slopExceeded', {
+              activeTouches: gestureState.numberActiveTouches,
+              movedDistance: Math.round(movedDistance * 10) / 10,
+              dx: Math.round(gestureState.dx * 10) / 10,
+              dy: Math.round(gestureState.dy * 10) / 10,
+            });
           }
 
           const rawDeltaX = gestureState.dx - gestureRef.current.lastDx;
@@ -167,21 +392,94 @@ export default function NativeGameplayViewport({
           gestureRef.current.lastDx = gestureState.dx;
           gestureRef.current.lastDy = gestureState.dy;
 
-          if (rawDeltaX === 0 && rawDeltaY === 0) return;
+          if (rawDeltaX === 0 && rawDeltaY === 0) {
+            if (
+              now - diagPanMoveLastLogMsRef.current >= DIAG_TOUCH_MOVE_THROTTLE_MS
+            ) {
+              diagPanMoveLastLogMsRef.current = now;
+              console.log('[ABYSS-TOUCH-DIAG][PanResponder] move.zeroDelta', {
+                activeTouches: gestureState.numberActiveTouches,
+                dx: Math.round(gestureState.dx * 10) / 10,
+                dy: Math.round(gestureState.dy * 10) / 10,
+                slopExceeded: true,
+              });
+            }
+            return;
+          }
 
           const maxDelta = CAMERA_RIG_DEFAULTS.maxSingleMoveDeltaDp;
           const deltaX = Math.max(-maxDelta, Math.min(maxDelta, rawDeltaX));
           const deltaY = Math.max(-maxDelta, Math.min(maxDelta, rawDeltaY));
 
-          session.applyCameraLookDelta(deltaX, deltaY);
+          const acceptedBySession = session.applyCameraLookDelta(deltaX, deltaY);
+          if (
+            !diagPanMoveLoggedAfterSlopRef.current ||
+            now - diagPanMoveLastLogMsRef.current >= DIAG_TOUCH_MOVE_THROTTLE_MS
+          ) {
+            diagPanMoveLoggedAfterSlopRef.current = true;
+            diagPanMoveLastLogMsRef.current = now;
+            console.log('[ABYSS-TOUCH-DIAG][PanResponder] move.cameraInput', {
+              acceptedBySession,
+              activeTouches: gestureState.numberActiveTouches,
+              slopExceeded: gestureRef.current.slopExceeded,
+              dx: Math.round(gestureState.dx * 10) / 10,
+              dy: Math.round(gestureState.dy * 10) / 10,
+              rawDeltaX: Math.round(rawDeltaX * 100) / 100,
+              rawDeltaY: Math.round(rawDeltaY * 100) / 100,
+              deltaX: Math.round(deltaX * 100) / 100,
+              deltaY: Math.round(deltaY * 100) / 100,
+            });
+          }
         },
-        onPanResponderRelease: () => {
+        onPanResponderEnd: (_event, gestureState) => {
+          console.log('[ABYSS-TOUCH-DIAG][PanResponder] responderEnd', {
+            activeTouches: gestureState?.numberActiveTouches ?? null,
+          });
+          if (gestureState.numberActiveTouches !== 1) {
+            gestureRef.current.active = false;
+          }
+        },
+        onPanResponderRelease: (_event, gestureState) => {
+          console.log('[ABYSS-TOUCH-DIAG][PanResponder] release', {
+            activeTouches: gestureState?.numberActiveTouches ?? null,
+            dx: Math.round((gestureState?.dx ?? 0) * 10) / 10,
+            dy: Math.round((gestureState?.dy ?? 0) * 10) / 10,
+            slopExceeded: gestureRef.current.slopExceeded,
+          });
           resetCameraGesture();
         },
-        onPanResponderTerminate: () => {
+        onPanResponderTerminate: (_event, gestureState) => {
+          console.log('[ABYSS-TOUCH-DIAG][PanResponder] terminate', {
+            activeTouches: gestureState?.numberActiveTouches ?? null,
+            dx: Math.round((gestureState?.dx ?? 0) * 10) / 10,
+            dy: Math.round((gestureState?.dy ?? 0) * 10) / 10,
+            slopExceeded: gestureRef.current.slopExceeded,
+          });
           resetCameraGesture();
         },
-        onPanResponderTerminationRequest: () => true,
+        onPanResponderTerminationRequest: (_event, gestureState) => {
+          const allowTermination = Boolean(
+            interactionBlockedRef.current ||
+              !sessionRef.current ||
+              sessionRef.current.isDisposed
+          );
+          console.log('[ABYSS-TOUCH-DIAG][PanResponder] terminationRequest', {
+            allowTermination,
+            interactionBlocked: Boolean(interactionBlockedRef.current),
+            hasSession: Boolean(sessionRef.current),
+            sessionDisposed: Boolean(sessionRef.current?.isDisposed),
+            activeTouches: gestureState?.numberActiveTouches ?? null,
+          });
+          return allowTermination;
+        },
+        onShouldBlockNativeResponder: () => {
+          const blockNative = !interactionBlockedRef.current;
+          console.log(
+            '[ABYSS-TOUCH-DIAG][PanResponder] shouldBlockNativeResponder',
+            { blockNative }
+          );
+          return blockNative;
+        },
       }),
     [resetCameraGesture]
   );
@@ -208,6 +506,34 @@ export default function NativeGameplayViewport({
       }
     };
   }, []);
+
+  // Track viewport & interaction state transitions for runtime touch diagnostics.
+  useEffect(() => {
+    const session = sessionRef.current;
+    console.log('[ABYSS-TOUCH-DIAG][Viewport] state', {
+      platform: Platform.OS,
+      overlayMounted: !viewportError,
+      viewportError: viewportError || null,
+      isInteractionDisabled: Boolean(isInteractionDisabled),
+      isPaused: Boolean(isPaused),
+      isAppActive: Boolean(isAppActive),
+      effectivePaused,
+      interactionBlocked,
+      overlayPointerEvents: interactionBlocked ? 'none' : 'auto',
+      overlayLayout: diagOverlayLayoutRef.current,
+      hasSession: Boolean(session),
+      isSceneInitialized: Boolean(session?.isSceneInitialized),
+      sessionDisposed: Boolean(session?.isDisposed),
+      sessionPaused: Boolean(session?.isPaused),
+    });
+  }, [
+    viewportError,
+    isInteractionDisabled,
+    isPaused,
+    isAppActive,
+    effectivePaused,
+    interactionBlocked,
+  ]);
 
   // Reset any in-flight swipe gesture when interaction is disabled (e.g. launch transition).
   useEffect(() => {
@@ -320,6 +646,11 @@ export default function NativeGameplayViewport({
             if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
               return;
             }
+            console.log('[ABYSS-TOUCH-DIAG][Viewport] onFirstFrame', {
+              interactionBlocked: Boolean(interactionBlockedRef.current),
+              effectivePaused: Boolean(effectivePausedRef.current),
+              overlayLayout: diagOverlayLayoutRef.current,
+            });
             autoRecoveryCountRef.current = 0;
             if (typeof onReadyRef.current === 'function') {
               onReadyRef.current();
@@ -344,6 +675,12 @@ export default function NativeGameplayViewport({
         }
 
         sessionRef.current = session;
+        console.log('[ABYSS-TOUCH-DIAG][Viewport] sessionCreated', {
+          layoutWidth: width,
+          layoutHeight: height,
+          interactionBlocked: Boolean(interactionBlockedRef.current),
+          effectivePaused: Boolean(effectivePausedRef.current),
+        });
 
         const isCancelled = () =>
           !isMountedRef.current ||
@@ -354,6 +691,14 @@ export default function NativeGameplayViewport({
         session
           .initializeAsync({ isCancelled })
           .then((initialized) => {
+            console.log('[ABYSS-TOUCH-DIAG][Viewport] initializeAsync.done', {
+              initialized: Boolean(initialized),
+              cancelled: isCancelled(),
+              effectivePaused: Boolean(effectivePausedRef.current),
+              interactionBlocked: Boolean(interactionBlockedRef.current),
+              isSceneInitialized: Boolean(session.isSceneInitialized),
+              sessionDisposed: Boolean(session.isDisposed),
+            });
             if (!initialized || isCancelled()) {
               return;
             }
@@ -384,6 +729,10 @@ export default function NativeGameplayViewport({
 
   const handleLayout = useCallback((event) => {
     const { width, height } = event?.nativeEvent?.layout || {};
+    console.log('[ABYSS-TOUCH-DIAG][Viewport] container.onLayout', {
+      width: Number.isFinite(width) ? Math.round(width) : width,
+      height: Number.isFinite(height) ? Math.round(height) : height,
+    });
     if (!Number.isFinite(width) || !Number.isFinite(height)) return;
     if (width <= 0 || height <= 0) return;
 
@@ -391,6 +740,57 @@ export default function NativeGameplayViewport({
     if (sessionRef.current && !sessionRef.current.isDisposed) {
       sessionRef.current.resize(width, height);
     }
+  }, []);
+
+  const handleGestureOverlayLayout = useCallback((event) => {
+    const layout = event?.nativeEvent?.layout || {};
+    const width = Math.round(layout.width ?? 0);
+    const height = Math.round(layout.height ?? 0);
+    diagOverlayLayoutRef.current = { width, height };
+    console.log('[ABYSS-TOUCH-DIAG][Viewport] gestureOverlay.onLayout', {
+      x: Math.round(layout.x ?? 0),
+      y: Math.round(layout.y ?? 0),
+      width,
+      height,
+      interactionBlocked: Boolean(interactionBlockedRef.current),
+      pointerEvents: interactionBlockedRef.current ? 'none' : 'auto',
+    });
+  }, []);
+
+  const handleOverlayTouchStart = useCallback((event) => {
+    diagTouchMoveLoggedSinceStartRef.current = false;
+    diagTouchMoveLastLogMsRef.current = 0;
+    console.log('[ABYSS-TOUCH-DIAG][TouchDispatch] onTouchStart', {
+      interactionBlocked: Boolean(interactionBlockedRef.current),
+      overlayLayout: diagOverlayLayoutRef.current,
+      ...formatDiagTouchSummary(event),
+    });
+  }, []);
+
+  const handleOverlayTouchMove = useCallback((event) => {
+    const now = Date.now();
+    if (
+      !diagTouchMoveLoggedSinceStartRef.current ||
+      now - diagTouchMoveLastLogMsRef.current >= DIAG_TOUCH_MOVE_THROTTLE_MS
+    ) {
+      diagTouchMoveLoggedSinceStartRef.current = true;
+      diagTouchMoveLastLogMsRef.current = now;
+      console.log('[ABYSS-TOUCH-DIAG][TouchDispatch] onTouchMove', {
+        ...formatDiagTouchSummary(event),
+      });
+    }
+  }, []);
+
+  const handleOverlayTouchEnd = useCallback((event) => {
+    console.log('[ABYSS-TOUCH-DIAG][TouchDispatch] onTouchEnd', {
+      ...formatDiagTouchSummary(event),
+    });
+  }, []);
+
+  const handleOverlayTouchCancel = useCallback((event) => {
+    console.log('[ABYSS-TOUCH-DIAG][TouchDispatch] onTouchCancel', {
+      ...formatDiagTouchSummary(event),
+    });
   }, []);
 
   const handleRetryViewport = useCallback(() => {
@@ -427,6 +827,7 @@ export default function NativeGameplayViewport({
           <GLView
             key={surfaceKey}
             style={styles.glSurface}
+            pointerEvents="none"
             msaaSamples={Platform.OS === 'ios' ? resolvedConfig.msaaSamples : undefined}
             webglContextAttributes={
               Platform.OS === 'web' ? webContextAttributes : undefined
@@ -438,8 +839,13 @@ export default function NativeGameplayViewport({
             style={styles.gestureOverlay}
             pointerEvents={interactionBlocked ? 'none' : 'auto'}
             collapsable={false}
+            onLayout={handleGestureOverlayLayout}
             testID="gameplay-camera-gesture-layer"
             {...panResponder.panHandlers}
+            onTouchStart={handleOverlayTouchStart}
+            onTouchMove={handleOverlayTouchMove}
+            onTouchEnd={handleOverlayTouchEnd}
+            onTouchCancel={handleOverlayTouchCancel}
           />
         </>
       ) : (
@@ -477,6 +883,7 @@ export default function NativeGameplayViewport({
 const styles = StyleSheet.create({
   container: {
     flex: 1,
+    position: 'relative',
     backgroundColor: RENDERER_DEFAULTS.backgroundColorCss,
     overflow: 'hidden',
   },
@@ -484,14 +891,24 @@ const styles = StyleSheet.create({
     flex: 1,
     width: '100%',
     height: '100%',
+    zIndex: 0,
     backgroundColor: RENDERER_DEFAULTS.backgroundColorCss,
   },
   gestureOverlay: {
-    ...StyleSheet.absoluteFillObject,
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    zIndex: 1,
     backgroundColor: 'transparent',
   },
   errorOverlay: {
-    ...StyleSheet.absoluteFillObject,
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
     alignItems: 'center',
     justifyContent: 'center',
     padding: SPACING[6],
