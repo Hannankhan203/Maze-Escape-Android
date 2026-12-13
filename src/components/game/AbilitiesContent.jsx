@@ -202,8 +202,13 @@ export default function AbilitiesContent({
     return 1;
   }, [width]);
 
-  const cardWidthPercent =
-    columnCount === 3 ? '32.2%' : columnCount === 2 ? '48.8%' : '100%';
+  const abilityRows = useMemo(() => {
+    const rows = [];
+    for (let i = 0; i < ABILITY_DISPLAY_ORDER.length; i += columnCount) {
+      rows.push(ABILITY_DISPLAY_ORDER.slice(i, i + columnCount));
+    }
+    return rows;
+  }, [columnCount]);
 
   const safeKeysCollected = Math.max(0, Math.floor(Number(keysCollected) || 0));
   const safeTotalKeys = Math.max(0, Math.floor(Number(totalKeys) || 0));
@@ -264,132 +269,150 @@ export default function AbilitiesContent({
 
       {/* 12-Item Collectible & Ability Grid */}
       <View style={styles.grid}>
-        {ABILITY_DISPLAY_ORDER.map((type) => {
-          const def = COLLECTIBLE_DEFINITIONS[type];
-          if (!def) return null;
+        {abilityRows.map((row) => (
+          <View key={row.join('-')} style={styles.gridRow}>
+            {row.map((type) => {
+              const def = COLLECTIBLE_DEFINITIONS[type];
+              if (!def) return null;
 
-          const effectKey = EFFECT_KEY_BY_TYPE[type] || null;
-          const remainingMs = effectKey ? Number(safeEffects[effectKey]) || 0 : 0;
-          const remainingText = formatRemainingSeconds(remainingMs);
-          const isTimedActive = Boolean(remainingText);
+              const effectKey = EFFECT_KEY_BY_TYPE[type] || null;
+              const remainingMs = effectKey
+                ? Number(safeEffects[effectKey]) || 0
+                : 0;
+              const remainingText = formatRemainingSeconds(remainingMs);
+              const isTimedActive = Boolean(remainingText);
 
-          let statusLabel = '';
-          let isHighlighted = isTimedActive;
+              let statusLabel = '';
+              let isHighlighted = isTimedActive;
 
-          if (type === COLLECTIBLE_TYPES.WARDING_CHARM) {
-            const count = Math.max(
-              0,
-              Math.floor(Number(safeEffects.wardingCharmsCount) || 0)
-            );
-            const maxStacks = def.maxStacks || 2;
-            statusLabel = `Equipped: ${count}/${maxStacks}`;
-            if (count > 0) isHighlighted = true;
-          } else if (type === COLLECTIBLE_TYPES.SOUL_SHARDS) {
-            statusLabel = `Collected: ${safeShardsCollected}/${safeTotalShards}`;
-            if (safeShardsCollected > 0) isHighlighted = true;
-          } else if (type === COLLECTIBLE_TYPES.FLARE_AMMO) {
-            statusLabel = `Carried: ${safeFlareAmmo}/${safeMaxFlare}`;
-            if (safeFlareAmmo > 0) isHighlighted = true;
-          } else {
-            const heldCount = Math.max(
-              0,
-              Math.floor(Number(safeInventory[type]) || 0)
-            );
-            statusLabel = `Held: ${heldCount}`;
-            if (heldCount > 0) isHighlighted = true;
-          }
+              if (type === COLLECTIBLE_TYPES.WARDING_CHARM) {
+                const count = Math.max(
+                  0,
+                  Math.floor(Number(safeEffects.wardingCharmsCount) || 0)
+                );
+                const maxStacks = def.maxStacks || 2;
+                statusLabel = `Equipped: ${count}/${maxStacks}`;
+                if (count > 0) isHighlighted = true;
+              } else if (type === COLLECTIBLE_TYPES.SOUL_SHARDS) {
+                statusLabel = `Collected: ${safeShardsCollected}/${safeTotalShards}`;
+                if (safeShardsCollected > 0) isHighlighted = true;
+              } else if (type === COLLECTIBLE_TYPES.FLARE_AMMO) {
+                statusLabel = `Carried: ${safeFlareAmmo}/${safeMaxFlare}`;
+                if (safeFlareAmmo > 0) isHighlighted = true;
+              } else {
+                const heldCount = Math.max(
+                  0,
+                  Math.floor(Number(safeInventory[type]) || 0)
+                );
+                statusLabel = `Held: ${heldCount}`;
+                if (heldCount > 0) isHighlighted = true;
+              }
 
-          const badgeText = isTimedActive
-            ? `ACTIVE ${remainingText}`
-            : def.activation === COLLECTIBLE_ACTIVATION_MODE.MANUAL
-              ? def.hotkeyLabel
-              : def.activation === COLLECTIBLE_ACTIVATION_MODE.PASSIVE
-                ? 'PASSIVE'
-                : def.hotkeyLabel.toUpperCase();
+              const badgeText = isTimedActive
+                ? `ACTIVE ${remainingText}`
+                : def.activation === COLLECTIBLE_ACTIVATION_MODE.MANUAL
+                  ? def.hotkeyLabel
+                  : def.activation === COLLECTIBLE_ACTIVATION_MODE.PASSIVE
+                    ? 'PASSIVE'
+                    : def.hotkeyLabel.toUpperCase();
 
-          return (
-            <View
-              key={type}
-              style={[
-                styles.card,
-                { width: cardWidthPercent },
-                isHighlighted && {
-                  borderColor: `${def.color}88`,
-                  backgroundColor: 'rgba(18, 26, 40, 0.94)',
-                },
-              ]}
-              testID={`ability-card-${type}`}
-            >
-              <View style={styles.cardHeader}>
-                <View
-                  style={[
-                    styles.iconBadge,
-                    {
-                      borderColor: `${def.color}66`,
-                      backgroundColor: `${def.color}1C`,
-                    },
-                  ]}
-                >
-                  <AbilityGlyph
-                    type={type}
-                    color={def.color}
-                    accentColor={def.accentColor}
-                  />
-                </View>
-
-                <View style={styles.cardTitleWrap}>
-                  <Text style={styles.cardTitle} numberOfLines={1}>
-                    {def.name}
-                  </Text>
-                  <Text
-                    style={[styles.cardEffect, { color: def.accentColor }]}
-                    numberOfLines={1}
-                  >
-                    {def.effectSummary}
-                  </Text>
-                </View>
-
-                <View
-                  style={[
-                    styles.badge,
-                    isTimedActive
-                      ? {
-                          backgroundColor: `${def.color}2E`,
-                          borderColor: def.color,
-                        }
-                      : styles.badgeDefault,
-                  ]}
-                >
-                  <Text
+              return (
+                <View key={type} style={styles.gridCell}>
+                  <View
                     style={[
-                      styles.badgeText,
-                      isTimedActive && { color: def.accentColor },
+                      styles.card,
+                      isHighlighted && {
+                        borderColor: `${def.color}88`,
+                        backgroundColor: 'rgba(18, 26, 40, 0.94)',
+                      },
                     ]}
-                    numberOfLines={1}
+                    testID={`ability-card-${type}`}
                   >
-                    {badgeText}
-                  </Text>
+                    <View style={styles.cardHeader}>
+                      <View
+                        style={[
+                          styles.iconBadge,
+                          {
+                            borderColor: `${def.color}66`,
+                            backgroundColor: `${def.color}1C`,
+                          },
+                        ]}
+                      >
+                        <AbilityGlyph
+                          type={type}
+                          color={def.color}
+                          accentColor={def.accentColor}
+                        />
+                      </View>
+
+                      <View style={styles.cardTitleWrap}>
+                        <Text style={styles.cardTitle} numberOfLines={1}>
+                          {def.name}
+                        </Text>
+                        <Text
+                          style={[styles.cardEffect, { color: def.accentColor }]}
+                          numberOfLines={1}
+                        >
+                          {def.effectSummary}
+                        </Text>
+                      </View>
+
+                      <View
+                        style={[
+                          styles.badge,
+                          isTimedActive
+                            ? {
+                                backgroundColor: `${def.color}2E`,
+                                borderColor: def.color,
+                              }
+                            : styles.badgeDefault,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.badgeText,
+                            isTimedActive && { color: def.accentColor },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {badgeText}
+                        </Text>
+                      </View>
+                    </View>
+
+                    <Text style={styles.cardDescription}>
+                      {def.description}
+                    </Text>
+
+                    <View style={styles.cardFooter}>
+                      <Text
+                        style={[
+                          styles.cardStatus,
+                          isHighlighted && { color: COLORS.textPrimary },
+                        ]}
+                      >
+                        {statusLabel}
+                      </Text>
+                      <Text style={styles.cardCategory}>
+                        {def.category.toUpperCase()}
+                      </Text>
+                    </View>
+                  </View>
                 </View>
-              </View>
-
-              <Text style={styles.cardDescription}>{def.description}</Text>
-
-              <View style={styles.cardFooter}>
-                <Text
-                  style={[
-                    styles.cardStatus,
-                    isHighlighted && { color: COLORS.textPrimary },
-                  ]}
-                >
-                  {statusLabel}
-                </Text>
-                <Text style={styles.cardCategory}>
-                  {def.category.toUpperCase()}
-                </Text>
-              </View>
-            </View>
-          );
-        })}
+              );
+            })}
+            {row.length < columnCount
+              ? Array.from({ length: columnCount - row.length }).map(
+                  (_, spacerIndex) => (
+                    <View
+                      key={`spacer-${spacerIndex}`}
+                      style={styles.gridCell}
+                    />
+                  )
+                )
+              : null}
+          </View>
+        ))}
       </View>
     </View>
   );
@@ -615,9 +638,11 @@ const glyphStyles = StyleSheet.create({
 
 const styles = StyleSheet.create({
   container: {
+    width: '100%',
     gap: SPACING[3],
   },
   summaryRow: {
+    width: '100%',
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: SPACING[3],
@@ -678,18 +703,28 @@ const styles = StyleSheet.create({
     color: COLORS.textMuted,
   },
   grid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'space-between',
+    width: '100%',
     gap: SPACING[3],
   },
+  gridRow: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    gap: SPACING[3],
+  },
+  gridCell: {
+    flex: 1,
+    minWidth: 0,
+  },
   card: {
+    flex: 1,
     backgroundColor: 'rgba(13, 19, 30, 0.88)',
     borderWidth: 1,
     borderColor: COLORS.borderStone,
     borderRadius: 10,
     padding: SPACING[3],
     gap: SPACING[2],
+    justifyContent: 'space-between',
   },
   cardHeader: {
     flexDirection: 'row',

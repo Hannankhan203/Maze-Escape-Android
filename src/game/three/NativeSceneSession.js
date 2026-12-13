@@ -2447,7 +2447,14 @@ export class NativeSceneSession {
   // =========================================================================
 
   _scheduleNextFrame() {
-    if (this.isDisposed || !this._running || this._paused) return;
+    if (
+      this.isDisposed ||
+      !this._running ||
+      this._paused ||
+      this._rafId !== null
+    ) {
+      return;
+    }
     if (typeof requestAnimationFrame === 'function') {
       this._rafId = requestAnimationFrame(this._handleAnimationFrame);
     }
@@ -2563,6 +2570,9 @@ export class NativeSceneSession {
 
   pause() {
     if (this.isDisposed) return;
+    if (this._paused && !this._running && this._rafId === null) {
+      return;
+    }
     this._paused = true;
     this._running = false;
     this._lastFrameTimeMs = null;
@@ -2579,6 +2589,7 @@ export class NativeSceneSession {
 
   resume() {
     if (this.isDisposed || !this._initialized) return;
+    if (this._running && !this._paused) return;
     this._paused = false;
     this._running = true;
     this._lastFrameTimeMs = null;

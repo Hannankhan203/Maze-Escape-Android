@@ -187,17 +187,21 @@ export class PauseMenuAmbienceController {
       return;
     }
     this._audioModeConfigured = true;
-    Promise.resolve(
-      setAudioModeAsync({
-        playsInSilentMode: true,
-        interruptionMode: 'duckOthers',
-        allowsRecording: false,
-        shouldPlayInBackground: false,
-        shouldRouteThroughEarpiece: false,
-      })
-    ).catch(() => {
-      // Non-native or restricted environments can still proceed safely.
-    });
+    try {
+      Promise.resolve(
+        setAudioModeAsync({
+          playsInSilentMode: true,
+          interruptionMode: 'duckOthers',
+          allowsRecording: false,
+          shouldPlayInBackground: false,
+          shouldRouteThroughEarpiece: false,
+        })
+      ).catch(() => {
+        // Non-native or restricted environments can still proceed safely.
+      });
+    } catch {
+      // Ignore synchronous audio mode setup failures in restricted runtimes.
+    }
   }
 
   _applyAllVolumes() {
@@ -289,6 +293,15 @@ export class PauseMenuAmbienceController {
   }
 
   stopImmediate() {
+    if (
+      !this._active &&
+      this._bedPlayers.length === 0 &&
+      this._activeEvents.size === 0 &&
+      this._industrialTimer === null &&
+      this._psychTimer === null
+    ) {
+      return;
+    }
     this._lifecycleId += 1;
     this._active = false;
     this._clearTimers();
@@ -296,6 +309,7 @@ export class PauseMenuAmbienceController {
   }
 
   handleAppBackground() {
+    if (this._backgrounded) return;
     this._backgrounded = true;
     if (!this._active) return;
 
@@ -305,8 +319,9 @@ export class PauseMenuAmbienceController {
   }
 
   handleAppForeground() {
+    const wasBackgrounded = this._backgrounded;
     this._backgrounded = false;
-    if (!this._active || this._disposed) return;
+    if (!wasBackgrounded || !this._active || this._disposed) return;
 
     this._lifecycleId += 1;
     const token = this._lifecycleId;

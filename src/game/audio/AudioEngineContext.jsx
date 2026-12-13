@@ -87,6 +87,10 @@ export function AudioEngineProvider({
   const controllerRef = useRef(null);
   const pauseControllerRef = useRef(null);
   const audioSettingsRef = useRef(normalizedInitial);
+  const isMountedRef = useRef(true);
+  const isAppBackgroundedRef = useRef(
+    (AppState.currentState || 'active') !== 'active'
+  );
 
   const getController = useCallback(() => {
     if (!controllerRef.current) {
@@ -94,6 +98,7 @@ export function AudioEngineProvider({
         audioSettingsRef.current,
         {
           onStateChange: (snapshot) => {
+            if (!isMountedRef.current) return;
             setIsAvailable(Boolean(snapshot.isAvailable));
             setIsPlaying(Boolean(snapshot.isPlaying));
             setControllerState(snapshot.state);
@@ -112,7 +117,10 @@ export function AudioEngineProvider({
         ambience: audioSettingsRef.current.ambience,
         muted: audioSettingsRef.current.muted,
       });
-      if ((AppState.currentState || 'active') !== 'active') {
+      if (
+        isAppBackgroundedRef.current ||
+        (AppState.currentState || 'active') !== 'active'
+      ) {
         pauseCtrl.handleAppBackground();
       }
       pauseControllerRef.current = pauseCtrl;
@@ -154,19 +162,33 @@ export function AudioEngineProvider({
   useEffect(() => {
     const controller = getController();
     let lastAppState = AppState.currentState || 'active';
+    isAppBackgroundedRef.current = lastAppState !== 'active';
 
     if (lastAppState !== 'active') {
       controller.pauseForBackground();
       pauseControllerRef.current?.handleAppBackground();
+      if (isMountedRef.current) {
+        setIsPauseAmbiencePlaying(false);
+      }
     }
 
     const subscription = AppState.addEventListener('change', (nextAppState) => {
       if (nextAppState === 'background' || nextAppState === 'inactive') {
+        isAppBackgroundedRef.current = true;
         controller.pauseForBackground();
         pauseControllerRef.current?.handleAppBackground();
+        if (isMountedRef.current) {
+          setIsPauseAmbiencePlaying(false);
+        }
       } else if (nextAppState === 'active' && lastAppState !== 'active') {
+        isAppBackgroundedRef.current = false;
         controller.resumeFromForeground().catch(() => {});
         pauseControllerRef.current?.handleAppForeground();
+        if (isMountedRef.current) {
+          setIsPauseAmbiencePlaying(
+            Boolean(pauseControllerRef.current?.isRunning())
+          );
+        }
       }
       lastAppState = nextAppState;
     });
@@ -180,7 +202,9 @@ export function AudioEngineProvider({
 
   // Dispose controllers and release all native players on provider unmount
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       if (controllerRef.current) {
         controllerRef.current.dispose();
         controllerRef.current = null;
@@ -196,7 +220,9 @@ export function AudioEngineProvider({
     (options) => {
       if (pauseControllerRef.current) {
         pauseControllerRef.current.stopImmediate();
-        setIsPauseAmbiencePlaying(false);
+        if (isMountedRef.current) {
+          setIsPauseAmbiencePlaying(false);
+        }
       }
       const controller = getController();
       return controller.activate(options).catch(() => false);
@@ -221,7 +247,11 @@ export function AudioEngineProvider({
       muted: audioSettingsRef.current.muted,
     });
     const started = pauseCtrl.startImmediate();
-    setIsPauseAmbiencePlaying(Boolean(started));
+    if (isMountedRef.current) {
+      setIsPauseAmbiencePlaying(
+        Boolean(started && !isAppBackgroundedRef.current)
+      );
+    }
     return started;
   }, [getPauseController]);
 
@@ -229,7 +259,9 @@ export function AudioEngineProvider({
     if (pauseControllerRef.current) {
       pauseControllerRef.current.stopImmediate();
     }
-    setIsPauseAmbiencePlaying(false);
+    if (isMountedRef.current) {
+      setIsPauseAmbiencePlaying(false);
+    }
   }, []);
 
   const fadeOutForGameTransition = useCallback((options) => {

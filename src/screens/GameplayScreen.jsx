@@ -148,6 +148,8 @@ export default function GameplayScreen({
   updateSettingFnRef.current = settingsContext?.updateSetting || null;
 
   const [isPauseMenuOpen, setIsPauseMenuOpen] = useState(false);
+  const isPauseMenuOpenRef = useRef(isPauseMenuOpen);
+  isPauseMenuOpenRef.current = isPauseMenuOpen;
   const [isSprintPressed, setIsSprintPressed] = useState(false);
   const [staminaHud, setStaminaHud] = useState(() => buildStaminaHudSnapshot());
   const [weaponHud, setWeaponHud] = useState(() =>
@@ -600,7 +602,7 @@ export default function GameplayScreen({
   }, []);
 
   const handleOpenPause = useCallback(() => {
-    if (isTransitioning) return;
+    if (isTransitioning || isPauseMenuOpenRef.current) return;
     touchRouter.resetAll();
     resetAllControlInputs();
     viewportBridgeRef.current?.setWeaponAiming?.(false);
@@ -878,7 +880,9 @@ export default function GameplayScreen({
 
   // Auto-pause active gameplay and flush settings sync when backgrounded on Android.
   useEffect(() => {
+    let isEffectActive = true;
     const subscription = AppState.addEventListener('change', (nextState) => {
+      if (!isEffectActive) return;
       const nextActive = nextState === 'active';
       setIsAppActive(nextActive);
       if (!nextActive) {
@@ -889,20 +893,23 @@ export default function GameplayScreen({
           const flushResult = flushCloudSync();
           if (flushResult && typeof flushResult.catch === 'function') {
             flushResult.catch((error) => {
-              console.warn(
-                '[GameplayScreen] Cloud settings sync flush failed:',
-                error
-              );
+              if (isEffectActive) {
+                console.warn(
+                  '[GameplayScreen] Cloud settings sync flush failed:',
+                  error
+                );
+              }
             });
           }
         }
         if (!isTransitioning) {
-          setIsPauseMenuOpen(true);
+          setIsPauseMenuOpen((prev) => (prev ? prev : true));
         }
       }
     });
 
     return () => {
+      isEffectActive = false;
       if (subscription && typeof subscription.remove === 'function') {
         subscription.remove();
       }
