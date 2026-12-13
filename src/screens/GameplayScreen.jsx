@@ -52,7 +52,6 @@ import {
   FONT_WEIGHTS,
   RADII,
   SPACING,
-  TYPOGRAPHY,
 } from '../theme/tokens';
 
 const SPRINT_BUTTON_SIZE = 58;
@@ -810,7 +809,14 @@ export default function GameplayScreen({
 
   const handleToggleWeaponAim = useCallback(() => {
     if (controlsBlocked) return;
-    viewportBridgeRef.current?.setWeaponAiming?.(!weaponHud.isAiming);
+    const bridge = viewportBridgeRef.current;
+    if (!bridge || typeof bridge.setWeaponAiming !== 'function') return;
+    const liveWeaponState = bridge.getWeaponState?.();
+    const currentlyAiming =
+      liveWeaponState && typeof liveWeaponState.isAiming === 'boolean'
+        ? liveWeaponState.isAiming
+        : weaponHud.isAiming;
+    bridge.setWeaponAiming(!currentlyAiming);
   }, [controlsBlocked, weaponHud.isAiming]);
 
   const handleFireFlareGun = useCallback(() => {
@@ -835,8 +841,10 @@ export default function GameplayScreen({
     weaponHud.state === WEAPON_STATES.HOLSTERING;
   const chamberRoundCount = weaponHud.chamberLoaded ? 1 : 0;
   const ammoReadout = `${chamberRoundCount}+${weaponHud.reserveAmmo}`;
-  const weaponHudBottomOffset =
-    bottomInset + (isTouchHudVisible ? SPRINT_BUTTON_SIZE + 26 : 12);
+  const weaponHudBottomOffset = bottomInset + 12;
+  const weaponHudRightOffset =
+    rightInset +
+    (isTouchHudVisible ? SPRINT_BUTTON_SIZE + SPRINT_HIT_PADDING + 14 : 0);
 
   return (
     <View
@@ -880,7 +888,15 @@ export default function GameplayScreen({
           onContextLost={handleViewportContextLost}
           onError={handleViewportError}
           onExitToMenu={handleExitToMenu}
-        />
+        >
+          <CenterCrosshair
+            visible={isCrosshairVisible}
+            weaponState={weaponHud}
+            stealthState={specialCameraState?.stealthState}
+            reloadKeyLabel="RELOAD"
+            reducedMotion={renderConfig.reducedMotion}
+          />
+        </NativeGameplayViewport>
 
         {isTouchHudVisible ? (
           <>
@@ -976,6 +992,7 @@ export default function GameplayScreen({
         >
           <Pressable
             onPress={handleOpenPause}
+            hitSlop={{ top: 6, bottom: 6, left: 6, right: 4 }}
             accessibilityRole="button"
             accessibilityLabel="Open Pause Menu"
             testID="gameplay-pause-btn"
@@ -1003,7 +1020,7 @@ export default function GameplayScreen({
             <Pressable
               onPress={() => handleSelectCameraMode(CAMERA_MODES.FIRST_PERSON)}
               disabled={controlsBlocked}
-              hitSlop={{ top: 4, bottom: 4, left: 4, right: 2 }}
+              hitSlop={{ top: 6, bottom: 6, left: 2, right: 2 }}
               accessibilityRole="button"
               accessibilityLabel="First-person camera"
               accessibilityState={{
@@ -1034,7 +1051,7 @@ export default function GameplayScreen({
             <Pressable
               onPress={() => handleSelectCameraMode(CAMERA_MODES.THIRD_PERSON)}
               disabled={controlsBlocked}
-              hitSlop={{ top: 4, bottom: 4, left: 2, right: 4 }}
+              hitSlop={{ top: 6, bottom: 6, left: 2, right: 4 }}
               accessibilityRole="button"
               accessibilityLabel="Third-person camera"
               accessibilityState={{
@@ -1082,20 +1099,12 @@ export default function GameplayScreen({
         </View>
       ) : null}
 
-      <CenterCrosshair
-        visible={isCrosshairVisible}
-        weaponState={weaponHud}
-        stealthState={specialCameraState?.stealthState}
-        reloadKeyLabel="RELOAD"
-        reducedMotion={renderConfig.reducedMotion}
-      />
-
       {isWeaponHudVisible ? (
         <View
           pointerEvents="box-none"
           style={[
             styles.weaponHudOverlay,
-            { bottom: weaponHudBottomOffset, right: rightInset },
+            { bottom: weaponHudBottomOffset, right: weaponHudRightOffset },
           ]}
           testID="gameplay-weapon-hud"
         >
@@ -1121,7 +1130,7 @@ export default function GameplayScreen({
                 disabled={
                   controlsBlocked || weaponHud.isReloading || isSlotTransitioning
                 }
-                hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+                hitSlop={{ top: 5, bottom: 5, left: 3, right: 3 }}
                 accessibilityRole="button"
                 accessibilityLabel="Toggle Aim Down Sights"
                 accessibilityState={{
@@ -1152,7 +1161,7 @@ export default function GameplayScreen({
               <Pressable
                 onPress={handleReloadFlareGun}
                 disabled={controlsBlocked || !weaponHud.canReload}
-                hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+                hitSlop={{ top: 5, bottom: 5, left: 3, right: 3 }}
                 accessibilityRole="button"
                 accessibilityLabel="Reload Flare Gun"
                 accessibilityState={{
@@ -1188,7 +1197,7 @@ export default function GameplayScreen({
                 disabled={
                   controlsBlocked || weaponHud.isReloading || isSlotTransitioning
                 }
-                hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+                hitSlop={{ top: 5, bottom: 5, left: 3, right: 3 }}
                 accessibilityRole="button"
                 accessibilityLabel="Fire Flare Gun"
                 accessibilityState={{
@@ -1222,7 +1231,7 @@ export default function GameplayScreen({
           <Pressable
             onPress={handleToggleFlareGun}
             disabled={controlsBlocked}
-            hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
             accessibilityRole="button"
             accessibilityLabel={
               isFlareEquipped ? 'Holster Flare Gun' : 'Equip Flare Gun'
@@ -1282,11 +1291,15 @@ export default function GameplayScreen({
 const styles = StyleSheet.create({
   root: {
     flex: 1,
+    width: '100%',
+    height: '100%',
     position: 'relative',
     backgroundColor: RENDERER_DEFAULTS.backgroundColorCss,
   },
   touchCoordinator: {
     flex: 1,
+    width: '100%',
+    height: '100%',
     position: 'relative',
   },
   hudOverlay: {
@@ -1294,7 +1307,7 @@ const styles = StyleSheet.create({
     zIndex: 20,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING[2],
+    gap: 6,
   },
   hudOverlayCompact: {
     flexDirection: 'column',
@@ -1357,11 +1370,11 @@ const styles = StyleSheet.create({
   pauseButton: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    minHeight: 44,
-    paddingVertical: 8,
-    paddingHorizontal: 14,
-    borderRadius: RADII.sm,
+    gap: 5,
+    minHeight: 30,
+    paddingVertical: 4,
+    paddingHorizontal: 9,
+    borderRadius: RADII.xs,
     backgroundColor: 'rgba(13, 18, 28, 0.78)',
     borderWidth: 1,
     borderColor: COLORS.borderActive,
@@ -1373,37 +1386,37 @@ const styles = StyleSheet.create({
   pauseBars: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 3,
+    gap: 2,
   },
   pauseBar: {
-    width: 3,
-    height: 12,
+    width: 2.5,
+    height: 10,
     borderRadius: 1,
     backgroundColor: COLORS.textPrimary,
   },
   pauseLabel: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
     fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: TYPOGRAPHY.sizes.xs,
-    letterSpacing: 1.2,
+    fontSize: 10,
+    letterSpacing: 1.0,
     color: COLORS.textPrimary,
     includeFontPadding: false,
   },
   cameraModeToggle: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 44,
-    padding: 3,
+    minHeight: 30,
+    padding: 2,
     gap: 2,
-    borderRadius: RADII.sm,
+    borderRadius: RADII.xs,
     backgroundColor: 'rgba(13, 18, 28, 0.78)',
     borderWidth: 1,
     borderColor: COLORS.borderActive,
   },
   cameraModeOption: {
-    minWidth: 38,
-    minHeight: 36,
-    paddingHorizontal: 10,
+    minWidth: 28,
+    minHeight: 24,
+    paddingHorizontal: 7,
     borderRadius: RADII.xs,
     borderWidth: 1,
     borderColor: 'transparent',
@@ -1420,8 +1433,8 @@ const styles = StyleSheet.create({
   cameraModeOptionText: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
     fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: TYPOGRAPHY.sizes.xs,
-    letterSpacing: 1,
+    fontSize: 10,
+    letterSpacing: 0.8,
     color: COLORS.textSecondary,
     includeFontPadding: false,
   },
@@ -1432,11 +1445,11 @@ const styles = StyleSheet.create({
     position: 'absolute',
     zIndex: 20,
     alignItems: 'flex-end',
-    gap: SPACING[2],
+    gap: 5,
   },
   weaponFeedbackBadge: {
-    paddingHorizontal: SPACING[2],
-    paddingVertical: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 3,
     borderRadius: RADII.xs,
     backgroundColor: 'rgba(28, 12, 18, 0.88)',
     borderWidth: 1,
@@ -1445,22 +1458,22 @@ const styles = StyleSheet.create({
   weaponFeedbackText: {
     fontFamily: FONT_FAMILIES.mono.bold,
     fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 10,
-    letterSpacing: 1,
+    fontSize: 9,
+    letterSpacing: 0.9,
     color: COLORS.playerGlow,
     includeFontPadding: false,
   },
   weaponActionsRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING[2],
+    gap: 6,
   },
   weaponActionButton: {
-    minWidth: 54,
-    minHeight: 44,
-    paddingHorizontal: SPACING[3],
-    paddingVertical: 8,
-    borderRadius: RADII.sm,
+    minWidth: 42,
+    minHeight: 30,
+    paddingHorizontal: 7,
+    paddingVertical: 4,
+    borderRadius: RADII.xs,
     backgroundColor: 'rgba(13, 18, 28, 0.82)',
     borderWidth: 1,
     borderColor: COLORS.borderActive,
@@ -1472,19 +1485,19 @@ const styles = StyleSheet.create({
     borderColor: COLORS.player,
   },
   weaponReloadButton: {
-    minWidth: 68,
+    minWidth: 54,
   },
   weaponReloadButtonReady: {
     backgroundColor: 'rgba(245, 158, 11, 0.18)',
     borderColor: COLORS.playerBorder,
   },
   weaponFireButtonReady: {
-    minWidth: 58,
+    minWidth: 44,
     backgroundColor: 'rgba(244, 63, 94, 0.24)',
     borderColor: COLORS.danger,
   },
   weaponActionButtonDimmed: {
-    minWidth: 58,
+    minWidth: 44,
     backgroundColor: 'rgba(13, 18, 28, 0.65)',
     borderColor: COLORS.borderStone,
   },
@@ -1497,8 +1510,8 @@ const styles = StyleSheet.create({
   weaponActionLabel: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
     fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: 11,
-    letterSpacing: 1,
+    fontSize: 10,
+    letterSpacing: 0.8,
     color: COLORS.textSecondary,
     includeFontPadding: false,
   },
@@ -1511,11 +1524,11 @@ const styles = StyleSheet.create({
   weaponEquipButton: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING[2],
-    minHeight: 44,
-    paddingHorizontal: SPACING[3],
-    paddingVertical: 8,
-    borderRadius: RADII.sm,
+    gap: 5,
+    minHeight: 32,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: RADII.xs,
     backgroundColor: 'rgba(13, 18, 28, 0.82)',
     borderWidth: 1,
     borderColor: COLORS.borderActive,
@@ -1527,14 +1540,14 @@ const styles = StyleSheet.create({
   weaponEquipName: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
     fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: TYPOGRAPHY.sizes.xs,
-    letterSpacing: 1.1,
+    fontSize: 10,
+    letterSpacing: 0.9,
     color: COLORS.textSecondary,
     includeFontPadding: false,
   },
   weaponAmmoBadge: {
-    paddingHorizontal: 6,
-    paddingVertical: 2,
+    paddingHorizontal: 4,
+    paddingVertical: 1.5,
     borderRadius: RADII.xs,
     backgroundColor: 'rgba(241, 245, 249, 0.1)',
   },
@@ -1544,8 +1557,8 @@ const styles = StyleSheet.create({
   weaponAmmoText: {
     fontFamily: FONT_FAMILIES.mono.bold,
     fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 11,
-    letterSpacing: 0.8,
+    fontSize: 10,
+    letterSpacing: 0.6,
     color: COLORS.textPrimary,
     includeFontPadding: false,
   },

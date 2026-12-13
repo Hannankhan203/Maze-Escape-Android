@@ -79,6 +79,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     onContextLost = null,
     onError = null,
     onExitToMenu = null,
+    children = null,
   },
   ref
 ) {
@@ -984,6 +985,10 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
             if (!initialized || isCancelled()) {
               return;
             }
+            const latestLayout = layoutSizeRef.current;
+            if (latestLayout.width > 0 && latestLayout.height > 0) {
+              session.resize(latestLayout.width, latestLayout.height);
+            }
             if (!effectivePausedRef.current) {
               session.start();
             }
@@ -1009,8 +1014,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     [disposeActiveSession, handleContextLost, reportViewportFailure]
   );
 
-  const handleLayout = useCallback((event) => {
-    const { width, height } = event?.nativeEvent?.layout || {};
+  const syncViewportLayout = useCallback((width, height) => {
     if (!Number.isFinite(width) || !Number.isFinite(height)) return;
     if (width <= 0 || height <= 0) return;
 
@@ -1019,6 +1023,22 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       sessionRef.current.resize(width, height);
     }
   }, []);
+
+  const handleLayout = useCallback(
+    (event) => {
+      const { width, height } = event?.nativeEvent?.layout || {};
+      syncViewportLayout(width, height);
+    },
+    [syncViewportLayout]
+  );
+
+  const handleGlSurfaceLayout = useCallback(
+    (event) => {
+      const { width, height } = event?.nativeEvent?.layout || {};
+      syncViewportLayout(width, height);
+    },
+    [syncViewportLayout]
+  );
 
   const handleRetryViewport = useCallback(() => {
     disposeActiveSession({ preserveState: true });
@@ -1055,6 +1075,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
             key={surfaceKey}
             style={styles.glSurface}
             pointerEvents="none"
+            onLayout={handleGlSurfaceLayout}
             msaaSamples={Platform.OS === 'ios' ? resolvedConfig.msaaSamples : undefined}
             webglContextAttributes={
               Platform.OS === 'web' ? webContextAttributes : undefined
@@ -1083,6 +1104,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
             }
             testID="gameplay-camera-gesture-layer"
           />
+          {children}
         </>
       ) : (
         <View style={styles.errorOverlay} testID="viewport-error-fallback">
@@ -1121,14 +1143,14 @@ export default NativeGameplayViewport;
 const styles = StyleSheet.create({
   container: {
     flex: 1,
+    width: '100%',
+    height: '100%',
     position: 'relative',
     backgroundColor: RENDERER_DEFAULTS.backgroundColorCss,
     overflow: 'hidden',
   },
   glSurface: {
-    flex: 1,
-    width: '100%',
-    height: '100%',
+    ...StyleSheet.absoluteFillObject,
     zIndex: 0,
     backgroundColor: RENDERER_DEFAULTS.backgroundColorCss,
   },

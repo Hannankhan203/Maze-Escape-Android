@@ -332,7 +332,12 @@ function ensureGlContextCompatibility(gl, renderConfig, hasWebCanvas, canvas) {
   return { attachedCanvasToGl };
 }
 
-export function readSurfaceDimensions({ gl, layoutWidth, layoutHeight }) {
+export function readSurfaceDimensions({
+  gl,
+  layoutWidth,
+  layoutHeight,
+  devicePixelRatio = 1,
+}) {
   const bufferWidth =
     Number.isFinite(gl?.drawingBufferWidth) && gl.drawingBufferWidth > 0
       ? Math.floor(gl.drawingBufferWidth)
@@ -342,16 +347,22 @@ export function readSurfaceDimensions({ gl, layoutWidth, layoutHeight }) {
       ? Math.floor(gl.drawingBufferHeight)
       : 0;
 
+  const safeDpr =
+    Number.isFinite(devicePixelRatio) && devicePixelRatio > 0
+      ? devicePixelRatio
+      : 1;
   const safeLayoutWidth =
-    Number.isFinite(layoutWidth) && layoutWidth > 0 ? Math.floor(layoutWidth) : 0;
+    Number.isFinite(layoutWidth) && layoutWidth > 0 ? layoutWidth : 0;
   const safeLayoutHeight =
-    Number.isFinite(layoutHeight) && layoutHeight > 0 ? Math.floor(layoutHeight) : 0;
+    Number.isFinite(layoutHeight) && layoutHeight > 0 ? layoutHeight : 0;
 
   return {
-    bufferWidth: bufferWidth || safeLayoutWidth || 1,
-    bufferHeight: bufferHeight || safeLayoutHeight || 1,
-    layoutWidth: safeLayoutWidth || bufferWidth || 1,
-    layoutHeight: safeLayoutHeight || bufferHeight || 1,
+    bufferWidth: bufferWidth || Math.max(1, Math.round(safeLayoutWidth * safeDpr)) || 1,
+    bufferHeight: bufferHeight || Math.max(1, Math.round(safeLayoutHeight * safeDpr)) || 1,
+    layoutWidth:
+      safeLayoutWidth || (bufferWidth > 0 ? bufferWidth / safeDpr : 1),
+    layoutHeight:
+      safeLayoutHeight || (bufferHeight > 0 ? bufferHeight / safeDpr : 1),
   };
 }
 
@@ -366,7 +377,16 @@ export function createExpoWebGLRenderer({
   layoutHeight = 0,
 }) {
   const hasWebCanvas = Platform.OS === 'web' && isWebCanvasElement(gl?.canvas);
-  const initialDims = readSurfaceDimensions({ gl, layoutWidth, layoutHeight });
+  const initialDpr =
+    Platform.OS === 'web' && typeof window !== 'undefined' && window.devicePixelRatio
+      ? window.devicePixelRatio
+      : PixelRatio.get();
+  const initialDims = readSurfaceDimensions({
+    gl,
+    layoutWidth,
+    layoutHeight,
+    devicePixelRatio: hasWebCanvas ? 1 : initialDpr,
+  });
   const canvas = hasWebCanvas
     ? gl.canvas
     : createNativeCanvasShim(initialDims.bufferWidth, initialDims.bufferHeight);
@@ -417,11 +437,14 @@ export function createExpoWebGLRenderer({
         ? window.devicePixelRatio
         : PixelRatio.get();
     const cappedPixelRatio = clampMobilePixelRatio(deviceDpr, activePixelRatioCap);
+    const safeDeviceDpr =
+      Number.isFinite(deviceDpr) && deviceDpr > 0 ? deviceDpr : 1;
 
     const dims = readSurfaceDimensions({
       gl,
       layoutWidth: nextLayoutWidth,
       layoutHeight: nextLayoutHeight,
+      devicePixelRatio: hasWebCanvas ? 1 : safeDeviceDpr,
     });
 
     if (hasWebCanvas) {
@@ -452,8 +475,6 @@ export function createExpoWebGLRenderer({
     // resize the surface to layout * deviceDpr. Prefer exact drawingBuffer dims
     // when within rounding tolerance (4px) to avoid fractional DPR drift, and
     // adapt to resized layout physical dimensions otherwise.
-    const safeDeviceDpr =
-      Number.isFinite(deviceDpr) && deviceDpr > 0 ? deviceDpr : 1;
     const rawBufferWidth =
       Number.isFinite(gl?.drawingBufferWidth) && gl.drawingBufferWidth > 0
         ? Math.floor(gl.drawingBufferWidth)

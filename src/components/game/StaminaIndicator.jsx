@@ -62,8 +62,8 @@ export default function StaminaIndicator({
   const isLowState = status === STAMINA_STATUS.LOW;
 
   const gaugeWidth = Math.max(
-    136,
-    Math.min(184, Math.round(windowWidth * 0.21))
+    106,
+    Math.min(138, Math.round(windowWidth * 0.155))
   );
   const recoveryThresholdLeftPercent = Math.round(
     LOW_STAMINA_RATIO_THRESHOLD * 100
@@ -163,13 +163,13 @@ export default function StaminaIndicator({
 
 const styles = StyleSheet.create({
   container: {
-    paddingVertical: SPACING[2],
-    paddingHorizontal: SPACING[3],
-    borderRadius: RADII.sm,
+    paddingVertical: SPACING[1],
+    paddingHorizontal: SPACING[2],
+    borderRadius: RADII.xs,
     backgroundColor: 'rgba(12, 18, 28, 0.8)',
     borderWidth: 1,
     borderColor: COLORS.borderActive,
-    gap: 6,
+    gap: 3,
   },
   containerSprinting: {
     borderColor: COLORS.infoBorder,
@@ -185,22 +185,22 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: SPACING[2],
-    minHeight: 14,
+    gap: SPACING[1],
+    minHeight: 11,
   },
   title: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
     fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: 10,
-    letterSpacing: 1.2,
+    fontSize: 8.5,
+    letterSpacing: 1.0,
     color: COLORS.textSecondary,
     includeFontPadding: false,
   },
   badgeText: {
     fontFamily: FONT_FAMILIES.mono.bold,
     fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 9,
-    letterSpacing: 0.9,
+    fontSize: 8,
+    letterSpacing: 0.7,
     includeFontPadding: false,
   },
   badgeStatic: {
@@ -218,7 +218,7 @@ const styles = StyleSheet.create({
   track: {
     position: 'relative',
     width: '100%',
-    height: 6,
+    height: 4,
     borderRadius: RADII.xs,
     backgroundColor: 'rgba(241, 245, 249, 0.1)',
     overflow: 'hidden',
