@@ -97,107 +97,119 @@ export default function CenterCrosshair({
       pointerEvents="none"
       accessible={false}
       importantForAccessibility="no-hide-descendants"
+      collapsable={false}
       style={styles.overlay}
       testID={testID}
     >
-      <View
-        style={[
-          styles.reticleBox,
-          reducedMotion ? styles.reticleStatic : null,
-        ]}
-        testID={`${testID}-${targetState}`}
-      >
-        {isWeaponReticle ? (
-          <>
-            <View
-              style={[
-                styles.tickVertical,
-                {
-                  height: tickLength,
-                  bottom: 18 + tickGap,
-                  backgroundColor: tickColor,
-                },
-              ]}
-            />
-            <View
-              style={[
-                styles.tickVertical,
-                {
-                  height: tickLength,
-                  top: 18 + tickGap,
-                  backgroundColor: tickColor,
-                },
-              ]}
-            />
-            <View
-              style={[
-                styles.tickHorizontal,
-                {
-                  width: tickLength,
-                  right: 18 + tickGap,
-                  backgroundColor: tickColor,
-                },
-              ]}
-            />
-            <View
-              style={[
-                styles.tickHorizontal,
-                {
-                  width: tickLength,
-                  left: 18 + tickGap,
-                  backgroundColor: tickColor,
-                },
-              ]}
-            />
-          </>
-        ) : null}
-
-        <View style={[styles.pipBase, pipStyle]} />
-      </View>
-
-      {hintLabel ? (
+      <View pointerEvents="none" style={styles.centerFrame}>
         <View
           style={[
-            styles.hintBadge,
-            isNeedsReload
-              ? styles.hintBadgeWarning
-              : isInvalid
-                ? styles.hintBadgeDanger
-                : isValidTarget
-                  ? styles.hintBadgeValidTarget
-                  : isCarrying
-                    ? styles.hintBadgeCarrying
-                    : null,
+            styles.reticleBox,
+            reducedMotion ? styles.reticleStatic : null,
           ]}
-          testID={`${testID}-hint`}
+          testID={`${testID}-${targetState}`}
         >
-          <Text
-            numberOfLines={1}
+          {isWeaponReticle ? (
+            <>
+              <View
+                style={[
+                  styles.tickVertical,
+                  {
+                    height: tickLength,
+                    bottom: 18 + tickGap,
+                    backgroundColor: tickColor,
+                  },
+                ]}
+              />
+              <View
+                style={[
+                  styles.tickVertical,
+                  {
+                    height: tickLength,
+                    top: 18 + tickGap,
+                    backgroundColor: tickColor,
+                  },
+                ]}
+              />
+              <View
+                style={[
+                  styles.tickHorizontal,
+                  {
+                    width: tickLength,
+                    right: 18 + tickGap,
+                    backgroundColor: tickColor,
+                  },
+                ]}
+              />
+              <View
+                style={[
+                  styles.tickHorizontal,
+                  {
+                    width: tickLength,
+                    left: 18 + tickGap,
+                    backgroundColor: tickColor,
+                  },
+                ]}
+              />
+            </>
+          ) : null}
+
+          <View style={[styles.pipBase, pipStyle]} />
+        </View>
+
+        {hintLabel ? (
+          <View
             style={[
-              styles.hintText,
+              styles.hintBadge,
               isNeedsReload
-                ? styles.hintTextWarning
+                ? styles.hintBadgeWarning
                 : isInvalid
-                  ? styles.hintTextDanger
+                  ? styles.hintBadgeDanger
                   : isValidTarget
-                    ? styles.hintTextValidTarget
+                    ? styles.hintBadgeValidTarget
                     : isCarrying
-                      ? styles.hintTextCarrying
+                      ? styles.hintBadgeCarrying
                       : null,
             ]}
+            testID={`${testID}-hint`}
           >
-            {hintLabel}
-          </Text>
-        </View>
-      ) : null}
+            <Text
+              numberOfLines={1}
+              style={[
+                styles.hintText,
+                isNeedsReload
+                  ? styles.hintTextWarning
+                  : isInvalid
+                    ? styles.hintTextDanger
+                    : isValidTarget
+                      ? styles.hintTextValidTarget
+                      : isCarrying
+                        ? styles.hintTextCarrying
+                        : null,
+              ]}
+            >
+              {hintLabel}
+            </Text>
+          </View>
+        ) : null}
+      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   overlay: {
-    ...StyleSheet.absoluteFillObject,
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
     zIndex: 10,
+  },
+  centerFrame: {
+    flex: 1,
+    width: '100%',
+    height: '100%',
     alignItems: 'center',
     justifyContent: 'center',
   },

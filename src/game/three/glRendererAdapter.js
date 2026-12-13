@@ -469,12 +469,11 @@ export function createExpoWebGLRenderer({
       return lastMetrics;
     }
 
-    // On native Android/iOS expo-gl, GLView allocates the EGL surface at device
-    // density. gl.drawingBufferWidth/Height reflect the initial viewport, while
-    // subsequent layout changes (split-screen, system bars, orientation settle)
-    // resize the surface to layout * deviceDpr. Prefer exact drawingBuffer dims
-    // when within rounding tolerance (4px) to avoid fractional DPR drift, and
-    // adapt to resized layout physical dimensions otherwise.
+    // On native Android/iOS expo-gl, GLView owns the EGL/EXGL framebuffer.
+    // Always target the actual gl.drawingBufferWidth/Height whenever both are
+    // positive finite values so renderer.setSize() and gl.viewport() stay
+    // synchronized with the displayed framebuffer; fall back to layout * DPR
+    // only when native framebuffer dimensions are unavailable or invalid.
     const rawBufferWidth =
       Number.isFinite(gl?.drawingBufferWidth) && gl.drawingBufferWidth > 0
         ? Math.floor(gl.drawingBufferWidth)
@@ -483,49 +482,45 @@ export function createExpoWebGLRenderer({
       Number.isFinite(gl?.drawingBufferHeight) && gl.drawingBufferHeight > 0
         ? Math.floor(gl.drawingBufferHeight)
         : 0;
+    const hasValidBuffer = rawBufferWidth > 0 && rawBufferHeight > 0;
 
-    let targetBufferWidth = Math.max(1, dims.bufferWidth);
-    let targetBufferHeight = Math.max(1, dims.bufferHeight);
-
-    if (
+    const hasValidLayout =
       Number.isFinite(nextLayoutWidth) &&
       Number.isFinite(nextLayoutHeight) &&
       nextLayoutWidth > 0 &&
-      nextLayoutHeight > 0
-    ) {
-      const expectedPhysicalWidth = Math.max(
-        1,
-        Math.round(nextLayoutWidth * safeDeviceDpr)
-      );
-      const expectedPhysicalHeight = Math.max(
-        1,
-        Math.round(nextLayoutHeight * safeDeviceDpr)
-      );
-      const matchesInitialBuffer =
-        rawBufferWidth > 0 &&
-        rawBufferHeight > 0 &&
-        Math.abs(rawBufferWidth - expectedPhysicalWidth) <= 4 &&
-        Math.abs(rawBufferHeight - expectedPhysicalHeight) <= 4;
+      nextLayoutHeight > 0;
 
-      if (matchesInitialBuffer) {
-        targetBufferWidth = rawBufferWidth;
-        targetBufferHeight = rawBufferHeight;
-      } else {
-        targetBufferWidth = expectedPhysicalWidth;
-        targetBufferHeight = expectedPhysicalHeight;
-      }
-    }
+    const fallbackPhysicalWidth = hasValidLayout
+      ? Math.max(1, Math.round(nextLayoutWidth * safeDeviceDpr))
+      : Math.max(1, dims.bufferWidth);
+    const fallbackPhysicalHeight = hasValidLayout
+      ? Math.max(1, Math.round(nextLayoutHeight * safeDeviceDpr))
+      : Math.max(1, dims.bufferHeight);
+
+    const targetBufferWidth = hasValidBuffer
+      ? rawBufferWidth
+      : fallbackPhysicalWidth;
+    const targetBufferHeight = hasValidBuffer
+      ? rawBufferHeight
+      : fallbackPhysicalHeight;
 
     renderer.setPixelRatio(1);
     renderer.setSize(targetBufferWidth, targetBufferHeight, false);
 
+    const logicalWidth = hasValidLayout
+      ? Math.max(1, nextLayoutWidth)
+      : Math.max(1, dims.layoutWidth);
+    const logicalHeight = hasValidLayout
+      ? Math.max(1, nextLayoutHeight)
+      : Math.max(1, dims.layoutHeight);
+
     lastMetrics = {
       bufferWidth: targetBufferWidth,
       bufferHeight: targetBufferHeight,
-      logicalWidth: Math.max(1, dims.layoutWidth),
-      logicalHeight: Math.max(1, dims.layoutHeight),
+      logicalWidth,
+      logicalHeight,
       pixelRatio: cappedPixelRatio,
-      aspect: targetBufferWidth / targetBufferHeight,
+      aspect: logicalWidth / logicalHeight,
     };
     return lastMetrics;
   }

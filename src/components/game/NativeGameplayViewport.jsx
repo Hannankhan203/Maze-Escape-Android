@@ -1032,14 +1032,6 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     [syncViewportLayout]
   );
 
-  const handleGlSurfaceLayout = useCallback(
-    (event) => {
-      const { width, height } = event?.nativeEvent?.layout || {};
-      syncViewportLayout(width, height);
-    },
-    [syncViewportLayout]
-  );
-
   const handleRetryViewport = useCallback(() => {
     disposeActiveSession({ preserveState: true });
     autoRecoveryCountRef.current = 0;
@@ -1074,8 +1066,6 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
           <GLView
             key={surfaceKey}
             style={styles.glSurface}
-            pointerEvents="none"
-            onLayout={handleGlSurfaceLayout}
             msaaSamples={Platform.OS === 'ios' ? resolvedConfig.msaaSamples : undefined}
             webglContextAttributes={
               Platform.OS === 'web' ? webContextAttributes : undefined
@@ -1104,7 +1094,15 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
             }
             testID="gameplay-camera-gesture-layer"
           />
-          {children}
+          {children ? (
+            <View
+              pointerEvents="box-none"
+              collapsable={false}
+              style={styles.viewportOverlay}
+            >
+              {children}
+            </View>
+          ) : null}
         </>
       ) : (
         <View style={styles.errorOverlay} testID="viewport-error-fallback">
@@ -1150,9 +1148,9 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   glSurface: {
-    ...StyleSheet.absoluteFillObject,
-    zIndex: 0,
-    backgroundColor: RENDERER_DEFAULTS.backgroundColorCss,
+    flex: 1,
+    width: '100%',
+    height: '100%',
   },
   rightLookSurface: {
     position: 'absolute',
@@ -1162,6 +1160,14 @@ const styles = StyleSheet.create({
     left: `${Math.round(RIGHT_LOOK_REGION_LEFT_RATIO * 100)}%`,
     zIndex: 1,
     backgroundColor: 'transparent',
+  },
+  viewportOverlay: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    zIndex: 10,
   },
   errorOverlay: {
     position: 'absolute',
