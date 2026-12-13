@@ -13,7 +13,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import CenterCrosshair from '../components/game/CenterCrosshair';
 import { resolveCrosshairVisibility } from '../components/game/centerCrosshairState';
 import NativeGameplayViewport from '../components/game/NativeGameplayViewport';
-import PauseMenu from '../components/game/PauseMenu';
+import PauseScreen from '../components/game/PauseScreen';
 import StaminaIndicator from '../components/game/StaminaIndicator';
 import VirtualJoystick from '../components/game/VirtualJoystick';
 import {
@@ -28,6 +28,18 @@ import {
   RIGHT_LOOK_REGION_LEFT_RATIO,
 } from '../components/game/touchControlUtils';
 import { useSettingsOptional } from '../context/SettingsContext';
+import { useAudioEngine } from '../game/audio/useAudioEngine';
+import { useAutosaveOptional } from '../game/engine/AutosaveContext';
+import {
+  buildLiveGameplaySaveState,
+  buildPersistenceSnapshotFromRestoredState,
+  createAndroidRestorationAdapters,
+  createInitialAndroidSessionProgress,
+} from '../game/engine/androidCloudSaveAdapters';
+import {
+  createSavedBaseline,
+  hasUnsavedSessionProgress,
+} from '../game/engine/unsavedProgress';
 import {
   CAMERA_MODES,
   DEFAULT_CAMERA_MODE,
@@ -44,6 +56,7 @@ import {
   WEAPON_STATES,
   computeFlareReserveAmmo,
 } from '../game/mechanics/flareGunConfig';
+import { createRunTimer } from '../game/mechanics/runTimer';
 import { buildStaminaHudSnapshot } from '../game/three/staminaHudUtils';
 import { createMazeSceneData } from '../game/world/mazeSceneModel';
 import {
@@ -59,14 +72,26 @@ const SPRINT_HIT_PADDING = 8;
 const JOYSTICK_HIT_PADDING = 14;
 const WEAPON_FEEDBACK_DURATION_MS = 1500;
 
-function buildInitialWeaponHud() {
+function buildInitialWeaponHud(sourceState = null) {
+  const maxFlareAmmo =
+    Number.isInteger(sourceState?.maxFlareAmmo) && sourceState.maxFlareAmmo > 0
+      ? Math.min(MAX_FLARE_AMMO, sourceState.maxFlareAmmo)
+      : MAX_FLARE_AMMO;
+  const flareAmmo =
+    Number.isInteger(sourceState?.flareAmmo) && sourceState.flareAmmo >= 0
+      ? Math.min(maxFlareAmmo, sourceState.flareAmmo)
+      : Math.min(maxFlareAmmo, STARTING_FLARE_AMMO);
+  const chamberLoaded =
+    typeof sourceState?.chamberLoaded === 'boolean'
+      ? flareAmmo > 0 && sourceState.chamberLoaded
+      : flareAmmo > 0;
   return {
     equippedSlot: WEAPON_SLOTS.EMPTY_HANDS,
     state: WEAPON_STATES.EMPTY_HANDS,
-    flareAmmo: STARTING_FLARE_AMMO,
-    maxFlareAmmo: MAX_FLARE_AMMO,
-    reserveAmmo: computeFlareReserveAmmo(STARTING_FLARE_AMMO, true),
-    chamberLoaded: true,
+    flareAmmo,
+    maxFlareAmmo,
+    reserveAmmo: computeFlareReserveAmmo(flareAmmo, chamberLoaded),
+    chamberLoaded,
     isAiming: false,
     aimWeight: 0,
     isReloading: false,
@@ -92,16 +117,22 @@ export default function GameplayScreen({
   initialSeed = undefined,
   initialBaseSeed = undefined,
   mazeSceneData: externalMazeSceneData = null,
+  restoredSavePayload = null,
+  isSandbox = false,
+  onRestartNewSeed = null,
+  onReturnToSandbox = null,
   onViewportReady = null,
   onViewportError = null,
   onExitToMenu = null,
-  onOpenSettings = null,
-  onOpenSaveLoad = null,
   onOpenAuthModal = null,
 }) {
   const insets = useSafeAreaInsets();
   const { width: windowWidth } = useWindowDimensions();
   const settingsContext = useSettingsOptional();
+  const retryCloudSync = settingsContext?.retryCloudSync ?? null;
+  const flushCloudSync = settingsContext?.flushCloudSync ?? null;
+  const autosaveContext = useAutosaveOptional();
+  const { startPauseAmbience, stopPauseAmbience } = useAudioEngine();
 
   const persistedCameraMode = normalizeCameraMode(
     settingsContext?.gameplay?.cameraMode,
@@ -119,26 +150,69 @@ export default function GameplayScreen({
   const [isPauseMenuOpen, setIsPauseMenuOpen] = useState(false);
   const [isSprintPressed, setIsSprintPressed] = useState(false);
   const [staminaHud, setStaminaHud] = useState(() => buildStaminaHudSnapshot());
-  const [weaponHud, setWeaponHud] = useState(() => buildInitialWeaponHud());
+  const [weaponHud, setWeaponHud] = useState(() =>
+    buildInitialWeaponHud(restoredSavePayload?.gameState || null)
+  );
   const [specialCameraState, setSpecialCameraState] = useState(null);
   const [weaponFeedbackMessage, setWeaponFeedbackMessage] = useState(null);
   const [isAppActive, setIsAppActive] = useState(
     () => !AppState.currentState || AppState.currentState === 'active'
   );
+  const [viewportSessionKey, setViewportSessionKey] = useState(0);
 
-  // Lazily generate the initial Level 1 (13x13) maze once per mounted gameplay
-  // launch so re-renders, viewport resizes, settings changes, and GL context
-  // recovery reuse the exact same maze data while a fresh launch creates a new maze.
-  const [launchMazeSceneData] = useState(() =>
-    externalMazeSceneData
-      ? null
-      : createMazeSceneData({
-          level: initialLevel,
-          ...(initialSeed !== undefined ? { seed: initialSeed } : {}),
-          ...(initialBaseSeed !== undefined ? { baseSeed: initialBaseSeed } : {}),
-        })
+  // Lazily create or restore the maze scene data once per gameplay session so
+  // re-renders, resizes, settings changes, and GL recovery reuse the exact maze
+  // while Restart or Cloud Save Load explicitly swaps the active session.
+  const [sessionMazeSceneData, setSessionMazeSceneData] = useState(() => {
+    if (restoredSavePayload?.gameState?.maze) {
+      return createMazeSceneData({ maze: restoredSavePayload.gameState.maze });
+    }
+    if (externalMazeSceneData) {
+      return externalMazeSceneData;
+    }
+    return createMazeSceneData({
+      level: initialLevel,
+      ...(initialSeed !== undefined ? { seed: initialSeed } : {}),
+      ...(initialBaseSeed !== undefined ? { baseSeed: initialBaseSeed } : {}),
+    });
+  });
+
+  const [initialPersistenceSnapshot, setInitialPersistenceSnapshot] = useState(
+    () =>
+      restoredSavePayload
+        ? buildPersistenceSnapshotFromRestoredState(restoredSavePayload)
+        : null
   );
-  const activeMazeSceneData = externalMazeSceneData || launchMazeSceneData;
+
+  const [sessionProgress, setSessionProgress] = useState(() => {
+    if (restoredSavePayload?.gameState) {
+      return {
+        ...createInitialAndroidSessionProgress(sessionMazeSceneData),
+        ...restoredSavePayload.gameState,
+      };
+    }
+    return createInitialAndroidSessionProgress(sessionMazeSceneData);
+  });
+
+  const [savedBaseline, setSavedBaseline] = useState(() =>
+    restoredSavePayload?.gameState
+      ? createSavedBaseline({
+          gameState: restoredSavePayload.gameState,
+          elapsedMs: restoredSavePayload.playtimeMs || 0,
+        })
+      : null
+  );
+
+  const runTimerRef = useRef(null);
+  if (!runTimerRef.current) {
+    const timer = createRunTimer();
+    if (restoredSavePayload?.playtimeMs) {
+      timer.reset(restoredSavePayload.playtimeMs);
+    }
+    runTimerRef.current = timer;
+  }
+
+  const activeMazeSceneData = sessionMazeSceneData;
 
   const renderConfig = useMemo(() => {
     const graphics = settingsContext?.graphics;
@@ -538,16 +612,156 @@ export default function GameplayScreen({
     setIsPauseMenuOpen(false);
   }, []);
 
+  const handleRestart = useCallback(() => {
+    touchRouter.resetAll();
+    resetAllControlInputs();
+    viewportBridgeRef.current?.setWeaponAiming?.(false);
+    clearWeaponFeedback();
+
+    const meta = activeMazeSceneData?.metadata || {};
+    const restartedMazeData = createMazeSceneData({
+      level: meta.level ?? initialLevel,
+      seed: meta.seed,
+      baseSeed: meta.baseSeed,
+    });
+
+    setSessionMazeSceneData(restartedMazeData);
+    setInitialPersistenceSnapshot(null);
+    setSessionProgress(createInitialAndroidSessionProgress(restartedMazeData));
+    setSavedBaseline(null);
+    runTimerRef.current?.reset(0);
+    setSpecialCameraState(null);
+    setStaminaHud(buildStaminaHudSnapshot());
+    setWeaponHud(buildInitialWeaponHud());
+    setViewportSessionKey((prev) => prev + 1);
+    setIsPauseMenuOpen(false);
+  }, [
+    activeMazeSceneData,
+    clearWeaponFeedback,
+    initialLevel,
+    resetAllControlInputs,
+    touchRouter,
+  ]);
+
+  const handleApplyRestoredSave = useCallback(
+    (restoredData) => {
+      if (!restoredData?.gameState?.maze) {
+        return null;
+      }
+
+      touchRouter.resetAll();
+      resetAllControlInputs();
+      viewportBridgeRef.current?.setWeaponAiming?.(false);
+      clearWeaponFeedback();
+
+      const nextMazeSceneData = createMazeSceneData({
+        maze: restoredData.gameState.maze,
+      });
+      const nextPersistence =
+        buildPersistenceSnapshotFromRestoredState(restoredData);
+      const nextProgress = {
+        ...createInitialAndroidSessionProgress(nextMazeSceneData),
+        ...restoredData.gameState,
+      };
+      const restoredElapsedMs = Math.max(
+        0,
+        Math.round(Number(restoredData.playtimeMs) || 0)
+      );
+
+      setSessionMazeSceneData(nextMazeSceneData);
+      setInitialPersistenceSnapshot(nextPersistence);
+      setSessionProgress(nextProgress);
+      setSavedBaseline(
+        createSavedBaseline({
+          gameState: nextProgress,
+          elapsedMs: restoredElapsedMs,
+        })
+      );
+      runTimerRef.current?.reset(restoredElapsedMs);
+      setSpecialCameraState(null);
+      setStaminaHud(buildStaminaHudSnapshot());
+      setWeaponHud(buildInitialWeaponHud(nextProgress));
+      setViewportSessionKey((prev) => prev + 1);
+      setIsPauseMenuOpen(false);
+      return nextProgress;
+    },
+    [clearWeaponFeedback, resetAllControlInputs, touchRouter]
+  );
+
+  const restorationAdapters = useMemo(
+    () =>
+      createAndroidRestorationAdapters({
+        onApplyRestoredSave: handleApplyRestoredSave,
+      }),
+    [handleApplyRestoredSave]
+  );
+
+  const getSaveSnapshot = useCallback(() => {
+    const playerSnapshot = viewportBridgeRef.current?.getPlayerState?.() || null;
+    const liveWeapon = viewportBridgeRef.current?.getWeaponState?.() || weaponHud;
+    const elapsedMs = runTimerRef.current ? runTimerRef.current.getElapsedMs() : 0;
+    const gameState = buildLiveGameplaySaveState({
+      mazeSceneData: activeMazeSceneData,
+      playerSnapshot,
+      weaponState: liveWeapon,
+      sessionProgress,
+      playtimeMs: elapsedMs,
+    });
+    return {
+      gameState,
+      playtimeMs: elapsedMs,
+      score: gameState.cumulativeScore ?? 0,
+    };
+  }, [activeMazeSceneData, sessionProgress, weaponHud]);
+
+  const handleSaveCompleted = useCallback(
+    (saveResult, baseline = null) => {
+      if (baseline && typeof baseline.fingerprint === 'string') {
+        setSavedBaseline(baseline);
+        return;
+      }
+      const fallbackSnapshot = getSaveSnapshot();
+      const savedState =
+        saveResult?.document?.gameState ||
+        saveResult?.gameState ||
+        fallbackSnapshot?.gameState;
+      const savedElapsed =
+        saveResult?.document?.metadata?.playtimeMs ??
+        saveResult?.metadata?.playtimeMs ??
+        saveResult?.playtimeMs ??
+        fallbackSnapshot?.playtimeMs ??
+        (runTimerRef.current ? runTimerRef.current.getElapsedMs() : 0);
+      if (savedState) {
+        setSavedBaseline(
+          createSavedBaseline({
+            gameState: savedState,
+            elapsedMs: savedElapsed,
+            liveBattery: savedState?.battery,
+            liveChamberLoaded: savedState?.chamberLoaded,
+          })
+        );
+      }
+    },
+    [getSaveSnapshot]
+  );
+
   const handleExitToMenu = useCallback(() => {
     touchRouter.resetAll();
     resetAllControlInputs();
     viewportBridgeRef.current?.setWeaponAiming?.(false);
     clearWeaponFeedback();
+    stopPauseAmbience();
     setIsPauseMenuOpen(false);
     if (typeof onExitToMenu === 'function') {
       onExitToMenu();
     }
-  }, [clearWeaponFeedback, onExitToMenu, resetAllControlInputs, touchRouter]);
+  }, [
+    clearWeaponFeedback,
+    onExitToMenu,
+    resetAllControlInputs,
+    stopPauseAmbience,
+    touchRouter,
+  ]);
 
   const handleStaminaChange = useCallback((nextStaminaSnapshot) => {
     if (!nextStaminaSnapshot || typeof nextStaminaSnapshot !== 'object') {
@@ -640,22 +854,29 @@ export default function GameplayScreen({
     [clearWeaponFeedback, onViewportError, resetAllControlInputs, touchRouter]
   );
 
-  // Intercept Android hardware back button to toggle the pause overlay cleanly.
+  // Intercept Android hardware back button during active gameplay to open Pause.
+  // When Pause is already open, return false so PauseScreen handles its own
+  // 6-level BackHandler priority chain (ModalPortal -> Busy -> Sub-view -> Resume).
   useEffect(() => {
     if (Platform.OS !== 'android') return undefined;
 
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (isTransitioning || isExternalOverlayOpen) {
+      if (isTransitioning || isExternalOverlayOpen || isPauseMenuOpen) {
         return false;
       }
-      setIsPauseMenuOpen((prev) => !prev);
+      handleOpenPause();
       return true;
     });
 
     return () => subscription.remove();
-  }, [isTransitioning, isExternalOverlayOpen]);
+  }, [
+    handleOpenPause,
+    isExternalOverlayOpen,
+    isPauseMenuOpen,
+    isTransitioning,
+  ]);
 
-  // Clear active touch gestures when the app moves out of active foreground.
+  // Auto-pause active gameplay and flush settings sync when backgrounded on Android.
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
       const nextActive = nextState === 'active';
@@ -663,6 +884,21 @@ export default function GameplayScreen({
       if (!nextActive) {
         touchRouter.resetAll();
         resetAllControlInputs();
+        viewportBridgeRef.current?.setWeaponAiming?.(false);
+        if (typeof flushCloudSync === 'function') {
+          const flushResult = flushCloudSync();
+          if (flushResult && typeof flushResult.catch === 'function') {
+            flushResult.catch((error) => {
+              console.warn(
+                '[GameplayScreen] Cloud settings sync flush failed:',
+                error
+              );
+            });
+          }
+        }
+        if (!isTransitioning) {
+          setIsPauseMenuOpen(true);
+        }
       }
     });
 
@@ -671,10 +907,13 @@ export default function GameplayScreen({
         subscription.remove();
       }
     };
-  }, [resetAllControlInputs, touchRouter]);
+  }, [flushCloudSync, isTransitioning, resetAllControlInputs, touchRouter]);
 
   const isViewportPaused = Boolean(
     !isTransitioning && (isPauseMenuOpen || isExternalOverlayOpen)
+  );
+  const isPauseScreenVisible = Boolean(
+    isPauseMenuOpen && !isTransitioning && !isExternalOverlayOpen
   );
   const controlsBlocked = Boolean(
     isViewportPaused || isTransitioning || isExternalOverlayOpen || !isAppActive
@@ -684,6 +923,58 @@ export default function GameplayScreen({
       !isTransitioning &&
       !isPauseMenuOpen &&
       !isExternalOverlayOpen
+  );
+
+  // Freeze drift-free run timer whenever paused, transitioning, or backgrounded.
+  useEffect(() => {
+    const timer = runTimerRef.current;
+    if (!timer) return;
+    if (controlsBlocked) {
+      timer.pause();
+    } else {
+      timer.resume();
+    }
+  }, [controlsBlocked]);
+
+  // Synchronize Pause Menu ambience and retry pending cloud settings sync on Pause open.
+  useEffect(() => {
+    if (!isPauseScreenVisible) {
+      stopPauseAmbience();
+      return undefined;
+    }
+
+    let isEffectActive = true;
+    startPauseAmbience();
+
+    if (typeof retryCloudSync === 'function') {
+      const retryResult = retryCloudSync();
+      if (retryResult && typeof retryResult.catch === 'function') {
+        retryResult.catch((error) => {
+          if (isEffectActive) {
+            console.warn(
+              '[GameplayScreen] Cloud settings sync retry failed:',
+              error
+            );
+          }
+        });
+      }
+    }
+
+    return () => {
+      isEffectActive = false;
+    };
+  }, [
+    isPauseScreenVisible,
+    retryCloudSync,
+    startPauseAmbience,
+    stopPauseAmbience,
+  ]);
+
+  useEffect(
+    () => () => {
+      stopPauseAmbience();
+    },
+    [stopPauseAmbience]
   );
 
   useEffect(() => {
@@ -871,10 +1162,12 @@ export default function GameplayScreen({
         testID="gameplay-touch-coordinator"
       >
         <NativeGameplayViewport
+          key={viewportSessionKey}
           ref={viewportBridgeRef}
           movementInputRef={movementInputRef}
           renderConfig={renderConfig}
           mazeSceneData={activeMazeSceneData}
+          initialPersistenceSnapshot={initialPersistenceSnapshot}
           isPaused={isViewportPaused}
           isInteractionDisabled={isTransitioning}
           externalTouchCoordinator
@@ -981,7 +1274,7 @@ export default function GameplayScreen({
         ) : null}
       </View>
 
-      {!isTransitioning ? (
+      {!isTransitioning && !isPauseMenuOpen && !isExternalOverlayOpen ? (
         <View
           pointerEvents="box-none"
           style={[
@@ -1276,14 +1569,55 @@ export default function GameplayScreen({
         </View>
       ) : null}
 
-      <PauseMenu
-        visible={isPauseMenuOpen && !isTransitioning && !isExternalOverlayOpen}
-        onResume={handleResume}
-        onExitToMenu={handleExitToMenu}
-        onOpenSettings={onOpenSettings}
-        onOpenSaveLoad={onOpenSaveLoad}
-        onOpenAuthModal={onOpenAuthModal}
-      />
+      {(() => {
+        const pauseSnapshot = isPauseScreenVisible ? getSaveSnapshot() : null;
+        const pauseGameState = pauseSnapshot?.gameState || sessionProgress;
+        const pauseElapsedMs = pauseSnapshot?.playtimeMs ?? 0;
+        const unsavedProgress = isPauseScreenVisible
+          ? hasUnsavedSessionProgress({
+              isPlaying: true,
+              gameState: pauseGameState,
+              elapsedMs: pauseElapsedMs,
+              liveBattery: pauseGameState?.battery,
+              liveChamberLoaded: pauseGameState?.chamberLoaded,
+              savedBaseline,
+            })
+          : false;
+
+        return (
+          <PauseScreen
+            isOpen={isPauseScreenVisible}
+            onResume={handleResume}
+            onRestart={handleRestart}
+            onMainMenu={handleExitToMenu}
+            isSandbox={isSandbox}
+            onRestartNewSeed={onRestartNewSeed}
+            onReturnToSandbox={onReturnToSandbox}
+            onOpenAuthModal={onOpenAuthModal}
+            inventory={pauseGameState?.inventory}
+            activeEffects={pauseGameState?.activeEffects}
+            keysCollected={pauseGameState?.keysCollected ?? 0}
+            totalKeys={pauseGameState?.totalKeys ?? 0}
+            shardsCollected={pauseGameState?.shardsCollected ?? 0}
+            totalShards={pauseGameState?.totalShards ?? 0}
+            flareAmmo={weaponHud.flareAmmo}
+            maxFlareAmmo={weaponHud.maxFlareAmmo}
+            objectivesEnabled={pauseGameState?.objectivesEnabled ?? false}
+            gameState={pauseGameState}
+            elapsedMs={pauseElapsedMs}
+            savedBaseline={savedBaseline}
+            hasUnsavedProgress={unsavedProgress}
+            getSaveSnapshot={getSaveSnapshot}
+            restorationAdapters={restorationAdapters}
+            onSaveCompleted={handleSaveCompleted}
+            autosaveController={autosaveContext?.controller || null}
+            onMarkManualSaveBaseline={autosaveContext?.markManualSaveBaseline}
+            onMarkRestoredSaveBaseline={
+              autosaveContext?.markRestoredSaveBaseline
+            }
+          />
+        );
+      })()}
     </View>
   );
 }

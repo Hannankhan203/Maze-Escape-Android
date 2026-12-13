@@ -689,6 +689,11 @@ export class NativeSceneSession {
     this._applyPresentationAndWeaponSync(0, null);
     this._syncCameraFov(true);
 
+    if (this._paused && this._initialized && !this.isDisposed) {
+      this.cameraRig.update(0);
+      this._renderFrame();
+    }
+
     if (activeMode !== prevMode && this._onCameraModeChange) {
       try {
         this._onCameraModeChange(activeMode);
@@ -2565,6 +2570,9 @@ export class NativeSceneSession {
       cancelAnimationFrame(this._rafId);
       this._rafId = null;
     }
+    if (this._hazardInteraction?.active) {
+      this.clearHazardInteractionState();
+    }
     this.setWeaponAiming(false);
     this.resetMovementInput();
   }
@@ -2588,6 +2596,9 @@ export class NativeSceneSession {
       this._aspect = metrics.aspect;
       this.camera.aspect = this._aspect;
       this._syncCameraFov(true);
+    }
+    if (this._paused && this._initialized && !this.isDisposed) {
+      this._renderFrame();
     }
   }
 
@@ -2616,7 +2627,7 @@ export class NativeSceneSession {
       if (partial.cameraMode !== undefined || partial.mode !== undefined) {
         if (nextConfig.cameraRig.mode !== this.getCameraMode()) {
           this.setCameraMode(nextConfig.cameraRig.mode, {
-            immediate: !this._firstFrameReported,
+            immediate: !this._firstFrameReported || this._paused,
           });
         } else if (this._queuedCameraMode !== null) {
           this._queuedCameraMode = null;
@@ -2639,6 +2650,10 @@ export class NativeSceneSession {
     }
 
     this._syncCameraFov(true);
+
+    if (this._paused && this._initialized && !this.isDisposed) {
+      this._renderFrame();
+    }
   }
 
   dispose() {

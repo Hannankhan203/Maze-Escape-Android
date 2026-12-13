@@ -6,6 +6,7 @@ import {
   StartScreenAmbienceController,
   normalizeAudioSettings,
 } from './StartScreenAmbienceController';
+import { PauseMenuAmbienceController } from './PauseMenuAmbienceController';
 import { AudioEngineContext } from './useAudioEngine';
 
 const DEFAULT_SETTINGS = Object.freeze({
@@ -55,11 +56,11 @@ function areAudioMixSettingsEqual(a, b) {
 /**
  * Centralized native audio lifecycle provider for THE ABYSS.
  *
- * Owns a single StartScreenAmbienceController instance so StartScreen modals
- * (Developer Access, Auth, Account/Profile) and routine re-renders never
- * restart or interrupt atmospheric playback. Subscribes to Android AppState
- * to silence/pause ambience in the background and resume cleanly on foreground,
- * and reacts to SettingsContext audio preferences without blocking or glitching.
+ * Owns both the StartScreenAmbienceController and PauseMenuAmbienceController
+ * inside a single engine provider so they never overlap or conflict. Modals
+ * and routine re-renders never restart atmospheric playback; Android AppState
+ * silences/pauses ambience in the background and resumes cleanly on foreground;
+ * and SettingsContext audio edits propagate live to the active controller.
  */
 export function AudioEngineProvider({
   initialAudioSettings = DEFAULT_SETTINGS,
@@ -80,9 +81,11 @@ export function AudioEngineProvider({
   const [audioSettings, setAudioSettings] = useState(normalizedInitial);
   const [isAvailable, setIsAvailable] = useState(true);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [isPauseAmbiencePlaying, setIsPauseAmbiencePlaying] = useState(false);
   const [controllerState, setControllerState] = useState('idle');
 
   const controllerRef = useRef(null);
+  const pauseControllerRef = useRef(null);
   const audioSettingsRef = useRef(normalizedInitial);
 
   const getController = useCallback(() => {
@@ -99,6 +102,22 @@ export function AudioEngineProvider({
       );
     }
     return controllerRef.current;
+  }, []);
+
+  const getPauseController = useCallback(() => {
+    if (!pauseControllerRef.current) {
+      const pauseCtrl = new PauseMenuAmbienceController();
+      pauseCtrl.setVolumeSettings({
+        master: audioSettingsRef.current.master,
+        ambience: audioSettingsRef.current.ambience,
+        muted: audioSettingsRef.current.muted,
+      });
+      if ((AppState.currentState || 'active') !== 'active') {
+        pauseCtrl.handleAppBackground();
+      }
+      pauseControllerRef.current = pauseCtrl;
+    }
+    return pauseControllerRef.current;
   }, []);
 
   // React to SettingsContext audio changes (local hydration, cloud hydration, user edits, sign-out)
@@ -122,6 +141,13 @@ export function AudioEngineProvider({
         muted: nextMix.muted,
       });
     }
+    if (pauseControllerRef.current) {
+      pauseControllerRef.current.setVolumeSettings({
+        master: nextMix.master,
+        ambience: nextMix.ambience,
+        muted: nextMix.muted,
+      });
+    }
   }, [settingsContext?.audio]);
 
   // Android foreground/background AppState lifecycle management
@@ -131,13 +157,16 @@ export function AudioEngineProvider({
 
     if (lastAppState !== 'active') {
       controller.pauseForBackground();
+      pauseControllerRef.current?.handleAppBackground();
     }
 
     const subscription = AppState.addEventListener('change', (nextAppState) => {
       if (nextAppState === 'background' || nextAppState === 'inactive') {
         controller.pauseForBackground();
+        pauseControllerRef.current?.handleAppBackground();
       } else if (nextAppState === 'active' && lastAppState !== 'active') {
         controller.resumeFromForeground().catch(() => {});
+        pauseControllerRef.current?.handleAppForeground();
       }
       lastAppState = nextAppState;
     });
@@ -149,18 +178,26 @@ export function AudioEngineProvider({
     };
   }, [getController]);
 
-  // Dispose controller and release all native players on provider unmount
+  // Dispose controllers and release all native players on provider unmount
   useEffect(() => {
     return () => {
       if (controllerRef.current) {
         controllerRef.current.dispose();
         controllerRef.current = null;
       }
+      if (pauseControllerRef.current) {
+        pauseControllerRef.current.dispose();
+        pauseControllerRef.current = null;
+      }
     };
   }, []);
 
   const activateStartAmbience = useCallback(
     (options) => {
+      if (pauseControllerRef.current) {
+        pauseControllerRef.current.stopImmediate();
+        setIsPauseAmbiencePlaying(false);
+      }
       const controller = getController();
       return controller.activate(options).catch(() => false);
     },
@@ -173,7 +210,33 @@ export function AudioEngineProvider({
     controller.stopImmediate(options);
   }, []);
 
+  const startPauseAmbience = useCallback(() => {
+    if (controllerRef.current) {
+      controllerRef.current.stopImmediate();
+    }
+    const pauseCtrl = getPauseController();
+    pauseCtrl.setVolumeSettings({
+      master: audioSettingsRef.current.master,
+      ambience: audioSettingsRef.current.ambience,
+      muted: audioSettingsRef.current.muted,
+    });
+    const started = pauseCtrl.startImmediate();
+    setIsPauseAmbiencePlaying(Boolean(started));
+    return started;
+  }, [getPauseController]);
+
+  const stopPauseAmbience = useCallback(() => {
+    if (pauseControllerRef.current) {
+      pauseControllerRef.current.stopImmediate();
+    }
+    setIsPauseAmbiencePlaying(false);
+  }, []);
+
   const fadeOutForGameTransition = useCallback((options) => {
+    if (pauseControllerRef.current) {
+      pauseControllerRef.current.stopImmediate();
+      setIsPauseAmbiencePlaying(false);
+    }
     const controller = controllerRef.current;
     if (!controller) {
       return Promise.resolve(true);
@@ -195,9 +258,20 @@ export function AudioEngineProvider({
         ambience: nextMix.ambience,
         muted: nextMix.muted,
       });
+      if (pauseControllerRef.current) {
+        pauseControllerRef.current.setVolumeSettings({
+          master: nextMix.master,
+          ambience: nextMix.ambience,
+          muted: nextMix.muted,
+        });
+      }
       setAudioSettings(nextMix);
 
-      if (settingsContext?.updateSettings && partialSettings && typeof partialSettings === 'object') {
+      if (
+        settingsContext?.updateSettings &&
+        partialSettings &&
+        typeof partialSettings === 'object'
+      ) {
         const audioPatch = {};
         if ('master' in partialSettings) audioPatch.master = nextMix.master;
         if ('ambience' in partialSettings) audioPatch.ambience = nextMix.ambience;
@@ -218,20 +292,26 @@ export function AudioEngineProvider({
     () => ({
       isAvailable,
       isPlaying,
+      isPauseAmbiencePlaying,
       controllerState,
       audioSettings,
       activateStartAmbience,
       stopStartAmbience,
+      startPauseAmbience,
+      stopPauseAmbience,
       fadeOutForGameTransition,
       updateAudioSettings,
     }),
     [
       isAvailable,
       isPlaying,
+      isPauseAmbiencePlaying,
       controllerState,
       audioSettings,
       activateStartAmbience,
       stopStartAmbience,
+      startPauseAmbience,
+      stopPauseAmbience,
       fadeOutForGameTransition,
       updateAudioSettings,
     ]

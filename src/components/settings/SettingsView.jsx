@@ -178,8 +178,9 @@ export default function SettingsView({
   visible = false,
   onClose = null,
   initialTab = 'audio',
+  isEmbedded = false,
 }) {
-  if (!visible) {
+  if (!visible && !isEmbedded) {
     return null;
   }
 
@@ -190,11 +191,16 @@ export default function SettingsView({
       key={resolvedTab}
       onClose={onClose}
       initialTab={resolvedTab}
+      isEmbedded={isEmbedded}
     />
   );
 }
 
-function SettingsViewInner({ onClose, initialTab = 'audio' }) {
+function SettingsViewInner({
+  onClose,
+  initialTab = 'audio',
+  isEmbedded = false,
+}) {
   const { isConfigured, isAuthenticated, isLocalGuest } = useAuth();
   const {
     audio,
@@ -221,13 +227,18 @@ function SettingsViewInner({ onClose, initialTab = 'audio' }) {
 
   const contentScrollRef = useRef(null);
   const isClosingRef = useRef(false);
+  const flushCloudSyncRef = useRef(flushCloudSync);
+  flushCloudSyncRef.current = flushCloudSync;
 
   useEffect(() => {
     isClosingRef.current = false;
     return () => {
       isClosingRef.current = false;
+      if (isEmbedded && typeof flushCloudSyncRef.current === 'function') {
+        flushCloudSyncRef.current().catch(() => {});
+      }
     };
-  }, []);
+  }, [isEmbedded]);
 
   const recommendedGraphicsPreset = useMemo(
     () => resolveRecommendedGraphicsPreset(),
@@ -726,26 +737,14 @@ function SettingsViewInner({ onClose, initialTab = 'audio' }) {
     </>
   );
 
-  return (
-    <>
-      <SubPageShell
-        visible
-        title="SETTINGS"
-        subtitle="Preferences apply immediately and persist across sessions"
-        onBack={handleClose}
-        backLabel="Back"
-        maxContentWidth={maxPageContentWidth}
-        scrollable={false}
-        testID="settings-page"
-        backTestID="settings-back-btn"
-        scrollTestID="settings-body"
-      >
-        <View
-          style={[
-            styles.pageLayout,
-            isCompactHeight && styles.pageLayoutCompact,
-          ]}
-        >
+  const settingsBodyContent = (
+    <View
+      style={[
+        styles.pageLayout,
+        isCompactHeight && styles.pageLayoutCompact,
+      ]}
+      testID={isEmbedded ? 'settings-embedded-body' : undefined}
+    >
           <SyncStatusStrip
             syncInfo={syncInfo}
             onRetrySync={retryCloudSync}
@@ -915,7 +914,28 @@ function SettingsViewInner({ onClose, initialTab = 'audio' }) {
             </View>
           )}
         </View>
-      </SubPageShell>
+  );
+
+  return (
+    <>
+      {isEmbedded ? (
+        settingsBodyContent
+      ) : (
+        <SubPageShell
+          visible
+          title="SETTINGS"
+          subtitle="Preferences apply immediately and persist across sessions"
+          onBack={handleClose}
+          backLabel="Back"
+          maxContentWidth={maxPageContentWidth}
+          scrollable={false}
+          testID="settings-page"
+          backTestID="settings-back-btn"
+          scrollTestID="settings-body"
+        >
+          {settingsBodyContent}
+        </SubPageShell>
+      )}
 
       {confirmResetVisible ? (
         <Modal

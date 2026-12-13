@@ -90,6 +90,24 @@ export const COLORS = Object.freeze({
   accountBarBg: 'rgba(10, 15, 24, 0.82)',
   accountBarBorder: 'rgba(44, 59, 82, 0.78)',
 
+  // 5b. Pause Screen Atmospheric Overlay & Surface Tokens (from web-pause-screen)
+  pauseBaseBg: '#06080D',
+  pauseScrimTop: 'rgba(5, 7, 11, 0.76)',
+  pauseScrimBottom: 'rgba(5, 7, 11, 0.90)',
+  pauseGlowCrimson: 'rgba(225, 29, 72, 0.14)',
+  pauseGlowCrimsonSoft: 'rgba(225, 29, 72, 0.06)',
+  pauseGlowEmerald: 'rgba(16, 185, 129, 0.05)',
+  pauseGlowEmeraldSoft: 'rgba(16, 185, 129, 0.025)',
+  pausePanelBg: 'rgba(12, 16, 24, 0.88)',
+  pausePanelBorder: '#2E3D57',
+  pauseButtonBg: 'rgba(17, 23, 34, 0.88)',
+  pauseButtonHoverBg: 'rgba(24, 34, 50, 0.94)',
+  pauseButtonLip: '#0B1018',
+  pauseTitleGlow: 'rgba(225, 29, 72, 0.30)',
+  pauseCrimsonAccent: '#E11D48',
+  pauseCrimsonSoft: 'rgba(225, 29, 72, 0.16)',
+  pauseCrimsonBorder: 'rgba(225, 29, 72, 0.42)',
+
   // 6. Status & Alert Callouts (from auth.css)
   errorBg: 'rgba(244, 63, 94, 0.12)',
   errorBorder: 'rgba(244, 63, 94, 0.38)',
@@ -268,11 +286,14 @@ export const MODAL_DIMENSIONS = Object.freeze({
 
 export const LAYOUT = Object.freeze({
   startContainerMaxWidth: 420,
+  pauseActionsMaxWidth: 460,
+  pausePageMaxWidth: 960,
   transitionCabinMaxWidth: 480,
   zIndex: Object.freeze({
     base: 1,
     board: 10,
     hud: 20,
+    pause: 35,
     backdrop: 40,
     modal: 50,
     toast: 60,
@@ -383,6 +404,7 @@ export const AUDIO_DEFAULTS = Object.freeze({
 
   // Start-screen ambience controller constants (from StartScreenAmbienceController.js)
   baseStartAmbienceGain: 0.78,
+  basePauseAmbienceGain: 0.80,
   defaultFadeInSec: 1.6,
   defaultFadeOutSec: 2.2,
   reducedMotionFadeOutSec: 0.25,
@@ -390,6 +412,10 @@ export const AUDIO_DEFAULTS = Object.freeze({
   industrialNextDelayMs: Object.freeze({ min: 7800, max: 16800 }),
   psychFirstDelayMs: Object.freeze({ min: 6200, max: 11800 }),
   psychNextDelayMs: Object.freeze({ min: 10800, max: 21500 }),
+  pauseIndustrialFirstDelayMs: Object.freeze({ min: 2200, max: 4800 }),
+  pauseIndustrialNextDelayMs: Object.freeze({ min: 6500, max: 15000 }),
+  pausePsychFirstDelayMs: Object.freeze({ min: 4500, max: 9000 }),
+  pausePsychNextDelayMs: Object.freeze({ min: 9500, max: 19000 }),
   maxConcurrentEventsTotal: 2,
   maxConcurrentEventsPerChannel: 1,
 });

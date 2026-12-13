@@ -207,7 +207,7 @@ function SaveConfirmDialog({
  * overlays so the slot grid keeps clean, unobstructed space.
  */
 export default function SaveLoadView(props) {
-  const { visible = false, mode = 'load' } = props;
+  const { visible = false, isEmbedded = false, mode = 'load' } = props;
   const {
     userId,
     isAuthenticated,
@@ -216,7 +216,7 @@ export default function SaveLoadView(props) {
     isLoading: isAuthLoading,
   } = useAuth();
 
-  if (!visible) {
+  if (!visible && !isEmbedded) {
     return null;
   }
 
@@ -225,7 +225,6 @@ export default function SaveLoadView(props) {
   );
   const resolvedMode = mode === 'save' ? 'save' : 'load';
   const sessionKey = [
-    resolvedMode,
     isAuthLoading ? 'auth_loading' : 'auth_ready',
     canAccessCloudSaves
       ? userId
@@ -245,6 +244,8 @@ export default function SaveLoadView(props) {
 
 function SaveLoadViewInner({
   initialMode = 'load',
+  isEmbedded = false,
+  isSandbox = false,
   onClose,
   onOpenAuthModal = null,
   isPlaying = false,
@@ -258,6 +259,8 @@ function SaveLoadViewInner({
   autosaveController = null,
   onMarkManualSaveBaseline = null,
   onMarkRestoredSaveBaseline = null,
+  onBusyChange = null,
+  onModeChange = null,
 }) {
   const {
     userId,
@@ -278,6 +281,10 @@ function SaveLoadViewInner({
   const [activeMode, setActiveMode] = useState(
     initialMode === 'save' ? 'save' : 'load'
   );
+  useEffect(() => {
+    const normalized = initialMode === 'save' ? 'save' : 'load';
+    setActiveMode((prev) => (prev === normalized ? prev : normalized));
+  }, [initialMode]);
   const [slotsLoading, setSlotsLoading] = useState(() =>
     Boolean(!isAuthLoading && canAccessCloudSaves)
   );
@@ -296,15 +303,34 @@ function SaveLoadViewInner({
   const isMountedRef = useRef(true);
   const actionLockRef = useRef(false);
   const requestSeqRef = useRef(0);
+  const mutationSeqRef = useRef(0);
 
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
       requestSeqRef.current += 1;
+      mutationSeqRef.current += 1;
       actionLockRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (typeof onBusyChange === 'function') {
+      onBusyChange(Boolean(isMutating));
+    }
+    return () => {
+      if (typeof onBusyChange === 'function') {
+        onBusyChange(false);
+      }
+    };
+  }, [isMutating, onBusyChange]);
+
+  useEffect(() => {
+    if (typeof onModeChange === 'function') {
+      onModeChange(activeMode);
+    }
+  }, [activeMode, onModeChange]);
 
   const checkOnline = useCallback(async () => {
     if (settingsContext && typeof settingsContext.isOnline === 'boolean') {
@@ -450,7 +476,8 @@ function SaveLoadViewInner({
   }, [getSaveSnapshot, isPlaying, gameState, elapsedMs]);
 
   const isSandboxActive = Boolean(
-    resolvedSaveSnapshot?.gameState?.isSandbox ||
+    isSandbox ||
+      resolvedSaveSnapshot?.gameState?.isSandbox ||
       resolvedSaveSnapshot?.isSandbox ||
       gameState?.isSandbox
   );
@@ -487,7 +514,7 @@ function SaveLoadViewInner({
     async (slotId) => {
       if (!canAccessCloudSaves || !userId || actionLockRef.current) return;
 
-      const seq = ++requestSeqRef.current;
+      const seq = ++mutationSeqRef.current;
       const targetUid = userId;
       actionLockRef.current = true;
       setIsMutating(true);
@@ -500,7 +527,7 @@ function SaveLoadViewInner({
 
       try {
         const isOnline = await checkOnline();
-        if (!isMountedRef.current || seq !== requestSeqRef.current) {
+        if (!isMountedRef.current || seq !== mutationSeqRef.current) {
           return;
         }
 
@@ -511,7 +538,7 @@ function SaveLoadViewInner({
 
         if (
           !isMountedRef.current ||
-          seq !== requestSeqRef.current ||
+          seq !== mutationSeqRef.current ||
           targetUid !== userId
         ) {
           return;
@@ -675,7 +702,7 @@ function SaveLoadViewInner({
       return;
     }
 
-    const seq = ++requestSeqRef.current;
+    const seq = ++mutationSeqRef.current;
     const targetUid = userId;
     const trimmedName = slotNameDraft.trim() || getDefaultSlotName(slotId);
 
@@ -689,7 +716,7 @@ function SaveLoadViewInner({
 
     try {
       const isOnline = await checkOnline();
-      if (!isMountedRef.current || seq !== requestSeqRef.current) {
+      if (!isMountedRef.current || seq !== mutationSeqRef.current) {
         return;
       }
 
@@ -707,7 +734,7 @@ function SaveLoadViewInner({
 
       if (
         !isMountedRef.current ||
-        seq !== requestSeqRef.current ||
+        seq !== mutationSeqRef.current ||
         targetUid !== userId
       ) {
         return;
@@ -751,7 +778,7 @@ function SaveLoadViewInner({
       setPendingLoadAfterSaveSlotId(null);
 
       await fetchSlots({ preserveBanner: true });
-      if (!isMountedRef.current || seq !== requestSeqRef.current) return;
+      if (!isMountedRef.current || seq !== mutationSeqRef.current) return;
 
       if (queuedLoadId) {
         actionLockRef.current = false;
@@ -821,7 +848,7 @@ function SaveLoadViewInner({
     }
 
     const { slotId, slotName } = pendingDialog;
-    const seq = ++requestSeqRef.current;
+    const seq = ++mutationSeqRef.current;
     const targetUid = userId;
 
     actionLockRef.current = true;
@@ -834,7 +861,7 @@ function SaveLoadViewInner({
 
     try {
       const isOnline = await checkOnline();
-      if (!isMountedRef.current || seq !== requestSeqRef.current) return;
+      if (!isMountedRef.current || seq !== mutationSeqRef.current) return;
 
       const deleteResult = await deleteManualSave(slotId, {
         expectedUid: targetUid,
@@ -843,7 +870,7 @@ function SaveLoadViewInner({
 
       if (
         !isMountedRef.current ||
-        seq !== requestSeqRef.current ||
+        seq !== mutationSeqRef.current ||
         targetUid !== userId
       ) {
         return;
@@ -864,7 +891,7 @@ function SaveLoadViewInner({
       }
 
       await fetchSlots({ preserveBanner: true });
-      if (!isMountedRef.current || seq !== requestSeqRef.current) return;
+      if (!isMountedRef.current || seq !== mutationSeqRef.current) return;
 
       setStatusBanner({
         tone: 'success',
@@ -927,22 +954,18 @@ function SaveLoadViewInner({
     setPendingDialog(null);
   }, [isMutating]);
 
-  return (
-    <>
-      <SubPageShell
-        visible
-        title={title}
-        subtitle={subtitle}
-        onBack={handleClose}
-        backLabel="Back"
-        backDisabled={isMutating}
-        headerRight={headerRight}
-        maxContentWidth={maxPageContentWidth}
-        testID="save-load-page"
-        backTestID="saveload-back-btn"
-        scrollTestID="saveload-scroll"
-      >
-        <View style={styles.pageBody}>
+  const saveLoadBodyContent = (
+    <View style={styles.pageBody}>
+      {isEmbedded && canAccessCloudSaves ? (
+        <View style={styles.embeddedToolbar}>
+          <Text style={styles.embeddedToolbarLabel}>
+            {activeMode === 'save'
+              ? 'Manual Slots (1–5)'
+              : 'Autosave & Manual Slots'}
+          </Text>
+          {headerRight}
+        </View>
+      ) : null}
           {/* Strict Authentication & Local Guest Access Gate */}
           {isAuthLoading ? (
             <View style={styles.infoBox} testID="saveload-auth-loading">
@@ -1310,7 +1333,29 @@ function SaveLoadViewInner({
             </>
           )}
         </View>
-      </SubPageShell>
+  );
+
+  return (
+    <>
+      {isEmbedded ? (
+        saveLoadBodyContent
+      ) : (
+        <SubPageShell
+          visible
+          title={title}
+          subtitle={subtitle}
+          onBack={handleClose}
+          backLabel="Back"
+          backDisabled={isMutating}
+          headerRight={headerRight}
+          maxContentWidth={maxPageContentWidth}
+          testID="save-load-page"
+          backTestID="saveload-back-btn"
+          scrollTestID="saveload-scroll"
+        >
+          {saveLoadBodyContent}
+        </SubPageShell>
+      )}
 
       {/* Portal Confirmation Dialogs */}
       {pendingDialog?.type === 'unsaved_load' ? (
@@ -1442,6 +1487,19 @@ const styles = StyleSheet.create({
   pageBody: {
     width: '100%',
     gap: SPACING[3],
+  },
+  embeddedToolbar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: SPACING[3],
+  },
+  embeddedToolbarLabel: {
+    fontFamily: FONT_FAMILIES.mono.semiBold,
+    fontSize: TYPOGRAPHY.sizes.xs,
+    letterSpacing: 0.7,
+    textTransform: 'uppercase',
+    color: COLORS.textSecondary,
   },
   infoBox: {
     padding: SPACING[3],

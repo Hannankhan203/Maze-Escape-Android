@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AccessibilityInfo, Platform, StyleSheet, View } from 'react-native';
 import { useFonts } from 'expo-font';
 import * as ScreenOrientation from 'expo-screen-orientation';
@@ -36,6 +36,7 @@ import {
   AutosaveProvider,
   useAutosaveOptional,
 } from './src/game/engine/AutosaveContext';
+import { createAndroidRestorationAdapters } from './src/game/engine/androidCloudSaveAdapters';
 import {
   ModalPortalHost,
   ModalPortalProvider,
@@ -89,6 +90,8 @@ function StartLaunchCoordinator({
 
   const [isTransitioning, setIsTransitioning] = useState(false);
   const [isGameplayMounted, setIsGameplayMounted] = useState(false);
+  const [gameplayLaunchId, setGameplayLaunchId] = useState(0);
+  const [restoredSavePayload, setRestoredSavePayload] = useState(null);
   const [isStartScreenMounted, setIsStartScreenMounted] = useState(true);
   const [isViewportReady, setIsViewportReady] = useState(false);
   const [hasViewportError, setHasViewportError] = useState(false);
@@ -208,6 +211,7 @@ function StartLaunchCoordinator({
       isTransitioningRef.current = true;
       setIsViewportReady(false);
       setHasViewportError(false);
+      setGameplayLaunchId((prev) => prev + 1);
       setIsGameplayMounted(true);
       setIsTransitioning(true);
 
@@ -231,6 +235,27 @@ function StartLaunchCoordinator({
     [clearStartScreenHideTimer, effectiveReducedMotion, fadeOutForGameTransition]
   );
 
+  const handleApplyStartScreenRestoredSave = useCallback(
+    (restoredData) => {
+      if (!restoredData?.gameState?.maze) {
+        return null;
+      }
+      setRestoredSavePayload(restoredData);
+      setSaveLoadState({ open: false, mode: 'load' });
+      handleStartGameLaunch();
+      return restoredData;
+    },
+    [handleStartGameLaunch]
+  );
+
+  const startScreenRestorationAdapters = useMemo(
+    () =>
+      createAndroidRestorationAdapters({
+        onApplyRestoredSave: handleApplyStartScreenRestoredSave,
+      }),
+    [handleApplyStartScreenRestoredSave]
+  );
+
   // If Start Game was pressed while persisted auth state was still restoring,
   // automatically complete launch once an active session resolves.
   useEffect(() => {
@@ -251,6 +276,7 @@ function StartLaunchCoordinator({
     }
 
     if (!isAuthLoadingRef.current && hasActiveSessionRef.current) {
+      setRestoredSavePayload(null);
       handleStartGameLaunch();
       return;
     }
@@ -407,6 +433,7 @@ function StartLaunchCoordinator({
       isLaunchGate: false,
     });
     setIsGameplayMounted(false);
+    setRestoredSavePayload(null);
     setIsViewportReady(false);
     setHasViewportError(false);
     setIsStartScreenMounted(true);
@@ -445,11 +472,7 @@ function StartLaunchCoordinator({
   );
 
   const isExternalGameplayOverlayOpen = Boolean(
-    isSettingsOpen ||
-      saveLoadState.open ||
-      isHowToPlayOpen ||
-      isAboutOpen ||
-      effectiveAuthModalOpen
+    isSettingsOpen || saveLoadState.open || isHowToPlayOpen || isAboutOpen
   );
 
   return (
@@ -457,14 +480,14 @@ function StartLaunchCoordinator({
       <StatusBar style="light" translucent backgroundColor="transparent" />
       {isGameplayMounted ? (
         <GameplayScreen
+          key={gameplayLaunchId}
           reducedMotion={effectiveReducedMotion}
           isTransitioning={isTransitioning}
           isExternalOverlayOpen={isExternalGameplayOverlayOpen}
+          restoredSavePayload={restoredSavePayload}
           onViewportReady={handleViewportReady}
           onViewportError={handleViewportError}
           onExitToMenu={handleExitToMainMenu}
-          onOpenSettings={handleOpenSettings}
-          onOpenSaveLoad={handleOpenSaveLoad}
           onOpenAuthModal={handleOpenAuthModal}
         />
       ) : null}
@@ -495,6 +518,7 @@ function StartLaunchCoordinator({
         mode={saveLoadState.mode}
         onClose={handleCloseLoadGame}
         onOpenAuthModal={handleOpenAuthModal}
+        restorationAdapters={startScreenRestorationAdapters}
         onMarkManualSaveBaseline={autosaveContext?.markManualSaveBaseline}
         onMarkRestoredSaveBaseline={autosaveContext?.markRestoredSaveBaseline}
       />

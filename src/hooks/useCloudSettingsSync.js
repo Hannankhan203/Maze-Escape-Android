@@ -773,16 +773,16 @@ export function useCloudSettingsSync({ settings, setSettings, auth }) {
     [scheduleDebouncedCloudSave, updateSyncState]
   );
 
-  const retryCloudSync = useCallback(() => {
+  const retryCloudSync = useCallback(async () => {
     const uid = activeUidRef.current;
-    if (!uid) return;
-    if (!isOnlineRef.current) return;
-    if (retryCountRef.current >= MAX_OFFLINE_SYNC_RETRIES) return;
+    if (!uid) return false;
+    if (!isOnlineRef.current) return false;
+    if (retryCountRef.current >= MAX_OFFLINE_SYNC_RETRIES) return false;
 
     if (needsRehydrationRef.current && !hydrationInFlightRef.current) {
       retryCountRef.current += 1;
-      void hydrateUserFromCloud(uid, authEpochRef.current);
-      return;
+      await hydrateUserFromCloud(uid, authEpochRef.current);
+      return hydratedUidRef.current === uid;
     }
 
     const pendingUid = getPendingSettingsSyncUid();
@@ -793,8 +793,10 @@ export function useCloudSettingsSync({ settings, setSettings, auth }) {
     ) {
       retryCountRef.current += 1;
       clearDebounceTimer();
-      void flushCloudSave(uid);
+      return flushCloudSave(uid);
     }
+
+    return false;
   }, [clearDebounceTimer, flushCloudSave, hydrateUserFromCloud]);
 
   const flushCloudSyncNow = useCallback(async () => {
@@ -894,13 +896,15 @@ export function useCloudSettingsSync({ settings, setSettings, auth }) {
               setIsOnline(nextOnline);
             }
             if (nextOnline) {
-              retryCloudSync();
+              return retryCloudSync().catch(() => false);
             }
+            return false;
           })
           .catch(() => {
             if (isOnlineRef.current) {
-              retryCloudSync();
+              return retryCloudSync().catch(() => false);
             }
+            return false;
           });
       }
 

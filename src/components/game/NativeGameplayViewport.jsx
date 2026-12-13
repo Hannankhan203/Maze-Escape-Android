@@ -63,6 +63,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   {
     renderConfig: renderConfigInput = null,
     mazeSceneData: mazeSceneDataInput = null,
+    initialPersistenceSnapshot = null,
     mazeOptions = null,
     movementInputRef: externalMovementInputRef = null,
     isPaused = false,
@@ -107,7 +108,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
 
   const isMountedRef = useRef(true);
   const sessionRef = useRef(null);
-  const persistedStateRef = useRef(null);
+  const persistedStateRef = useRef(initialPersistenceSnapshot || null);
   const internalMovementInputRef = useRef({
     forward: 0,
     strafe: 0,

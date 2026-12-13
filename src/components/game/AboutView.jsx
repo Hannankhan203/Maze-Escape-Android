@@ -35,19 +35,20 @@ export function AboutContent({ compact = false }) {
         <InfoParagraph compact={compact}>
           Built for Android with <InfoStrong>React Native</InfoStrong> and{' '}
           <InfoStrong>Expo</InfoStrong> (Expo SDK 58 and React 19, compatible
-          with Expo Go). Survivor accounts, cloud save slots, and synchronized
-          preferences are powered by{' '}
+          with Expo Go), rendering procedural 3D underground corridors natively
+          through <InfoStrong>Three.js</InfoStrong> and{' '}
+          <InfoStrong>expo-gl</InfoStrong>. Survivor accounts, cloud save slots,
+          and synchronized preferences are powered by{' '}
           <InfoStrong>Firebase Authentication</InfoStrong> and{' '}
           <InfoStrong>Cloud Firestore</InfoStrong>, paired with{' '}
           <InfoStrong>AsyncStorage</InfoStrong> for local persistence.
         </InfoParagraph>
         <InfoParagraph compact={compact}>
-          Start Screen soundscapes run on <InfoStrong>expo-audio</InfoStrong>,
-          layering looping industrial, ventilation, and dissonant tonal ambient
-          beds with randomized industrial and psychological one-shot cues,
-          smooth volume fades, and Android foreground lifecycle handling. Native
-          Android 3D maze rendering and live gameplay audio modules are not
-          mounted yet in this build.
+          Start Screen and Pause Menu soundscapes run on{' '}
+          <InfoStrong>expo-audio</InfoStrong>, layering looping industrial,
+          ventilation, and dissonant tonal ambient beds with randomized
+          industrial and psychological one-shot cues, live volume mixing, and
+          Android foreground/background lifecycle management.
         </InfoParagraph>
       </InfoSectionCard>
     </View>
