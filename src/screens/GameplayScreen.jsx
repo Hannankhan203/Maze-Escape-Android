@@ -439,6 +439,45 @@ export default function GameplayScreen({
     }
   }, [touchRouter]);
 
+  const refreshCoordinatorOrigin = useCallback(() => {
+    const node = coordinatorRef.current;
+    if (!node) return;
+
+    if (Platform.OS === 'web') {
+      if (typeof node.measureInWindow === 'function') {
+        node.measureInWindow((wx, wy) => {
+          if (Number.isFinite(wx) && Number.isFinite(wy)) {
+            const scrollX =
+              typeof window !== 'undefined' && Number.isFinite(window.scrollX)
+                ? window.scrollX
+                : 0;
+            const scrollY =
+              typeof window !== 'undefined' && Number.isFinite(window.scrollY)
+                ? window.scrollY
+                : 0;
+            coordinatorWindowOriginRef.current = {
+              x: wx + scrollX,
+              y: wy + scrollY,
+            };
+          }
+        });
+      }
+      return;
+    }
+
+    // Native touch.pageX / touch.pageY are reported in RootReactView coordinates
+    // (without Android ReactSurfaceView viewportOffset / status-bar inset shift).
+    // view.measure() uses includeViewportOffset = false in Fabric/Paper so its
+    // (pageX, pageY) shares the exact coordinate space as touch.pageX/pageY.
+    if (typeof node.measure === 'function') {
+      node.measure((_x, _y, _width, _height, pageX, pageY) => {
+        if (Number.isFinite(pageX) && Number.isFinite(pageY)) {
+          coordinatorWindowOriginRef.current = { x: pageX, y: pageY };
+        }
+      });
+    }
+  }, []);
+
   const handleCoordinatorLayout = useCallback(
     (event) => {
       const layout = event?.nativeEvent?.layout;
@@ -457,18 +496,9 @@ export default function GameplayScreen({
         });
       }
 
-      if (
-        coordinatorRef.current &&
-        typeof coordinatorRef.current.measureInWindow === 'function'
-      ) {
-        coordinatorRef.current.measureInWindow((wx, wy) => {
-          if (Number.isFinite(wx) && Number.isFinite(wy)) {
-            coordinatorWindowOriginRef.current = { x: wx, y: wy };
-          }
-        });
-      }
+      refreshCoordinatorOrigin();
     },
-    [touchRouter]
+    [refreshCoordinatorOrigin, touchRouter]
   );
 
   const handleLookRegionLayout = useCallback(
@@ -491,8 +521,9 @@ export default function GameplayScreen({
         height: layout.height,
       };
       updateControlBoundsInRouter();
+      refreshCoordinatorOrigin();
     },
-    [updateControlBoundsInRouter]
+    [refreshCoordinatorOrigin, updateControlBoundsInRouter]
   );
 
   const handleSprintLayout = useCallback(
@@ -506,8 +537,9 @@ export default function GameplayScreen({
         height: layout.height,
       };
       updateControlBoundsInRouter();
+      refreshCoordinatorOrigin();
     },
-    [updateControlBoundsInRouter]
+    [refreshCoordinatorOrigin, updateControlBoundsInRouter]
   );
 
   const getPointerOriginOffset = useCallback(() => {
@@ -1069,10 +1101,15 @@ export default function GameplayScreen({
     if (controlsBlocked) {
       resetAllControlInputs();
       viewportBridgeRef.current?.setWeaponAiming?.(false);
-    } else if (!showTouchControls) {
+    }
+
+    if (!isTouchHudVisible) {
       joystickLayoutRef.current = null;
       sprintLayoutRef.current = null;
       touchRouter.setBounds({ joystick: null, sprint: null });
+    }
+
+    if (!showTouchControls && !controlsBlocked) {
       joystickVectorRef.current = { forward: 0, strafe: 0 };
       if (sprintHeldRef.current) {
         sprintHeldRef.current = false;
@@ -1085,7 +1122,26 @@ export default function GameplayScreen({
       }
       viewportBridgeRef.current?.resetMovementInput?.();
     }
-  }, [controlsBlocked, resetAllControlInputs, showTouchControls, touchRouter]);
+  }, [
+    controlsBlocked,
+    isTouchHudVisible,
+    resetAllControlInputs,
+    showTouchControls,
+    touchRouter,
+  ]);
+
+  useEffect(() => {
+    refreshCoordinatorOrigin();
+  }, [
+    insets.bottom,
+    insets.left,
+    insets.right,
+    insets.top,
+    isTouchHudVisible,
+    refreshCoordinatorOrigin,
+    windowHeight,
+    windowWidth,
+  ]);
 
   useEffect(
     () => () => {
@@ -1517,6 +1573,7 @@ export default function GameplayScreen({
               testID="gameplay-sprint-control"
             >
               <View
+                pointerEvents="none"
                 accessible
                 accessibilityRole="button"
                 accessibilityLabel="Sprint"

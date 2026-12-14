@@ -492,6 +492,10 @@ export function createTouchControlRouter(callbacks = {}) {
 
       if (
         lookTouchId === null &&
+        !(
+          touchMovementEnabled &&
+          isPointInRect(x, y, bounds.sprint, bounds.sprint?.padding ?? 6)
+        ) &&
         isPointInRect(x, y, bounds.look, 0)
       ) {
         lookTouchId = identifier;
@@ -547,6 +551,29 @@ export function createTouchControlRouter(callbacks = {}) {
         callbacks.onLookMove?.(point);
       }
     }
+
+    // Reconcile active ownership against `allTouches` when provided so a dropped
+    // pointer-up on another finger cannot leave sprint, joystick, or look stuck.
+    if (Array.isArray(allTouches)) {
+      if (
+        joystickTouchId !== null &&
+        !findTouchByIdentifier(allTouches, joystickTouchId)
+      ) {
+        clearJoystick();
+      }
+      if (
+        sprintTouchId !== null &&
+        !findTouchByIdentifier(allTouches, sprintTouchId)
+      ) {
+        clearSprint();
+      }
+      if (
+        lookTouchId !== null &&
+        !findTouchByIdentifier(allTouches, lookTouchId)
+      ) {
+        clearLook();
+      }
+    }
   }
 
   function handleTouchesEnd(changedTouches = [], allTouches = null) {
@@ -591,7 +618,11 @@ export function createTouchControlRouter(callbacks = {}) {
   }
 
   function handleTouchesCancel(changedTouches = [], allTouches = null) {
-    if (!Array.isArray(changedTouches) || changedTouches.length === 0) {
+    if (
+      !Array.isArray(changedTouches) ||
+      changedTouches.length === 0 ||
+      (Array.isArray(allTouches) && allTouches.length === 0)
+    ) {
       resetAll();
       return;
     }
