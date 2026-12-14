@@ -39,3 +39,15 @@ Docs: https://docs.expo.dev/eas/index.md
 - If `ios/` and `android/` directories do not exist, they are generated (Continuous Native Generation). Never create or edit them by hand — configure native behavior in `app.json` and config plugins.
 - Expo Go only includes its bundled native modules. After adding a library with native code, the app needs a development build: `npx expo run:ios|android` locally, or `eas build --profile development`.
 - Prefer recommended Expo modules over third-party libraries, and check your available skills before adding dependencies. Docs: https://docs.expo.dev/versions/latest/index.md
+
+## THE ABYSS Android — Lift Sequences Reference & Audit Context
+
+- **Authoritative Audit Report:** `docs/reports/ANDROID_LIFT_SEQUENCES_NATIVE_AUDIT.md` (P01/04 complete; prior `Android source availability` blocker resolved).
+- **Read-Only Reference Corpus:** `reference/lift-sequences/` (all 45 web reference files covering Starting Lift, Inter-Level Transition, Extraction Lift, audio synthesis, vocals, camera, and subtitles). Never edit, rename, move, or overwrite files under `reference/`.
+- **Architecture & Language Rules (THE ABYSS Android):**
+  - Keep all app code in JavaScript and JSX only (`src/**`, Expo SDK `~58.1.3` / React Native `0.88.2`, imperative `three` via `expo-gl` + `expo-audio`); do not introduce `.ts`/`.tsx`, WebView, React Three Fiber, `expo-three`, or native Kotlin modules.
+  - **No `onBeforeCompile` / No `CanvasTexture`:** Android `buildElevatorScenery.js` replaces `shaftDepthShader.js` with baked vertex-color depth visibility (`computeShaftDepthVisibility`), CPU material scalars, `Uint8Array` `DataTexture` maps, and `scene.fog.density` modulation.
+  - **Strict Light & Particle Budgets:** Respect `src/game/three/renderConfig.js` (`'performance'` preset allows `0` extra dynamic `PointLight`s; dust burst must pre-allocate and gate on `particlesEnabled && !reducedMotion`).
+  - **Persistent EGL Context on Level Advance:** Inter-level descent (`ElevatorTransitionOverlay`) must swap mazes inside the existing `NativeSceneSession` via `setMaze()` rather than incrementing `viewportSessionKey` in `src/screens/GameplayScreen.jsx`.
+  - **Native Lift Audio & Subtitles:** Web Audio synthesis (`audioSynthesis.js` / `playerVocalSystem.js`) must be ported as offline-rendered mono PCM WAV (`data:audio/wav;base64,...`) buffers via `expo-audio` following `src/game/audio/CollectibleSfxController.js`, paired with `AppState` cleanup and prioritized `subtitleQueue` handling.
+- **Implementation Roadmap:** P01/04 Audit (complete) -> **P02/04** (articulated elevator cabs, ramps, telescoping doors, `propColliders`) -> **P03/04** (`ElevatorExitSequence`, `ElevatorExtractionSequence`, `sequenceProtected`, non-destructive `setMaze()`) -> **P04/04** (`ElevatorTransitionOverlay`, `runTimer` gating, procedural PCM WAV lift SFX/vocals, prioritized subtitles).
