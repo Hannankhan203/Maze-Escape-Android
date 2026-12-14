@@ -936,8 +936,7 @@ export function buildCeilingVents(
       color: CEILING_VENT_PALETTE.ductMetal,
       map: galvTex.map,
       roughnessMap: useDetailMaps ? galvTex.roughnessMap : null,
-      bumpMap: useDetailMaps ? galvTex.bumpMap : null,
-      bumpScale: 0.022,
+      bumpMap: null,
       roughness: 0.64,
       metalness: 0.56,
       vertexColors: true,
@@ -968,14 +967,14 @@ export function buildCeilingVents(
     'maze-ceiling-ducts',
     ductMat,
     chunkLayout,
-    { castShadow: false, receiveShadow: true }
+    { castShadow: false, receiveShadow: false }
   );
   const hardwareNode = buildVentChunkedLayer(
     hardwareBoxes,
     'maze-ceiling-duct-hardware',
     hardwareMat,
     chunkLayout,
-    { castShadow: false, receiveShadow: true }
+    { castShadow: false, receiveShadow: false }
   );
   const cavityNode = buildVentChunkedLayer(
     cavityBoxes,
@@ -1055,15 +1054,9 @@ export function syncCeilingVentsQuality(
       }
       ud.ductMat.roughnessMap = targetRoughness;
     }
-    const targetBump =
-      useDetailMaps && !ud.ductMat.isMeshLambertMaterial
-        ? galvTex.bumpMap || null
-        : null;
-    if ('bumpMap' in ud.ductMat && ud.ductMat.bumpMap !== targetBump) {
-      if (Boolean(ud.ductMat.bumpMap) !== Boolean(targetBump)) {
-        defineChanged = true;
-      }
-      ud.ductMat.bumpMap = targetBump;
+    if ('bumpMap' in ud.ductMat && ud.ductMat.bumpMap !== null) {
+      defineChanged = true;
+      ud.ductMat.bumpMap = null;
     }
     if (defineChanged) ud.ductMat.needsUpdate = true;
   }

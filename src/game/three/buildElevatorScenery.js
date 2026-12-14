@@ -15,6 +15,8 @@ import {
   DEFAULT_RENDER_QUALITY_PRESET,
   RENDER_QUALITY_PRESETS,
   normalizeQualityPreset,
+  shouldUseBumpMaps,
+  shouldUseRoughnessMaps,
 } from './renderConfig';
 import {
   MAX_CACHED_QUALITY_PRESETS,
@@ -836,7 +838,7 @@ function buildElevatorPortalNode({
     const mesh = new THREE.Mesh(accentGeo, accentMat);
     mesh.name = `${portalGroup.name}-indicator`;
     mesh.castShadow = false;
-    mesh.receiveShadow = true;
+    mesh.receiveShadow = false;
     portalGroup.add(mesh);
   }
 
@@ -1004,7 +1006,7 @@ function buildVerticalShaftNode({
     const mesh = new THREE.Mesh(wallGeo, shaftConcreteMat);
     mesh.name = `${shaftGroup.name}-concrete-walls`;
     mesh.castShadow = false;
-    mesh.receiveShadow = true;
+    mesh.receiveShadow = false;
     shaftGroup.add(mesh);
   }
 
@@ -1017,7 +1019,7 @@ function buildVerticalShaftNode({
     const mesh = new THREE.Mesh(railGeo, guideRailMat);
     mesh.name = `${shaftGroup.name}-rails-cables`;
     mesh.castShadow = false;
-    mesh.receiveShadow = true;
+    mesh.receiveShadow = false;
     shaftGroup.add(mesh);
   }
 
@@ -1077,13 +1079,15 @@ export function buildElevatorScenery(
     surfaceSet || getMazeSurfaceTextureSet({ qualityPreset: preset });
   const elevTex = getElevatorTextureSet(preset);
   const useDetailMaps = shouldUseSurfaceDetailMaps(preset);
+  const useRoughnessMaps = shouldUseRoughnessMaps(preset);
+  const useHeroBumpMaps = shouldUseBumpMaps(preset);
   const useLambert = !useDetailMaps;
 
   const startSteelMat = createTieredMaterial(
     {
       color: ELEVATOR_SCENERY_PALETTE.startSteel,
       map: elevTex.panelMap,
-      bumpMap: useDetailMaps ? elevTex.panelBump : null,
+      bumpMap: useHeroBumpMaps ? elevTex.panelBump : null,
       bumpScale: 0.025,
       roughness: 0.82,
       metalness: 0.42,
@@ -1099,7 +1103,7 @@ export function buildElevatorScenery(
     {
       color: ELEVATOR_SCENERY_PALETTE.exitSteel,
       map: elevTex.panelMap,
-      bumpMap: useDetailMaps ? elevTex.panelBump : null,
+      bumpMap: useHeroBumpMaps ? elevTex.panelBump : null,
       bumpScale: 0.02,
       roughness: 0.64,
       metalness: 0.56,
@@ -1139,9 +1143,8 @@ export function buildElevatorScenery(
     {
       color: ELEVATOR_SCENERY_PALETTE.shaftConcrete,
       map: resolvedSurfaceSet.wall.map,
-      roughnessMap: useDetailMaps ? resolvedSurfaceSet.wall.roughnessMap : null,
-      bumpMap: useDetailMaps ? resolvedSurfaceSet.wall.bumpMap : null,
-      bumpScale: 0.04,
+      roughnessMap: useRoughnessMaps ? resolvedSurfaceSet.wall.roughnessMap : null,
+      bumpMap: null,
       roughness: 0.95,
       metalness: 0.02,
       vertexColors: true,
@@ -1268,6 +1271,8 @@ export function syncElevatorSceneryQuality(
   const ud = sceneryGroup.userData;
 
   const useDetailMaps = shouldUseSurfaceDetailMaps(preset);
+  const useRoughnessMaps = shouldUseRoughnessMaps(preset);
+  const useHeroBumpMaps = shouldUseBumpMaps(preset);
   const useLambert = !useDetailMaps;
 
   if (Array.isArray(ud.detailMeshes)) {
@@ -1302,7 +1307,7 @@ export function syncElevatorSceneryQuality(
       mat.map = elevTex.panelMap;
     }
     const targetBump =
-      useDetailMaps && !mat.isMeshLambertMaterial ? elevTex.panelBump || null : null;
+      useHeroBumpMaps && !mat.isMeshLambertMaterial ? elevTex.panelBump || null : null;
     if ('bumpMap' in mat && mat.bumpMap !== targetBump) {
       if (Boolean(mat.bumpMap) !== Boolean(targetBump)) shaderDefinesChanged = true;
       mat.bumpMap = targetBump;
@@ -1328,7 +1333,7 @@ export function syncElevatorSceneryQuality(
       ud.shaftConcreteMat.map = surfaceSet.wall.map;
     }
     const targetRoughness =
-      useDetailMaps && !ud.shaftConcreteMat.isMeshLambertMaterial
+      useRoughnessMaps && !ud.shaftConcreteMat.isMeshLambertMaterial
         ? surfaceSet.wall.roughnessMap || null
         : null;
     if (
@@ -1342,18 +1347,9 @@ export function syncElevatorSceneryQuality(
       }
       ud.shaftConcreteMat.roughnessMap = targetRoughness;
     }
-    const targetBump =
-      useDetailMaps && !ud.shaftConcreteMat.isMeshLambertMaterial
-        ? surfaceSet.wall.bumpMap || null
-        : null;
-    if (
-      'bumpMap' in ud.shaftConcreteMat &&
-      ud.shaftConcreteMat.bumpMap !== targetBump
-    ) {
-      if (Boolean(ud.shaftConcreteMat.bumpMap) !== Boolean(targetBump)) {
-        shaderDefinesChanged = true;
-      }
-      ud.shaftConcreteMat.bumpMap = targetBump;
+    if ('bumpMap' in ud.shaftConcreteMat && ud.shaftConcreteMat.bumpMap !== null) {
+      shaderDefinesChanged = true;
+      ud.shaftConcreteMat.bumpMap = null;
     }
     if (shaderDefinesChanged) ud.shaftConcreteMat.needsUpdate = true;
   }

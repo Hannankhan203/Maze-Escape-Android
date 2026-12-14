@@ -255,7 +255,7 @@ function buildHousingLayer(boxes, material, chunkLayout) {
     chunkEntries,
     material,
     castShadow: false,
-    receiveShadow: true,
+    receiveShadow: false,
     layout: useChunks ? chunkLayout : { ...chunkLayout, isChunked: false },
   });
 }
@@ -792,6 +792,7 @@ export function buildCeilingLights(
     lastFocusZ: Number.NaN,
     lastHighContrast: null,
     settledStaticFlicker: false,
+    lastFlickerUpdateSec: -Infinity,
   };
 
   syncCeilingLightsQuality(group, preset);
@@ -851,6 +852,7 @@ export function syncCeilingLightsQuality(
   ud.lastFocusX = Number.NaN;
   ud.lastFocusZ = Number.NaN;
   ud.lastHighContrast = null;
+  ud.lastFlickerUpdateSec = -Infinity;
 
   // On performance or reducedMotion, settle flickering fixtures to calm static glow
   if (preset === 'performance' || reducedMotion) {
@@ -919,56 +921,63 @@ export function stepCeilingLights(
     preset !== 'performance' &&
     Boolean(RENDER_QUALITY_PRESETS[preset]?.environment?.enableFixtureAnimation);
 
-  // 1. Update subtle flickering diffusers & halos (only when animation active)
+  // 1. Update subtle flickering diffusers & halos at ~22 Hz (only when active)
   if (animateFlicker && ud.flickeringFixtures.length > 0) {
     ud.settledStaticFlicker = false;
-    ud.dirtyDiffuserMeshes.clear();
-    ud.dirtyHaloMeshes.clear();
-    const col = ud.tempColor;
-    const halosVisible = Boolean(ud.haloNode?.visible);
-    const hasFocus =
-      Number.isFinite(focusWorldPos?.x) && Number.isFinite(focusWorldPos?.z);
-    const fxFocus = hasFocus ? focusWorldPos.x : 0;
-    const fzFocus = hasFocus ? focusWorldPos.z : 0;
-    const maxFlickerDistSq = 34 * 34;
+    const flickerDue =
+      !Number.isFinite(ud.lastFlickerUpdateSec) ||
+      elapsedSec < ud.lastFlickerUpdateSec ||
+      elapsedSec - ud.lastFlickerUpdateSec >= 0.045;
+    if (flickerDue) {
+      ud.lastFlickerUpdateSec = elapsedSec;
+      ud.dirtyDiffuserMeshes.clear();
+      ud.dirtyHaloMeshes.clear();
+      const col = ud.tempColor;
+      const halosVisible = Boolean(ud.haloNode?.visible);
+      const hasFocus =
+        Number.isFinite(focusWorldPos?.x) && Number.isFinite(focusWorldPos?.z);
+      const fxFocus = hasFocus ? focusWorldPos.x : 0;
+      const fzFocus = hasFocus ? focusWorldPos.z : 0;
+      const maxFlickerDistSq = 34 * 34;
 
-    for (let i = 0; i < ud.flickeringFixtures.length; i += 1) {
-      const f = ud.flickeringFixtures[i];
-      if (hasFocus) {
-        const dx = f.x - fxFocus;
-        const dz = f.z - fzFocus;
-        if (dx * dx + dz * dz > maxFlickerDistSq) {
+      for (let i = 0; i < ud.flickeringFixtures.length; i += 1) {
+        const f = ud.flickeringFixtures[i];
+        if (hasFocus) {
+          const dx = f.x - fxFocus;
+          const dz = f.z - fzFocus;
+          if (dx * dx + dz * dz > maxFlickerDistSq) {
+            continue;
+          }
+        }
+        const factor = evaluateFixtureFlickerFactor(f, elapsedSec);
+        const prevFactor = Number.isFinite(f.currentFactor) ? f.currentFactor : -1;
+        if (Math.abs(factor - prevFactor) < 0.008) {
           continue;
         }
-      }
-      const factor = evaluateFixtureFlickerFactor(f, elapsedSec);
-      const prevFactor = Number.isFinite(f.currentFactor) ? f.currentFactor : -1;
-      if (Math.abs(factor - prevFactor) < 0.008) {
-        continue;
-      }
-      f.currentFactor = factor;
+        f.currentFactor = factor;
 
-      const dTarget = ud.diffuserTargets[f.index];
-      if (dTarget) {
-        col.setHex(f.baseColorHex).multiplyScalar(factor);
-        dTarget.mesh.setColorAt(dTarget.instanceIndex, col);
-        ud.dirtyDiffuserMeshes.add(dTarget.mesh);
-      }
-      if (halosVisible) {
-        const hTarget = ud.haloTargetByFixtureIndex.get(f.index);
-        if (hTarget) {
+        const dTarget = ud.diffuserTargets[f.index];
+        if (dTarget) {
           col.setHex(f.baseColorHex).multiplyScalar(factor);
-          hTarget.mesh.setColorAt(hTarget.instanceIndex, col);
-          ud.dirtyHaloMeshes.add(hTarget.mesh);
+          dTarget.mesh.setColorAt(dTarget.instanceIndex, col);
+          ud.dirtyDiffuserMeshes.add(dTarget.mesh);
+        }
+        if (halosVisible) {
+          const hTarget = ud.haloTargetByFixtureIndex.get(f.index);
+          if (hTarget) {
+            col.setHex(f.baseColorHex).multiplyScalar(factor);
+            hTarget.mesh.setColorAt(hTarget.instanceIndex, col);
+            ud.dirtyHaloMeshes.add(hTarget.mesh);
+          }
         }
       }
-    }
 
-    for (const m of ud.dirtyDiffuserMeshes) {
-      if (m.instanceColor) m.instanceColor.needsUpdate = true;
-    }
-    for (const m of ud.dirtyHaloMeshes) {
-      if (m.instanceColor) m.instanceColor.needsUpdate = true;
+      for (const m of ud.dirtyDiffuserMeshes) {
+        if (m.instanceColor) m.instanceColor.needsUpdate = true;
+      }
+      for (const m of ud.dirtyHaloMeshes) {
+        if (m.instanceColor) m.instanceColor.needsUpdate = true;
+      }
     }
   } else if (!animateFlicker) {
     applyStaticFlickerState(ud);

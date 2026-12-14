@@ -5,6 +5,8 @@ import {
   DEFAULT_RENDER_QUALITY_PRESET,
   RENDER_QUALITY_PRESETS,
   normalizeQualityPreset,
+  shouldUseBumpMaps,
+  shouldUseRoughnessMaps,
 } from './renderConfig';
 import {
   MAX_CACHED_QUALITY_PRESETS,
@@ -1278,7 +1280,8 @@ export function syncMaterialSurfaceBundle(
   mat,
   bundle,
   includeRoughness = true,
-  includeDetailMaps = true
+  includeDetailMaps = true,
+  includeBumpMaps = includeDetailMaps
 ) {
   if (!mat || !bundle) return;
   let defineChanged = false;
@@ -1300,7 +1303,9 @@ export function syncMaterialSurfaceBundle(
     mat.roughnessMap = targetRoughnessMap;
   }
   const targetBumpMap =
-    supportsDetailMaps && includeDetailMaps ? bundle.bumpMap || null : null;
+    supportsDetailMaps && includeDetailMaps && includeBumpMaps
+      ? bundle.bumpMap || null
+      : null;
   if ('bumpMap' in mat && mat.bumpMap !== targetBumpMap) {
     if (Boolean(mat.bumpMap) !== Boolean(targetBumpMap)) {
       defineChanged = true;
@@ -1325,6 +1330,8 @@ export function syncMazeGroupSurfaceTextures(
   const preset = resolveTextureQualityPreset(qualityPreset);
   const surfaceSet = getMazeSurfaceTextureSet({ qualityPreset: preset });
   const useDetailMaps = shouldUseSurfaceDetailMaps(preset);
+  const useRoughnessMaps = shouldUseRoughnessMaps(preset);
+  const useHeroBumpMaps = shouldUseBumpMaps(preset);
   const useLambert = !useDetailMaps;
   const ud = mazeGroup.userData || {};
 
@@ -1344,12 +1351,42 @@ export function syncMazeGroupSurfaceTextures(
     ud.ceilingGroup.userData.pillarMat = ud.pillarMat;
   }
 
-  syncMaterialSurfaceBundle(ud.floorMat, surfaceSet.floor, true, useDetailMaps);
-  syncMaterialSurfaceBundle(ud.wallMat, surfaceSet.wall, true, useDetailMaps);
-  syncMaterialSurfaceBundle(ud.capMat, surfaceSet.cap, false, useDetailMaps);
-  syncMaterialSurfaceBundle(ud.ceilingMat, surfaceSet.ceiling, true, useDetailMaps);
-  syncMaterialSurfaceBundle(ud.beamMat, surfaceSet.ceiling, true, useDetailMaps);
-  syncMaterialSurfaceBundle(ud.pillarMat, surfaceSet.ceiling, true, useDetailMaps);
+  syncMaterialSurfaceBundle(
+    ud.floorMat,
+    surfaceSet.floor,
+    useRoughnessMaps,
+    useDetailMaps,
+    useHeroBumpMaps
+  );
+  syncMaterialSurfaceBundle(
+    ud.wallMat,
+    surfaceSet.wall,
+    useRoughnessMaps,
+    useDetailMaps,
+    useHeroBumpMaps
+  );
+  syncMaterialSurfaceBundle(ud.capMat, surfaceSet.cap, false, useDetailMaps, false);
+  syncMaterialSurfaceBundle(
+    ud.ceilingMat,
+    surfaceSet.ceiling,
+    useRoughnessMaps,
+    useDetailMaps,
+    false
+  );
+  syncMaterialSurfaceBundle(
+    ud.beamMat,
+    surfaceSet.ceiling,
+    useRoughnessMaps,
+    useDetailMaps,
+    false
+  );
+  syncMaterialSurfaceBundle(
+    ud.pillarMat,
+    surfaceSet.ceiling,
+    useRoughnessMaps,
+    useDetailMaps,
+    false
+  );
 
   return surfaceSet;
 }

@@ -47,6 +47,7 @@ import {
   clampBattery,
   computeFlashlightIntensity,
   isFlashlightLit,
+  resolveFlashlightShadowIntervalMs,
   resolveFlashlightShadowMapSize,
   resolveFlashlightThirdPersonHeight,
   resolveMaxBattery,
@@ -71,6 +72,9 @@ import {
   computeAdaptiveFov,
   normalizeCameraMode,
   resolveRenderConfig,
+  shouldUseBumpMaps,
+  shouldUseRoughnessMaps,
+  shouldUseSecondaryFillLight,
 } from './renderConfig';
 import {
   acquireSharedPools,
@@ -397,6 +401,7 @@ export class NativeSceneSession {
       lastFocus: 0,
       lastCasterCount: 0,
       lastCasterHash: 0,
+      lastShadowUpdateMs: -Infinity,
     };
     this._flashlightShadowCasterScratch = [];
     this._flashlightPlayerCasterScratch = { x: 0, y: 0, z: 0, ry: 0 };
@@ -442,6 +447,7 @@ export class NativeSceneSession {
     this._reloadDuration = FLARE_RELOAD_DURATION_SEC;
     this._reloadCommitted = false;
     this._lastPublishedWeapon = null;
+    this._lastWeaponHudCheck = null;
 
     // Special hiding / hazard / arrival / stealth camera & interaction states
     this._hidingInteraction = null;
@@ -544,6 +550,9 @@ export class NativeSceneSession {
     };
     this._weaponVisScratch = { showFpRig: false, showTpWeapon: false };
     this._skipFlashlightSyncOpt = { skipFlashlightSync: true };
+    this._skipShadowMatrixUpdateOpt = { skipMatrixUpdate: true };
+    this._loopRenderOptionsScratch = { skipShadowMatrixUpdate: true };
+    this._renderSceneSkipSyncOpt = { skipSurfaceSync: true };
     this._aimWeightOptionsScratch = { reducedMotion: false };
     this._playerUpdateOptionsScratch = { movementLocked: false };
     this._mazeUpdateOptionsScratch = {
@@ -649,12 +658,18 @@ export class NativeSceneSession {
   _buildShaderCompileSignature(config) {
     if (!config) return '';
     const presetId = config.presetId || '';
-    const usesDetailMaps = presetId !== 'performance';
+    const useLambert = presetId === 'performance';
+    const useBump = shouldUseBumpMaps(presetId);
+    const useRoughness = shouldUseRoughnessMaps(presetId);
+    const useFill = shouldUseSecondaryFillLight(presetId);
     const shadowsEnabled = Boolean(config.renderer?.shadowsEnabled);
     const maxDynamicLights = config.environment?.maxDynamicLights || 0;
     const fogEnabled = Boolean(config.environment?.fogEnabled);
     return [
-      usesDetailMaps ? 'detail' : 'flat',
+      useLambert ? 'flat' : 'pbr',
+      useBump ? 'bm1' : 'bm0',
+      useRoughness ? 'rm1' : 'rm0',
+      useFill ? 'fl1' : 'fl0',
       shadowsEnabled ? 'sh1' : 'sh0',
       `dl${maxDynamicLights}`,
       fogEnabled ? 'fog1' : 'fog0',
@@ -1914,36 +1929,55 @@ export class NativeSceneSession {
 
   _publishWeaponHud(force = false) {
     if (this.isDisposed || !this._onWeaponStateChange) return;
-    const prev = this._lastPublishedWeapon;
-    if (!force && prev) {
-      const reserveAmmo = computeFlareReserveAmmo(
-        this._flareAmmo,
-        this._chamberLoaded
-      );
-      const reloadProgress =
-        this._isReloading && this._reloadDuration > 0
-          ? clamp(this._reloadElapsed / this._reloadDuration, 0, 1)
-          : 0;
-      const reloadStep = Math.round(reloadProgress * 50);
-      const prevReloadStep = Math.round(prev.reloadProgress * 50);
-      const canFire = this._computeCanFire();
-      const canReload = this._computeCanReload();
+    const isBlocked = this._getWeaponBlockReason() !== null;
+    const onCooldown = this._fireCooldownRemaining > 0;
+    const reloadStep =
+      this._isReloading && this._reloadDuration > 0
+        ? Math.round(clamp(this._reloadElapsed / this._reloadDuration, 0, 1) * 50)
+        : 0;
+    const check = this._lastWeaponHudCheck;
+    if (
+      !force &&
+      this._lastPublishedWeapon &&
+      check &&
+      check.equippedSlot === this._equippedSlot &&
+      check.weaponState === this._weaponState &&
+      check.flareAmmo === this._flareAmmo &&
+      check.maxFlareAmmo === this._maxFlareAmmo &&
+      check.chamberLoaded === this._chamberLoaded &&
+      check.isAiming === this._isAiming &&
+      check.isReloading === this._isReloading &&
+      check.reloadStep === reloadStep &&
+      check.onCooldown === onCooldown &&
+      check.isBlocked === isBlocked
+    ) {
+      return;
+    }
 
-      if (
-        prev.equippedSlot === this._equippedSlot &&
-        prev.state === this._weaponState &&
-        prev.flareAmmo === this._flareAmmo &&
-        prev.maxFlareAmmo === this._maxFlareAmmo &&
-        prev.reserveAmmo === reserveAmmo &&
-        prev.chamberLoaded === this._chamberLoaded &&
-        prev.isAiming === this._isAiming &&
-        prev.isReloading === this._isReloading &&
-        prev.canFire === canFire &&
-        prev.canReload === canReload &&
-        (!this._isReloading || reloadStep === prevReloadStep)
-      ) {
-        return;
-      }
+    if (!check) {
+      this._lastWeaponHudCheck = {
+        equippedSlot: this._equippedSlot,
+        weaponState: this._weaponState,
+        flareAmmo: this._flareAmmo,
+        maxFlareAmmo: this._maxFlareAmmo,
+        chamberLoaded: this._chamberLoaded,
+        isAiming: this._isAiming,
+        isReloading: this._isReloading,
+        reloadStep,
+        onCooldown,
+        isBlocked,
+      };
+    } else {
+      check.equippedSlot = this._equippedSlot;
+      check.weaponState = this._weaponState;
+      check.flareAmmo = this._flareAmmo;
+      check.maxFlareAmmo = this._maxFlareAmmo;
+      check.chamberLoaded = this._chamberLoaded;
+      check.isAiming = this._isAiming;
+      check.isReloading = this._isReloading;
+      check.reloadStep = reloadStep;
+      check.onCooldown = onCooldown;
+      check.isBlocked = isBlocked;
     }
 
     const next = this.getWeaponState();
@@ -2470,7 +2504,7 @@ export class NativeSceneSession {
     return out;
   }
 
-  _shouldShowFirstPersonSeparatedHead() {
+  _shouldShowFirstPersonSeparatedHead(options = null) {
     const playerGroup = this.mazeController?.playerGroup;
     const rig = playerGroup?.userData?.rig;
     if (!playerGroup || !rig?.headPivot || !this.camera || !this.cameraRig) {
@@ -2486,7 +2520,9 @@ export class NativeSceneSession {
       return false;
     }
 
-    playerGroup.updateMatrixWorld(true);
+    if (options?.updateWorldMatrices !== false) {
+      playerGroup.updateMatrixWorld(true);
+    }
     rig.headPivot.getWorldPosition(this._headPosScratch);
 
     const lookYaw = this.cameraRig.getCameraLookYaw();
@@ -2828,7 +2864,9 @@ export class NativeSceneSession {
     }
 
     if (nextMode === PLAYER_PRESENTATION_MODES.FP_EMBODIED) {
-      const showSeparatedHead = this._shouldShowFirstPersonSeparatedHead();
+      const showSeparatedHead = this._shouldShowFirstPersonSeparatedHead(
+        flags.hidePlayerMesh ? null : this._skipShadowMatrixUpdateOpt
+      );
       if (modeChanged || showSeparatedHead !== this._lastAppliedSeparatedHead) {
         this._lastAppliedSeparatedHead = showSeparatedHead;
         this._setMeshListVisible(rig.headAndNeckMeshes, showSeparatedHead);
@@ -3075,7 +3113,8 @@ export class NativeSceneSession {
     );
     animMotion.skipHeadAndNeck = Boolean(
       !flags.effectiveTp &&
-        (flags.useInteractionArms || !this._shouldShowFirstPersonSeparatedHead())
+        !animMotion.skipAllPivots &&
+        (flags.useInteractionArms || !this._fpHeadSeparatedVisible)
     );
     animMotion.skipArms = Boolean(
       !flags.effectiveTp && !flags.useInteractionArms && preliminaryShowFpRig
@@ -3207,6 +3246,7 @@ export class NativeSceneSession {
   invalidateFlashlightShadow(options = {}) {
     if (!this._flashlightShadowCache) return;
     this._flashlightShadowCache.dirty = true;
+    this._flashlightShadowCache.lastShadowUpdateMs = -Infinity;
     if (options?.resetFirstRender) {
       this._flashlightShadowCache.hasRendered = false;
     }
@@ -3291,7 +3331,7 @@ export class NativeSceneSession {
     }
   }
 
-  _updateFlashlightShadowCache() {
+  _updateFlashlightShadowCache(options = null) {
     const cache = this._flashlightShadowCache;
     const spot = this.mazeController?.spotlight;
     const target = this.mazeController?.spotlightTarget;
@@ -3315,8 +3355,10 @@ export class NativeSceneSession {
       cache.hadShadowMap = true;
     }
 
-    spot.updateMatrixWorld?.(true);
-    target?.updateMatrixWorld?.(true);
+    if (!options?.skipMatrixUpdate) {
+      spot.updateMatrixWorld?.(true);
+      target?.updateMatrixWorld?.(true);
+    }
 
     const lm = spot.matrixWorld.elements;
     const lx = lm[12];
@@ -3414,20 +3456,36 @@ export class NativeSceneSession {
           sigHash !== cache.lastCasterHash)) ||
       (relevantCount === 0 && cache.lastCasterCount > 0);
     const mapRecreatedNeeded = cache.hadShadowMap && !shadow.map;
-
-    const needsInvalidation =
+    const immediateShadowUpdate =
       cache.dirty ||
       !cache.hasRendered ||
       !cache.wasVisible ||
       mapRecreatedNeeded ||
-      poseChanged ||
       cameraChanged ||
-      castersDirty;
+      castersDirty ||
+      lightDeltaSq >= 1.0 ||
+      targetDeltaSq >= 1.0;
+
+    let needsInvalidation = immediateShadowUpdate;
+    const nowMs = nowMilliseconds();
+    if (!needsInvalidation && poseChanged) {
+      const minIntervalMs = resolveFlashlightShadowIntervalMs(
+        this._renderConfig?.presetId
+      );
+      if (
+        minIntervalMs <= 0 ||
+        !Number.isFinite(cache.lastShadowUpdateMs) ||
+        nowMs - cache.lastShadowUpdateMs >= minIntervalMs
+      ) {
+        needsInvalidation = true;
+      }
+    }
 
     if (needsInvalidation) {
       shadow.needsUpdate = true;
       cache.dirty = false;
       cache.hasRendered = true;
+      cache.lastShadowUpdateMs = nowMs;
       cache.lastLightX = lx;
       cache.lastLightY = ly;
       cache.lastLightZ = lz;
@@ -3439,6 +3497,8 @@ export class NativeSceneSession {
       cache.lastFocus = focus;
       cache.lastCasterCount = relevantCount;
       cache.lastCasterHash = sigHash;
+    } else {
+      shadow.needsUpdate = false;
     }
 
     cache.wasVisible = true;
@@ -4213,7 +4273,7 @@ export class NativeSceneSession {
 
     try {
       this._stepSimulation(dt);
-      this._renderFrame();
+      this._renderFrame(this._loopRenderOptionsScratch);
     } catch (error) {
       this.pause();
       if (this._onError) {
@@ -4288,7 +4348,7 @@ export class NativeSceneSession {
     this._publishMinimapFrame(false);
   }
 
-  _renderFrame() {
+  _renderFrame(renderOptions = null) {
     if (this.isDisposed || !this.renderer || !this.scene || !this.camera) {
       return;
     }
@@ -4303,9 +4363,17 @@ export class NativeSceneSession {
       this.camera.aspect = this._aspect;
       this._syncCameraFov(true);
     }
-    this._updateFlashlightShadowCache();
+    this._updateFlashlightShadowCache(
+      renderOptions?.skipShadowMatrixUpdate
+        ? this._skipShadowMatrixUpdateOpt
+        : null
+    );
     if (typeof this.rendererAdapter?.renderScene === 'function') {
-      this.rendererAdapter.renderScene(this.scene, this.camera);
+      this.rendererAdapter.renderScene(
+        this.scene,
+        this.camera,
+        syncedMetrics ? this._renderSceneSkipSyncOpt : undefined
+      );
     } else {
       this.renderer.render(this.scene, this.camera);
     }
@@ -4784,6 +4852,7 @@ export class NativeSceneSession {
     this._queuedCameraMode = null;
     this._lastPublishedSpecialState = null;
     this._lastPublishedFlashlight = null;
+    this._lastWeaponHudCheck = null;
     this._flashlightShadowCache = null;
     this._flashlightShadowCasterScratch.length = 0;
     this._flashlightPlayerCasterScratch = null;
@@ -4791,6 +4860,9 @@ export class NativeSceneSession {
     this._presentationFlagsScratch = null;
     this._weaponVisScratch = null;
     this._skipFlashlightSyncOpt = null;
+    this._skipShadowMatrixUpdateOpt = null;
+    this._loopRenderOptionsScratch = null;
+    this._renderSceneSkipSyncOpt = null;
     this._aimWeightOptionsScratch = null;
     this._playerUpdateOptionsScratch = null;
     if (this._mazeUpdateOptionsScratch) {

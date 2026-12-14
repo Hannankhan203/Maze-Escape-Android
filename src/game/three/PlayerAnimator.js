@@ -152,6 +152,9 @@ export class PlayerAnimator {
     this._restRightLegY = 0;
     this._tpReloadSample = {};
     this._tpWeaponNeedsReset = true;
+    this._tpWeaponResetState = null;
+    this._tpLastHammerCock = NaN;
+    this._tpLastTriggerPull = NaN;
 
     if (playerGroup) {
       this.initialize(playerGroup, config);
@@ -327,6 +330,14 @@ export class PlayerAnimator {
     if (this.rig?.flareGun && !this.rig.flareGun.isDisposed) {
       this.rig.flareGun.resetReloadVisuals?.(true);
       this.rig.flareGun.setActionState?.(0, 0);
+      this._tpWeaponNeedsReset = false;
+      this._tpWeaponResetState = 'loaded';
+      this._tpLastHammerCock = 0;
+      this._tpLastTriggerPull = 0;
+    } else {
+      this._tpWeaponResetState = null;
+      this._tpLastHammerCock = NaN;
+      this._tpLastTriggerPull = NaN;
     }
   }
 
@@ -828,22 +839,34 @@ export class PlayerAnimator {
       );
       if (rig.flareGun && !rig.flareGun.isDisposed) {
         rig.flareGun.applyReloadVisuals(tpReloadSample, chamberLoaded);
-        rig.flareGun.setActionState(
-          tpReloadSample.hasCommittedVisual
-            ? (1 - tpReloadSample.barrelBreak) * 0.65
-            : 0,
-          0
-        );
+        const lockCock = tpReloadSample.hasCommittedVisual
+          ? (1 - tpReloadSample.barrelBreak) * 0.65
+          : 0;
+        rig.flareGun.setActionState(lockCock, 0);
         this._tpWeaponNeedsReset = true;
+        this._tpWeaponResetState = null;
+        this._tpLastHammerCock = lockCock;
+        this._tpLastTriggerPull = 0;
       }
     } else if (tpWeaponVisible) {
       if (rig.flareGun && !rig.flareGun.isDisposed) {
-        rig.flareGun.resetReloadVisuals(chamberLoaded);
+        const targetResetState = chamberLoaded ? 'loaded' : 'unloaded';
+        if (this._tpWeaponResetState !== targetResetState) {
+          rig.flareGun.resetReloadVisuals(chamberLoaded);
+          this._tpWeaponResetState = targetResetState;
+        }
         const triggerPull = clamp(weaponRecoilWeight * 1.4, 0, 1);
         const hammerCock = chamberLoaded
           ? (1 - clamp(weaponRecoilWeight * 1.6, 0, 1)) * 0.65
           : 0;
-        rig.flareGun.setActionState(hammerCock, triggerPull);
+        if (
+          hammerCock !== this._tpLastHammerCock ||
+          triggerPull !== this._tpLastTriggerPull
+        ) {
+          rig.flareGun.setActionState(hammerCock, triggerPull);
+          this._tpLastHammerCock = hammerCock;
+          this._tpLastTriggerPull = triggerPull;
+        }
         this._tpWeaponNeedsReset = true;
       }
     } else if (
@@ -855,6 +878,9 @@ export class PlayerAnimator {
       rig.flareGun.resetReloadVisuals(chamberLoaded);
       rig.flareGun.setActionState(0, 0);
       this._tpWeaponNeedsReset = false;
+      this._tpWeaponResetState = chamberLoaded ? 'loaded' : 'unloaded';
+      this._tpLastHammerCock = 0;
+      this._tpLastTriggerPull = 0;
     }
 
     if (!skipArms) {

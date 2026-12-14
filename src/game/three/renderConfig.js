@@ -15,7 +15,7 @@ export const MOBILE_PIXEL_RATIO_LIMITS = Object.freeze({
   min: 1,
   performance: 1,
   balanced: 1.25,
-  high: 1.5,
+  high: 1.35,
   absoluteMax: 2,
 });
 
@@ -146,12 +146,15 @@ export const RENDER_QUALITY_PRESETS = Object.freeze({
       fogEnabled: true,
       fogColorHex: 0x0b111b,
       fogDensity: 0.0072,
-      backdropEnabled: true,
+      backdropEnabled: false,
       backdropDetail: 'minimal',
       ventDetail: 'minimal',
       fixtureDetail: 'minimal',
       enableFixtureAnimation: false,
       enableFixtureHalos: false,
+      enableFillLight: false,
+      enableBumpMaps: false,
+      enableRoughnessMaps: false,
       particlesEnabled: false,
       maxParticles: 0,
       maxDynamicLights: 0,
@@ -183,31 +186,34 @@ export const RENDER_QUALITY_PRESETS = Object.freeze({
       atlasSize: 512,
       playerAlbedoSize: 256,
       playerDetailSize: 128,
-      anisotropyCap: 2,
+      anisotropyCap: 1,
       generateMipmaps: true,
     }),
     environment: Object.freeze({
       fogEnabled: true,
       fogColorHex: 0x0b111b,
       fogDensity: 0.0072,
-      backdropEnabled: true,
+      backdropEnabled: false,
       backdropDetail: 'moderate',
       ventDetail: 'moderate',
       fixtureDetail: 'moderate',
       enableFixtureAnimation: true,
       enableFixtureHalos: true,
+      enableFillLight: false,
+      enableBumpMaps: false,
+      enableRoughnessMaps: true,
       particlesEnabled: true,
-      maxParticles: 45,
-      maxDynamicLights: 2,
+      maxParticles: 24,
+      maxDynamicLights: 1,
       enablePMREM: false,
       enableCustomShaders: false,
     }),
     playerMaterials: Object.freeze({
       materialModel: 'standard',
-      enableBumpMap: true,
+      enableBumpMap: false,
       enableRoughnessMap: true,
       enableClearcoat: false,
-      anisotropyCap: 2,
+      anisotropyCap: 1,
     }),
   }),
   high: Object.freeze({
@@ -217,7 +223,7 @@ export const RENDER_QUALITY_PRESETS = Object.freeze({
     msaaSamples: 4,
     shadows: Object.freeze({
       enabled: true,
-      futureMapSize: 1024,
+      futureMapSize: 768,
     }),
     textures: Object.freeze({
       tier: 'high',
@@ -227,7 +233,7 @@ export const RENDER_QUALITY_PRESETS = Object.freeze({
       atlasSize: 1024,
       playerAlbedoSize: 512,
       playerDetailSize: 256,
-      anisotropyCap: 4,
+      anisotropyCap: 2,
       generateMipmaps: true,
     }),
     environment: Object.freeze({
@@ -240,9 +246,12 @@ export const RENDER_QUALITY_PRESETS = Object.freeze({
       fixtureDetail: 'high',
       enableFixtureAnimation: true,
       enableFixtureHalos: true,
+      enableFillLight: true,
+      enableBumpMaps: true,
+      enableRoughnessMaps: true,
       particlesEnabled: true,
-      maxParticles: 90,
-      maxDynamicLights: 4,
+      maxParticles: 48,
+      maxDynamicLights: 2,
       enablePMREM: false,
       enableCustomShaders: false,
     }),
@@ -250,8 +259,8 @@ export const RENDER_QUALITY_PRESETS = Object.freeze({
       materialModel: 'standard',
       enableBumpMap: true,
       enableRoughnessMap: true,
-      enableClearcoat: true,
-      anisotropyCap: 4,
+      enableClearcoat: false,
+      anisotropyCap: 2,
     }),
   }),
 });
@@ -261,6 +270,21 @@ export function normalizeQualityPreset(preset) {
     return preset;
   }
   return DEFAULT_RENDER_QUALITY_PRESET;
+}
+
+export function shouldUseBumpMaps(preset) {
+  const id = normalizeQualityPreset(preset);
+  return Boolean(RENDER_QUALITY_PRESETS[id]?.environment?.enableBumpMaps);
+}
+
+export function shouldUseRoughnessMaps(preset) {
+  const id = normalizeQualityPreset(preset);
+  return Boolean(RENDER_QUALITY_PRESETS[id]?.environment?.enableRoughnessMaps);
+}
+
+export function shouldUseSecondaryFillLight(preset) {
+  const id = normalizeQualityPreset(preset);
+  return Boolean(RENDER_QUALITY_PRESETS[id]?.environment?.enableFillLight);
 }
 
 export function normalizeCameraMode(

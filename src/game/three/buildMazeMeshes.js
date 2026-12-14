@@ -28,6 +28,8 @@ import {
 import {
   DEFAULT_RENDER_QUALITY_PRESET,
   MAZE_MESH_PALETTE,
+  shouldUseBumpMaps,
+  shouldUseRoughnessMaps,
 } from './renderConfig';
 
 /**
@@ -58,7 +60,8 @@ function buildMergedWallLayer(
   layerName,
   material,
   chunkLayout,
-  options
+  options,
+  shadowOptions = null
 ) {
   const chunkEntries = [];
   if (!chunkLayout.isChunked) {
@@ -80,8 +83,8 @@ function buildMergedWallLayer(
     layerName,
     chunkEntries,
     material,
-    castShadow: true,
-    receiveShadow: true,
+    castShadow: shadowOptions ? Boolean(shadowOptions.castShadow) : true,
+    receiveShadow: shadowOptions ? Boolean(shadowOptions.receiveShadow) : true,
     layout: chunkLayout,
   });
 }
@@ -116,6 +119,8 @@ export function buildMazeMeshes(
 
   const surfaceSet = getMazeSurfaceTextureSet({ qualityPreset });
   const useDetailMaps = shouldUseSurfaceDetailMaps(qualityPreset);
+  const useRoughnessMaps = shouldUseRoughnessMaps(qualityPreset);
+  const useHeroBumpMaps = shouldUseBumpMaps(qualityPreset);
   const useLambert = !useDetailMaps;
   const chunkLayout = externalChunkLayout || createMazeChunkLayout(maze);
 
@@ -131,8 +136,8 @@ export function buildMazeMeshes(
     {
       color: MAZE_MESH_PALETTE.floor,
       map: surfaceSet.floor.map,
-      roughnessMap: useDetailMaps ? surfaceSet.floor.roughnessMap : null,
-      bumpMap: useDetailMaps ? surfaceSet.floor.bumpMap : null,
+      roughnessMap: useRoughnessMaps ? surfaceSet.floor.roughnessMap : null,
+      bumpMap: useHeroBumpMaps ? surfaceSet.floor.bumpMap : null,
       bumpScale: 0.048,
       roughness: 0.96,
       metalness: 0.015,
@@ -302,8 +307,8 @@ export function buildMazeMeshes(
       {
         color: MAZE_MESH_PALETTE.wallBody,
         map: surfaceSet.wall.map,
-        roughnessMap: useDetailMaps ? surfaceSet.wall.roughnessMap : null,
-        bumpMap: useDetailMaps ? surfaceSet.wall.bumpMap : null,
+        roughnessMap: useRoughnessMaps ? surfaceSet.wall.roughnessMap : null,
+        bumpMap: useHeroBumpMaps ? surfaceSet.wall.bumpMap : null,
         bumpScale: 0.056,
         roughness: 0.95,
         metalness: 0.015,
@@ -316,7 +321,7 @@ export function buildMazeMeshes(
       {
         color: MAZE_MESH_PALETTE.wallBevel,
         map: surfaceSet.cap.map,
-        bumpMap: useDetailMaps ? surfaceSet.cap.bumpMap : null,
+        bumpMap: null,
         bumpScale: 0.032,
         roughness: 0.88,
         metalness: 0.03,
@@ -350,6 +355,10 @@ export function buildMazeMeshes(
         fitVerticalUV: false,
         storeBoxBounds: false,
         includeVertexColors: true,
+      },
+      {
+        castShadow: false,
+        receiveShadow: false,
       }
     );
 

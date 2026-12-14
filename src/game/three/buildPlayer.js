@@ -628,7 +628,7 @@ export function buildPlayer(options = {}) {
 
     const tpFlareGun = buildFlareGun({
       namePrefix: 'tp-flare-gun',
-      castShadow: true,
+      castShadow: false,
       receiveShadow: true,
       chamberShellVisible: true,
       qualityPreset: mats.qualityPreset,
@@ -636,13 +636,13 @@ export function buildPlayer(options = {}) {
     const tpWeaponMeshes = [];
     tpFlareGun.root.traverse((node) => {
       if (node && node.isMesh) {
-        node.castShadow = true;
+        node.castShadow = false;
         node.receiveShadow = true;
         node.userData = {
           ...(node.userData || {}),
           presentationPart: 'weapon',
           isTpWeapon: true,
-          baseCastShadow: true,
+          baseCastShadow: false,
           baseVisible: true,
         };
         tpWeaponMeshes.push(node);

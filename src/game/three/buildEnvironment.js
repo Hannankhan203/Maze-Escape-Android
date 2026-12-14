@@ -4,11 +4,11 @@ import {
   DEFAULT_RENDER_QUALITY_PRESET,
   RENDERER_DEFAULTS,
   resolveRenderConfig,
+  shouldUseSecondaryFillLight,
 } from './renderConfig';
 import {
   getMazeSurfaceTextureSet,
   resolveTextureQualityPreset,
-  shouldUseSurfaceDetailMaps,
   syncMaterialSurfaceBundle,
 } from './mazeSurfaceTextures';
 import {
@@ -17,7 +17,7 @@ import {
   syncUndergroundBackdropQuality,
   updateUndergroundBackdrop,
 } from './undergroundBackdrop';
-import { isSharedResource } from './sharedResources';
+import { createTieredMaterial, isSharedResource } from './sharedResources';
 
 /**
  * Subterranean environment, vault plinth, atmospheric dust, fog, and global
@@ -186,10 +186,13 @@ export function buildEnvironment(
   keyLight.castShadow = false;
 
   const isPerformanceInitial = preset === 'performance';
+  const useFillLightInitial =
+    shouldUseSecondaryFillLight(preset) &&
+    config.environment?.enableFillLight !== false;
   const fillLight = new THREE.DirectionalLight(0x5c7ca6, 0.48);
   fillLight.position.set(-20, 14, -18);
   fillLight.castShadow = false;
-  fillLight.visible = !isPerformanceInitial;
+  fillLight.visible = useFillLightInitial;
 
   // On Balanced/High, keep spiritLanternLight visible=true at intensity=0 when
   // inactive to avoid mid-game PBR shader recompilation stalls. On Low
@@ -214,27 +217,25 @@ export function buildEnvironment(
     ENVIRONMENT_DEFAULTS.plinthThickness,
     plinthDepth
   );
-  const useDetailMaps = shouldUseSurfaceDetailMaps(preset);
-  const plinthMat = new THREE.MeshStandardMaterial({
-    color: ENVIRONMENT_DEFAULTS.plinthColorHex,
-    map: resolvedSurfaceSet.floor.map,
-    roughnessMap: useDetailMaps ? resolvedSurfaceSet.floor.roughnessMap : null,
-    bumpMap: useDetailMaps ? resolvedSurfaceSet.floor.bumpMap : null,
-    bumpScale: 0.035,
-    roughness: 0.96,
-    metalness: 0.02,
-  });
+  const plinthMat = createTieredMaterial(
+    {
+      color: ENVIRONMENT_DEFAULTS.plinthColorHex,
+      map: resolvedSurfaceSet.floor.map,
+      vertexColors: false,
+    },
+    { useLambert: true, lambertColorLift: 0.03 }
+  );
   const plinthMesh = new THREE.Mesh(plinthGeo, plinthMat);
   plinthMesh.name = 'environment-vault-plinth';
   plinthMesh.position.y =
     ENVIRONMENT_DEFAULTS.plinthTopY - ENVIRONMENT_DEFAULTS.plinthThickness * 0.5;
   plinthMesh.castShadow = false;
-  plinthMesh.receiveShadow = true;
-  plinthMesh.visible = !isPerformanceInitial;
+  plinthMesh.receiveShadow = false;
+  plinthMesh.visible = preset === 'high' && config.environment?.backdropEnabled !== false;
   root.add(plinthMesh);
 
   // -------------------------------------------------------------------------
-  // 3. Surrounding Underground Facility Backdrop
+  // 3. Surrounding Underground Facility Backdrop (High preset only)
   // -------------------------------------------------------------------------
   const backdropGroup = buildUndergroundBackdrop(maze, {
     qualityPreset: preset,
@@ -242,6 +243,8 @@ export function buildEnvironment(
     surfaceSet: resolvedSurfaceSet,
   });
   if (backdropGroup) {
+    backdropGroup.visible =
+      preset === 'high' && config.environment?.backdropEnabled !== false;
     root.add(backdropGroup);
   }
 
@@ -265,6 +268,7 @@ export function buildEnvironment(
       fillLight,
       spiritLanternLight,
     },
+    useFillLight: useFillLightInitial,
     spiritLanternWeight: 0,
     baseLightIntensities: null,
     baseFogDensity:
@@ -319,23 +323,30 @@ export function applyEnvironmentConfig(envRoot, scene, renderConfig) {
 
   // Global shadowless illumination tuned per preset + highContrast setting
   const isPerformance = preset === 'performance';
+  const useFillLight =
+    shouldUseSecondaryFillLight(preset) &&
+    config.environment?.enableFillLight !== false;
   const tierTable = config.highContrast
     ? GLOBAL_LIGHTING_PROFILES.highContrast
     : GLOBAL_LIGHTING_PROFILES.standard;
   const lightProfile = tierTable[preset] || tierTable.performance;
 
-  // On Low (`performance`), disable secondary directional fillLight to reduce
-  // per-fragment directional light count from 2 to 1 while folding a gentle
-  // fill lift into ambient/hemisphere lighting so corridor visibility remains
-  // balanced and readable.
+  // On Low (`performance`) and Balanced, disable secondary directional fillLight
+  // to keep per-fragment directional light count at 1 while folding a gentle
+  // ambient/hemisphere fill compensation so corridor visibility stays balanced.
   const effectiveAmbient = isPerformance
     ? lightProfile.ambientIntensity + 0.12
-    : lightProfile.ambientIntensity;
+    : !useFillLight
+      ? lightProfile.ambientIntensity + 0.1
+      : lightProfile.ambientIntensity;
   const effectiveHemi = isPerformance
     ? lightProfile.hemiIntensity + 0.16
-    : lightProfile.hemiIntensity;
-  const effectiveFill = isPerformance ? 0 : lightProfile.fillIntensity;
+    : !useFillLight
+      ? lightProfile.hemiIntensity + 0.14
+      : lightProfile.hemiIntensity;
+  const effectiveFill = useFillLight ? lightProfile.fillIntensity : 0;
 
+  ud.useFillLight = useFillLight;
   ud.baseLightIntensities = {
     ambient: effectiveAmbient,
     hemi: effectiveHemi,
@@ -349,8 +360,8 @@ export function applyEnvironmentConfig(envRoot, scene, renderConfig) {
   ud.lights.ambientLight.intensity = effectiveAmbient + 0.24 * w;
   ud.lights.hemiLight.intensity = effectiveHemi + 0.28 * w;
   ud.lights.keyLight.intensity = lightProfile.keyIntensity;
-  ud.lights.fillLight.visible = !isPerformance;
-  ud.lights.fillLight.intensity = isPerformance ? 0 : effectiveFill + 0.14 * w;
+  ud.lights.fillLight.visible = useFillLight;
+  ud.lights.fillLight.intensity = useFillLight ? effectiveFill + 0.14 * w : 0;
   if (ud.lights.spiritLanternLight) {
     ud.lights.spiritLanternLight.visible = !isPerformance || w > 0.001;
     ud.lights.spiritLanternLight.intensity = 2.6 * w;
@@ -359,30 +370,25 @@ export function applyEnvironmentConfig(envRoot, scene, renderConfig) {
     scene.fog.density = fogDensity * (1 - 0.48 * w);
   }
 
-  // Exterior backdrop & sub-floor plinth are hidden behind the enclosed maze on
-  // Low (`performance`) to eliminate wasted off-corridor draw calls and vertex/
-  // fragment processing, while restoring cleanly on Balanced and High.
+  // Exterior backdrop & sub-floor plinth are rendered only on High (completely
+  // invisible behind enclosed maze walls/ceilings in Low and Balanced), saving
+  // vertex/draw/stencil overhead on lower presets.
+  const showBackdrop =
+    preset === 'high' && config.environment?.backdropEnabled !== false;
   if (ud.backdropGroup) {
-    const showBackdrop =
-      !isPerformance && config.environment?.backdropEnabled !== false;
     syncUndergroundBackdropQuality(ud.backdropGroup, preset);
     ud.backdropGroup.visible = showBackdrop;
   }
 
   if (ud.plinthMesh) {
-    ud.plinthMesh.visible = !isPerformance;
+    ud.plinthMesh.visible = showBackdrop;
   }
 
-  // Plinth concrete texture sync (only needed when plinth is visible)
-  if (!isPerformance) {
+  // Plinth albedo texture sync (only needed when plinth is visible on High)
+  if (showBackdrop) {
     const surfaceSet = getMazeSurfaceTextureSet({ qualityPreset: preset });
     if (ud.plinthMat && surfaceSet?.floor) {
-      syncMaterialSurfaceBundle(
-        ud.plinthMat,
-        surfaceSet.floor,
-        true,
-        shouldUseSurfaceDetailMaps(preset)
-      );
+      syncMaterialSurfaceBundle(ud.plinthMat, surfaceSet.floor, false, false, false);
     }
   }
 
@@ -527,7 +533,9 @@ export function stepSpiritLanternLighting(
       ud.lights.hemiLight.intensity = baseLights.hemi + 0.28 * nextWeight;
     }
     if (ud.lights.fillLight) {
-      ud.lights.fillLight.intensity = isPerformance
+      const useFillLight =
+        ud.useFillLight !== undefined ? Boolean(ud.useFillLight) : !isPerformance;
+      ud.lights.fillLight.intensity = !useFillLight
         ? 0
         : baseLights.fill + 0.14 * nextWeight;
     }

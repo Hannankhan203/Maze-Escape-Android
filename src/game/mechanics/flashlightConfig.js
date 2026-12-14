@@ -35,17 +35,19 @@ export const FLASHLIGHT_SHADOW_SETTINGS = Object.freeze({
   autoUpdate: false,
   focus: 0.54,
   near: 0.25,
-  far: 28,
+  far: 22,
   fov: 60,
   bias: -0.0006,
   normalBias: 0.025,
-  radius: 1.6,
-  mapSizeHigh: 1024,
+  radius: 1.2,
+  mapSizeHigh: 768,
   mapSizeBalanced: 512,
   dynamicCasterRangePadding: 2.5,
   coneForwardDotThreshold: 0.62,
   closeCasterDistSq: 5.29,
-  poseDeltaSqThreshold: 1e-6,
+  poseDeltaSqThreshold: 6.25e-4,
+  minShadowUpdateIntervalMsHigh: 24,
+  minShadowUpdateIntervalMsBalanced: 34,
 });
 
 export const DEFAULT_MAX_BATTERY = 100;
@@ -94,6 +96,16 @@ export function resolveFlashlightShadowMapSize(qualityPreset) {
   return qualityPreset === 'high'
     ? FLASHLIGHT_SHADOW_SETTINGS.mapSizeHigh
     : FLASHLIGHT_SHADOW_SETTINGS.mapSizeBalanced;
+}
+
+export function resolveFlashlightShadowIntervalMs(qualityPreset) {
+  if (qualityPreset === 'high') {
+    return FLASHLIGHT_SHADOW_SETTINGS.minShadowUpdateIntervalMsHigh;
+  }
+  if (qualityPreset === 'balanced') {
+    return FLASHLIGHT_SHADOW_SETTINGS.minShadowUpdateIntervalMsBalanced;
+  }
+  return 0;
 }
 
 export function resolveFlashlightThirdPersonHeight(hidingInteraction = null) {

@@ -9,14 +9,12 @@ import {
 import {
   getMazeSurfaceTextureSet,
   resolveTextureQualityPreset,
-  shouldUseSurfaceDetailMaps,
   syncMaterialSurfaceBundle,
 } from './mazeSurfaceTextures';
 import { DEFAULT_RENDER_QUALITY_PRESET } from './renderConfig';
 import {
   createTieredMaterial,
   disposeMaterialWithTierPeer,
-  getMaterialForQualityTier,
   isSharedResource,
   markSharedResource,
   registerSharedPoolClearer,
@@ -239,7 +237,7 @@ function buildCavernSkyDome(radius) {
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = 'backdrop-cavern-sky-dome';
   mesh.frustumCulled = false;
-  mesh.renderOrder = -10;
+  mesh.renderOrder = 2;
   return mesh;
 }
 
@@ -409,19 +407,12 @@ export function buildUndergroundBackdrop(
   }
   apronUv.needsUpdate = true;
 
-  const useDetailMaps = shouldUseSurfaceDetailMaps(preset);
-  const useLambert = !useDetailMaps;
   const apronMat = createTieredMaterial(
     {
       color: BACKDROP_PALETTE.apron,
       map: resolvedSurfaceSet.floor.map,
-      roughnessMap: useDetailMaps ? resolvedSurfaceSet.floor.roughnessMap : null,
-      bumpMap: useDetailMaps ? resolvedSurfaceSet.floor.bumpMap : null,
-      bumpScale: 0.03,
-      roughness: 0.96,
-      metalness: 0.02,
     },
-    { useLambert }
+    { useLambert: true, lambertColorLift: 0.03 }
   );
   const apronMesh = new THREE.Mesh(apronGeo, apronMat);
   apronMesh.name = 'backdrop-subfloor-apron';
@@ -441,14 +432,9 @@ export function buildUndergroundBackdrop(
     {
       color: BACKDROP_PALETTE.pierConcrete,
       map: resolvedSurfaceSet.wall.map,
-      roughnessMap: useDetailMaps ? resolvedSurfaceSet.wall.roughnessMap : null,
-      bumpMap: useDetailMaps ? resolvedSurfaceSet.wall.bumpMap : null,
-      bumpScale: 0.04,
-      roughness: 0.94,
-      metalness: 0.03,
       vertexColors: true,
     },
-    { useLambert }
+    { useLambert: true, lambertColorLift: 0.03 }
   );
 
   const innerSpacing = Math.max(16, Math.min(26, maxSpan * 0.28));
@@ -537,14 +523,9 @@ export function buildUndergroundBackdrop(
     {
       color: BACKDROP_PALETTE.vaultDeck,
       map: resolvedSurfaceSet.ceiling.map,
-      roughnessMap: useDetailMaps ? resolvedSurfaceSet.ceiling.roughnessMap : null,
-      bumpMap: useDetailMaps ? resolvedSurfaceSet.ceiling.bumpMap : null,
-      bumpScale: 0.035,
-      roughness: 0.95,
-      metalness: 0.02,
       vertexColors: true,
     },
-    { useLambert }
+    { useLambert: true, lambertColorLift: 0.03 }
   );
 
   const vaultGeo = buildMergedBoxesWithCulling(vaultBoxes, {
@@ -921,39 +902,29 @@ export function syncUndergroundBackdropQuality(
   if (!backdropGroup || !backdropGroup.userData?.isUndergroundBackdrop) return;
   const preset = resolveTextureQualityPreset(qualityPreset);
   const ud = backdropGroup.userData;
-  const isPerformance = preset === 'performance';
+  const showBackdrop = preset === 'high';
 
-  backdropGroup.visible = !isPerformance;
+  backdropGroup.visible = showBackdrop;
   if (ud.coreGroup) {
-    ud.coreGroup.visible = !isPerformance;
+    ud.coreGroup.visible = showBackdrop;
   }
   if (ud.extendedGroup) {
-    ud.extendedGroup.visible = !isPerformance;
+    ud.extendedGroup.visible = showBackdrop;
   }
   if (ud.beaconHaloMesh) {
-    ud.beaconHaloMesh.visible = !isPerformance;
+    ud.beaconHaloMesh.visible = showBackdrop;
   }
 
-  if (!isPerformance) {
+  if (showBackdrop) {
     const surfaceSet = getMazeSurfaceTextureSet({ qualityPreset: preset });
-    const useDetailMaps = shouldUseSurfaceDetailMaps(preset);
-    const useLambert = !useDetailMaps;
-
-    if (ud.apronMesh && ud.apronMat) {
-      ud.apronMat = getMaterialForQualityTier(ud.apronMat, useLambert);
-      ud.apronMesh.material = ud.apronMat;
-      syncMaterialSurfaceBundle(ud.apronMat, surfaceSet.floor, true, useDetailMaps);
+    if (ud.apronMat) {
+      syncMaterialSurfaceBundle(ud.apronMat, surfaceSet.floor, false, false, false);
     }
     if (ud.pierMat) {
-      ud.pierMat = getMaterialForQualityTier(ud.pierMat, useLambert);
-      if (ud.innerPiersMesh) ud.innerPiersMesh.material = ud.pierMat;
-      if (ud.outerPiersMesh) ud.outerPiersMesh.material = ud.pierMat;
-      syncMaterialSurfaceBundle(ud.pierMat, surfaceSet.wall, true, useDetailMaps);
+      syncMaterialSurfaceBundle(ud.pierMat, surfaceSet.wall, false, false, false);
     }
-    if (ud.vaultMesh && ud.vaultMat) {
-      ud.vaultMat = getMaterialForQualityTier(ud.vaultMat, useLambert);
-      ud.vaultMesh.material = ud.vaultMat;
-      syncMaterialSurfaceBundle(ud.vaultMat, surfaceSet.ceiling, true, useDetailMaps);
+    if (ud.vaultMat) {
+      syncMaterialSurfaceBundle(ud.vaultMat, surfaceSet.ceiling, false, false, false);
     }
   }
   ud.activeDetail = preset;

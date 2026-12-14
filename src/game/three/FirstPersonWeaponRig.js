@@ -153,14 +153,14 @@ export class FirstPersonWeaponRig {
     // Exact inverse of rightWristPivot offset (+0.004, -0.245, -0.005)
     rightForearmMesh.position.set(-0.004, 0.245, 0.005);
     rightForearmMesh.castShadow = false;
-    rightForearmMesh.receiveShadow = true;
+    rightForearmMesh.receiveShadow = false;
     rightForearmMesh.frustumCulled = false;
     this.rightArmPivot.add(rightForearmMesh);
 
     const rightHandMesh = new THREE.Mesh(rightSegs.hand, this._gloveMaterial);
     rightHandMesh.name = 'fp-right-hand';
     rightHandMesh.castShadow = false;
-    rightHandMesh.receiveShadow = true;
+    rightHandMesh.receiveShadow = false;
     rightHandMesh.frustumCulled = false;
     this.rightArmPivot.add(rightHandMesh);
 
@@ -181,7 +181,7 @@ export class FirstPersonWeaponRig {
     this.flareGun = buildFlareGun({
       namePrefix: 'fp-flare-gun',
       castShadow: false,
-      receiveShadow: true,
+      receiveShadow: false,
       chamberShellVisible: true,
       qualityPreset: this._qualityPreset,
     });
@@ -205,14 +205,14 @@ export class FirstPersonWeaponRig {
     // Exact inverse of leftWristPivot offset (-0.004, -0.245, -0.005)
     leftForearmMesh.position.set(0.004, 0.245, 0.005);
     leftForearmMesh.castShadow = false;
-    leftForearmMesh.receiveShadow = true;
+    leftForearmMesh.receiveShadow = false;
     leftForearmMesh.frustumCulled = false;
     this.leftArmPivot.add(leftForearmMesh);
 
     const leftHandMesh = new THREE.Mesh(leftSegs.hand, this._gloveMaterial);
     leftHandMesh.name = 'fp-left-hand';
     leftHandMesh.castShadow = false;
-    leftHandMesh.receiveShadow = true;
+    leftHandMesh.receiveShadow = false;
     leftHandMesh.frustumCulled = false;
     this.leftArmPivot.add(leftHandMesh);
 
@@ -231,6 +231,9 @@ export class FirstPersonWeaponRig {
     this._drawBlend = 0;
     this._sprintLowerBlend = 0;
     this._reloadSample = {};
+    this._reloadVisualsResetState = null;
+    this._lastActionCock = NaN;
+    this._lastActionPull = NaN;
 
     this._applyPose(0, 0, 0, 0, 0, 0, 0, true, false, null);
   }
@@ -334,8 +337,12 @@ export class FirstPersonWeaponRig {
     this._lastCamPitch = null;
     this._drawBlend = 0;
     this._sprintLowerBlend = 0;
-    this.flareGun?.resetReloadVisuals?.(Boolean(chamberLoaded));
+    const loaded = Boolean(chamberLoaded);
+    this.flareGun?.resetReloadVisuals?.(loaded);
     this.flareGun?.setActionState?.(0, 0);
+    this._reloadVisualsResetState = loaded ? 'loaded' : 'unloaded';
+    this._lastActionCock = 0;
+    this._lastActionPull = 0;
   }
 
   /**
@@ -443,13 +450,27 @@ export class FirstPersonWeaponRig {
         ? (1 - reloadSample.barrelBreak) * 0.65
         : 0;
       this.flareGun.setActionState(lockCock, 0);
+      this._reloadVisualsResetState = null;
+      this._lastActionCock = lockCock;
+      this._lastActionPull = 0;
     } else {
-      this.flareGun.resetReloadVisuals(chamberLoaded);
+      const targetResetState = chamberLoaded ? 'loaded' : 'unloaded';
+      if (this._reloadVisualsResetState !== targetResetState) {
+        this.flareGun.resetReloadVisuals(chamberLoaded);
+        this._reloadVisualsResetState = targetResetState;
+      }
       const triggerPull = clamp(recoilWeight * 1.4, 0, 1);
       const hammerCock = chamberLoaded
         ? (1 - clamp(recoilWeight * 1.6, 0, 1)) * 0.65
         : 0;
-      this.flareGun.setActionState(hammerCock, triggerPull);
+      if (
+        hammerCock !== this._lastActionCock ||
+        triggerPull !== this._lastActionPull
+      ) {
+        this.flareGun.setActionState(hammerCock, triggerPull);
+        this._lastActionCock = hammerCock;
+        this._lastActionPull = triggerPull;
+      }
     }
 
     this._applyPose(

@@ -909,12 +909,18 @@ export function createExpoWebGLRenderer({
     return true;
   }
 
-  function renderScene(scene, camera, { skipPresent = false } = {}) {
+  function renderScene(
+    scene,
+    camera,
+    { skipPresent = false, skipSurfaceSync = false } = {}
+  ) {
     if (!scene || !camera || typeof renderer.render !== 'function') {
       return;
     }
 
-    syncSurfaceIfChanged();
+    if (!skipSurfaceSync) {
+      syncSurfaceIfChanged();
+    }
 
     const target = bindVerifiedScaledTarget();
     if (!target) {
