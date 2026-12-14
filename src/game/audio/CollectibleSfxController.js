@@ -104,7 +104,7 @@ function expEnv(t, attack, decay) {
 const CUE_SPECS = Object.freeze({
   soul_shards: {
     duration: 0.24,
-    subtitle: '[Soul Shard shimmer]',
+    subtitle: 'Soul Shard shimmer',
     render: (t) =>
       (Math.sin(2 * Math.PI * 1046.5 * t) * 0.42 +
         Math.sin(2 * Math.PI * 1567.98 * t) * 0.28) *
@@ -112,7 +112,7 @@ const CUE_SPECS = Object.freeze({
   },
   health_capsule: {
     duration: 0.28,
-    subtitle: '[Health Capsule chime]',
+    subtitle: 'Health Capsule chime',
     render: (t) => {
       const f = t < 0.1 ? 523.25 : 659.25;
       return (
@@ -123,7 +123,7 @@ const CUE_SPECS = Object.freeze({
   },
   energy_cell: {
     duration: 0.26,
-    subtitle: '[Energy Cell recharge]',
+    subtitle: 'Energy Cell recharge',
     render: (t) => {
       const sweep = 440 + t * 1400;
       return (
@@ -135,7 +135,7 @@ const CUE_SPECS = Object.freeze({
   },
   flare_ammo: {
     duration: 0.18,
-    subtitle: '[Flare canister metallic click]',
+    subtitle: 'Flare canister metallic click',
     render: (t) => {
       const click =
         Math.sin(2 * Math.PI * (340 - t * 900) * t) * 0.45 * expEnv(t, 0.003, 24);
@@ -150,7 +150,7 @@ const CUE_SPECS = Object.freeze({
   },
   keycard: {
     duration: 0.42,
-    subtitle: '[Resonance Keycard chime]',
+    subtitle: 'Resonance Keycard chime',
     render: (t) => {
       const n1 = Math.sin(2 * Math.PI * 587.33 * t) * expEnv(t, 0.008, 10);
       const n2 =
@@ -168,7 +168,7 @@ const CUE_SPECS = Object.freeze({
   },
   gate_unlock: {
     duration: 0.56,
-    subtitle: '[Resonance Exit Gate unlocked]',
+    subtitle: 'Resonance Exit Gate unlocked',
     render: (t) => {
       const bass = Math.sin(2 * Math.PI * 146.83 * t) * 0.42 * expEnv(t, 0.02, 4.5);
       const chord =
@@ -181,7 +181,7 @@ const CUE_SPECS = Object.freeze({
   },
   echo_reveal: {
     duration: 0.38,
-    subtitle: '[Echo Reveal sonar chime]',
+    subtitle: 'Echo Reveal sonar chime',
     render: (t) =>
       (Math.sin(2 * Math.PI * 659.25 * t) * 0.3 +
         Math.sin(2 * Math.PI * 987.77 * t) * 0.28) *
@@ -189,7 +189,7 @@ const CUE_SPECS = Object.freeze({
   },
   echo_pulse: {
     duration: 0.44,
-    subtitle: '[Echo Pulse wave]',
+    subtitle: 'Echo Pulse wave',
     render: (t) => {
       const sub = Math.sin(2 * Math.PI * (240 - t * 180) * t) * 0.44;
       const ping = Math.sin(2 * Math.PI * 740 * t) * 0.24;
@@ -198,7 +198,7 @@ const CUE_SPECS = Object.freeze({
   },
   warding_charm: {
     duration: 0.36,
-    subtitle: '[Warding Charm resonance]',
+    subtitle: 'Warding Charm resonance',
     render: (t) =>
       (Math.sin(2 * Math.PI * 493.88 * t) * 0.35 +
         Math.sin(2 * Math.PI * 739.99 * t) * 0.25) *
@@ -206,7 +206,7 @@ const CUE_SPECS = Object.freeze({
   },
   ability: {
     duration: 0.34,
-    subtitle: '[Ability activated]',
+    subtitle: 'Ability activated',
     render: (t) => {
       const freq = 480 + t * 520;
       return (
@@ -218,7 +218,7 @@ const CUE_SPECS = Object.freeze({
   },
   rejected: {
     duration: 0.2,
-    subtitle: '[Action blocked]',
+    subtitle: 'Action blocked',
     render: (t) =>
       Math.sin(2 * Math.PI * (145 - t * 180) * t) * 0.45 * expEnv(t, 0.005, 16),
   },

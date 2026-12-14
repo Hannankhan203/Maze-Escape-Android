@@ -46,49 +46,157 @@ function formatNumber(n) {
   return val.toLocaleString('en-US');
 }
 
-const ACTIVE_EFFECT_CHIPS = [
+function formatSubtitleDisplayText(subtitle) {
+  if (typeof subtitle !== 'string') return '';
+  const trimmed = subtitle.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('[') && trimmed.endsWith(']')) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+const PASSIVE_AND_AUTO_EFFECT_CHIPS = Object.freeze([
   {
     key: 'echoRevealRemainingMs',
-    label: 'ECHO PATH',
+    type: COLLECTIBLE_TYPES.ECHO_REVEAL,
+    label: 'ECHO',
     color: '#2dd4bf',
-    bg: 'rgba(45, 212, 191, 0.16)',
+    accentColor: '#99f6e4',
+    bg: 'rgba(13, 45, 42, 0.88)',
   },
   {
     key: 'spectralCompassRemainingMs',
-    label: 'MAGNET',
+    type: COLLECTIBLE_TYPES.SPECTRAL_COMPASS,
+    label: 'COMPASS',
     color: '#38bdf8',
-    bg: 'rgba(56, 189, 248, 0.16)',
+    accentColor: '#bae6fd',
+    bg: 'rgba(12, 36, 56, 0.88)',
   },
   {
     key: 'spiritLanternRemainingMs',
+    type: COLLECTIBLE_TYPES.SPIRIT_LANTERN,
     label: 'LANTERN',
     color: '#fbbf24',
-    bg: 'rgba(251, 191, 36, 0.16)',
+    accentColor: '#fef08a',
+    bg: 'rgba(46, 34, 12, 0.88)',
   },
-  {
-    key: 'phantomVeilRemainingMs',
-    label: 'VEIL',
-    color: '#06b6d4',
-    bg: 'rgba(6, 182, 212, 0.18)',
-  },
-  {
-    key: 'timeFragmentRemainingMs',
-    label: 'TIME SLOW',
-    color: '#ec4899',
-    bg: 'rgba(236, 72, 153, 0.16)',
-  },
-  {
-    key: 'watchersEyeRemainingMs',
-    label: 'EYE',
-    color: '#8b5cf6',
-    bg: 'rgba(139, 92, 246, 0.16)',
-  },
-];
+]);
+
+const MANUAL_ABILITY_LABELS = Object.freeze({
+  [COLLECTIBLE_TYPES.PHANTOM_VEIL]: 'VEIL',
+  [COLLECTIBLE_TYPES.TIME_FRAGMENT]: 'TIME',
+  [COLLECTIBLE_TYPES.WATCHERS_EYE]: 'EYE',
+  [COLLECTIBLE_TYPES.ECHO_PULSE]: 'PULSE',
+});
+
+const ABILITY_EFFECT_KEY_BY_TYPE = Object.freeze({
+  [COLLECTIBLE_TYPES.PHANTOM_VEIL]: 'phantomVeilRemainingMs',
+  [COLLECTIBLE_TYPES.TIME_FRAGMENT]: 'timeFragmentRemainingMs',
+  [COLLECTIBLE_TYPES.WATCHERS_EYE]: 'watchersEyeRemainingMs',
+});
+
+/**
+ * Compact 11x11 pure React Native geometric icons matching AbilitiesContent.jsx
+ * for top-HUD active ability and power chips.
+ */
+const MiniAbilityIcon = memo(function MiniAbilityIcon({
+  type,
+  color,
+  accentColor,
+}) {
+  const stroke = accentColor || color || COLORS.textPrimary;
+  const fill = color || COLORS.player;
+
+  switch (type) {
+    case COLLECTIBLE_TYPES.PHANTOM_VEIL:
+      return (
+        <View style={miniIconStyles.box} accessible={false}>
+          <View style={[miniIconStyles.veilDome, { borderColor: stroke }]} />
+          <View style={[miniIconStyles.veilCore, { backgroundColor: fill }]} />
+        </View>
+      );
+
+    case COLLECTIBLE_TYPES.TIME_FRAGMENT:
+      return (
+        <View style={miniIconStyles.box} accessible={false}>
+          <View style={[miniIconStyles.hourglassTop, { borderColor: stroke }]} />
+          <View style={[miniIconStyles.hourglassBot, { borderColor: stroke }]} />
+          <View style={[miniIconStyles.centerDot, { backgroundColor: fill }]} />
+        </View>
+      );
+
+    case COLLECTIBLE_TYPES.WATCHERS_EYE:
+      return (
+        <View style={miniIconStyles.box} accessible={false}>
+          <View style={[miniIconStyles.eyeOuter, { borderColor: stroke }]} />
+          <View style={[miniIconStyles.eyeIris, { backgroundColor: fill }]} />
+        </View>
+      );
+
+    case COLLECTIBLE_TYPES.ECHO_PULSE:
+      return (
+        <View style={miniIconStyles.box} accessible={false}>
+          <View style={[miniIconStyles.pulseOuter, { borderColor: stroke }]} />
+          <View style={[miniIconStyles.pulseInner, { borderColor: fill }]} />
+          <View style={[miniIconStyles.centerDot, { backgroundColor: stroke }]} />
+        </View>
+      );
+
+    case COLLECTIBLE_TYPES.ECHO_REVEAL:
+      return (
+        <View style={miniIconStyles.box} accessible={false}>
+          <View style={[miniIconStyles.pathNodeA, { backgroundColor: stroke }]} />
+          <View style={[miniIconStyles.pathLine, { backgroundColor: fill }]} />
+          <View style={[miniIconStyles.pathNodeB, { backgroundColor: stroke }]} />
+        </View>
+      );
+
+    case COLLECTIBLE_TYPES.SPECTRAL_COMPASS:
+      return (
+        <View style={miniIconStyles.box} accessible={false}>
+          <View style={[miniIconStyles.circleOuter, { borderColor: stroke }]} />
+          <View style={[miniIconStyles.compassNeedle, { backgroundColor: fill }]} />
+        </View>
+      );
+
+    case COLLECTIBLE_TYPES.SPIRIT_LANTERN:
+      return (
+        <View style={miniIconStyles.box} accessible={false}>
+          <View style={[miniIconStyles.lanternFrame, { borderColor: stroke }]}>
+            <View style={[miniIconStyles.lanternFlame, { backgroundColor: fill }]} />
+          </View>
+        </View>
+      );
+
+    case COLLECTIBLE_TYPES.WARDING_CHARM:
+      return (
+        <View style={miniIconStyles.box} accessible={false}>
+          <View style={[miniIconStyles.shieldOuter, { borderColor: stroke }]}>
+            <View style={[miniIconStyles.shieldInner, { backgroundColor: fill }]} />
+          </View>
+        </View>
+      );
+
+    case 'wayfinder_hint':
+      return (
+        <View style={miniIconStyles.box} accessible={false}>
+          <View style={[miniIconStyles.circleOuter, { borderColor: stroke }]} />
+          <View style={[miniIconStyles.centerDot, { backgroundColor: fill }]} />
+        </View>
+      );
+
+    default:
+      return (
+        <View style={miniIconStyles.box} accessible={false}>
+          <View style={[miniIconStyles.centerDot, { backgroundColor: stroke }]} />
+        </View>
+      );
+  }
+});
 
 export const CollectiblesVitalsHud = memo(function CollectiblesVitalsHud({
   visible = true,
   topOffset = 12,
-  isCompact = false,
   currentLevel = 1,
   health = 100,
   maxHealth = 100,
@@ -99,8 +207,24 @@ export const CollectiblesVitalsHud = memo(function CollectiblesVitalsHud({
   shardsCollected = 0,
   totalShards = 0,
   cumulativeScore = 0,
-  activeEffects = null,
+  onBarLayout = null,
 }) {
+  const onBarLayoutRef = useRef(onBarLayout);
+  useEffect(() => {
+    onBarLayoutRef.current = onBarLayout;
+  }, [onBarLayout]);
+
+  const handleBarLayout = useCallback((event) => {
+    const l = event?.nativeEvent?.layout;
+    if (!l || typeof onBarLayoutRef.current !== 'function') return;
+    onBarLayoutRef.current({
+      x: l.x,
+      y: l.y,
+      width: l.width,
+      height: l.height,
+    });
+  }, []);
+
   if (!visible) return null;
 
   const safeMaxHealth = Math.max(1, Number(maxHealth) || 100);
@@ -109,23 +233,22 @@ export const CollectiblesVitalsHud = memo(function CollectiblesVitalsHud({
   const hpColor =
     hpRatio <= 0.28 ? '#f43f5e' : hpRatio <= 0.55 ? '#fbbf24' : '#10b981';
 
-  const wardingCount = Math.max(0, Number(activeEffects?.wardingCharmsCount) || 0);
-  const activeTimers = ACTIVE_EFFECT_CHIPS.filter(
-    (entry) => (Number(activeEffects?.[entry.key]) || 0) > 0
-  );
-
   return (
     <View
       pointerEvents="none"
       style={[
         styles.vitalsContainer,
         {
-          top: isCompact ? topOffset + 66 : topOffset,
+          top: topOffset,
         },
       ]}
       testID="gameplay-vitals-hud"
     >
-      <View style={styles.vitalsBar}>
+      <View
+        collapsable={false}
+        onLayout={handleBarLayout}
+        style={styles.vitalsBar}
+      >
         <View style={styles.vitalCell}>
           <Text style={styles.vitalTag}>LV {Math.max(1, Number(currentLevel) || 1)}</Text>
         </View>
@@ -193,59 +316,28 @@ export const CollectiblesVitalsHud = memo(function CollectiblesVitalsHud({
           </Text>
         </View>
       </View>
-
-      {activeTimers.length > 0 || wardingCount > 0 ? (
-        <View style={styles.activeBuffsRow} testID="gameplay-active-effects">
-          {wardingCount > 0 ? (
-            <View style={[styles.buffBadge, styles.buffBadgeWarding]}>
-              <Text style={[styles.buffText, { color: '#fde68a' }]}>
-                WARD x{wardingCount}
-              </Text>
-            </View>
-          ) : null}
-          {activeTimers.map((entry) => (
-            <View
-              key={entry.key}
-              style={[
-                styles.buffBadge,
-                {
-                  borderColor: entry.color,
-                  backgroundColor: entry.bg,
-                },
-              ]}
-            >
-              <Text style={[styles.buffText, { color: entry.color }]}>
-                {entry.label} {formatSecondsCompact(activeEffects?.[entry.key])}
-              </Text>
-            </View>
-          ))}
-        </View>
-      ) : null}
     </View>
   );
 });
 
-const ABILITY_EFFECT_KEY_BY_TYPE = Object.freeze({
-  [COLLECTIBLE_TYPES.PHANTOM_VEIL]: 'phantomVeilRemainingMs',
-  [COLLECTIBLE_TYPES.TIME_FRAGMENT]: 'timeFragmentRemainingMs',
-  [COLLECTIBLE_TYPES.WATCHERS_EYE]: 'watchersEyeRemainingMs',
-});
-
 export const AbilityHotbar = memo(function AbilityHotbar({
   visible = true,
-  bottomOffset = 14,
+  topOffset = 42,
   leftBound = 0,
   rightBound = 0,
+  maxWidth = 380,
   compact = false,
   showKeyHints = true,
   inventory = null,
   activeEffects = null,
+  echoPulseRemainingMs = 0,
   controlsBlocked = false,
   wayfinderEnabled = true,
   wayfinderHintsRemaining = 3,
   keyBindings = null,
   activeTouchButtonId = null,
   onSlotBoundsChange = null,
+  onStripHeightChange = null,
   onActivateAbility = null,
   onTriggerWayfinderHint = null,
 }) {
@@ -253,16 +345,80 @@ export const AbilityHotbar = memo(function AbilityHotbar({
   const panelLayoutRef = useRef(null);
   const slotLayoutsRef = useRef({});
   const onSlotBoundsChangeRef = useRef(onSlotBoundsChange);
+  const onStripHeightChangeRef = useRef(onStripHeightChange);
+  const lastReportedHeightRef = useRef(-1);
+
   useEffect(() => {
     onSlotBoundsChangeRef.current = onSlotBoundsChange;
   }, [onSlotBoundsChange]);
+
+  useEffect(() => {
+    onStripHeightChangeRef.current = onStripHeightChange;
+  }, [onStripHeightChange]);
+
+  const wardingCount = Math.max(0, Number(activeEffects?.wardingCharmsCount) || 0);
+  const activeAutoEffects = PASSIVE_AND_AUTO_EFFECT_CHIPS.filter(
+    (entry) => (Number(activeEffects?.[entry.key]) || 0) > 0
+  );
+
+  const visibleManualAbilities = [];
+  for (let i = 0; i < HOTKEY_COLLECTIBLE_ORDER.length; i += 1) {
+    const abilityType = HOTKEY_COLLECTIBLE_ORDER[i];
+    const count = Math.max(0, Number(inventory?.[abilityType]) || 0);
+    const isEchoPulse = abilityType === COLLECTIBLE_TYPES.ECHO_PULSE;
+    const effectKey = ABILITY_EFFECT_KEY_BY_TYPE[abilityType];
+    const remainingMs = isEchoPulse
+      ? Math.max(0, Number(echoPulseRemainingMs) || 0)
+      : effectKey
+        ? Math.max(0, Number(activeEffects?.[effectKey]) || 0)
+        : 0;
+    const isActive = remainingMs > 0;
+    if (count > 0 || isActive) {
+      visibleManualAbilities.push({
+        abilityType,
+        count,
+        remainingMs,
+        isActive,
+        isEchoPulse,
+      });
+    }
+  }
+
+  const showWayfinderChip = Boolean(
+    wayfinderEnabled && wayfinderHintsRemaining > 0
+  );
+
+  const hasAnyVisibleIndicator =
+    visible &&
+    (wardingCount > 0 ||
+      activeAutoEffects.length > 0 ||
+      visibleManualAbilities.length > 0 ||
+      showWayfinderChip);
+
+  const visibleInteractiveSlotIds = visible
+    ? [
+        ...visibleManualAbilities.map((item) => `ability:${item.abilityType}`),
+        ...(showWayfinderChip ? ['ability:wayfinder_hint'] : []),
+      ]
+    : [];
+  const visibleInteractiveSignature = visibleInteractiveSlotIds.join('|');
+
+  const publishStripHeight = useCallback((nextHeight) => {
+    const safeHeight = Math.max(0, Math.round(Number(nextHeight) || 0));
+    if (lastReportedHeightRef.current === safeHeight) return;
+    lastReportedHeightRef.current = safeHeight;
+    onStripHeightChangeRef.current?.(safeHeight);
+  }, []);
 
   const publishSlotBounds = useCallback(() => {
     const cb = onSlotBoundsChangeRef.current;
     if (typeof cb !== 'function') return;
     const container = containerLayoutRef.current;
     const panel = panelLayoutRef.current;
-    if (!container || !panel) return;
+    if (!container || !panel) {
+      cb({});
+      return;
+    }
     const nextBounds = {};
     const slots = slotLayoutsRef.current;
     const keys = Object.keys(slots);
@@ -280,6 +436,38 @@ export const AbilityHotbar = memo(function AbilityHotbar({
     cb(nextBounds);
   }, []);
 
+  useEffect(() => {
+    if (!hasAnyVisibleIndicator) {
+      slotLayoutsRef.current = {};
+      containerLayoutRef.current = null;
+      panelLayoutRef.current = null;
+      onSlotBoundsChangeRef.current?.({});
+      publishStripHeight(0);
+      return;
+    }
+
+    const allowed = new Set(
+      visibleInteractiveSignature ? visibleInteractiveSignature.split('|') : []
+    );
+    const existingKeys = Object.keys(slotLayoutsRef.current);
+    let pruned = false;
+    for (let i = 0; i < existingKeys.length; i += 1) {
+      const key = existingKeys[i];
+      if (!allowed.has(key)) {
+        delete slotLayoutsRef.current[key];
+        pruned = true;
+      }
+    }
+    if (pruned || allowed.size === 0) {
+      publishSlotBounds();
+    }
+  }, [
+    hasAnyVisibleIndicator,
+    publishSlotBounds,
+    publishStripHeight,
+    visibleInteractiveSignature,
+  ]);
+
   const handleContainerLayout = useCallback(
     (event) => {
       const l = event?.nativeEvent?.layout;
@@ -295,9 +483,10 @@ export const AbilityHotbar = memo(function AbilityHotbar({
       const l = event?.nativeEvent?.layout;
       if (!l) return;
       panelLayoutRef.current = { x: l.x, y: l.y, width: l.width, height: l.height };
+      publishStripHeight(l.height);
       publishSlotBounds();
     },
-    [publishSlotBounds]
+    [publishSlotBounds, publishStripHeight]
   );
 
   const handleSlotLayout = useCallback(
@@ -315,7 +504,7 @@ export const AbilityHotbar = memo(function AbilityHotbar({
     [publishSlotBounds]
   );
 
-  if (!visible) return null;
+  if (!hasAnyVisibleIndicator) return null;
 
   const touchPointerMode = Platform.OS === 'web' ? 'auto' : 'none';
 
@@ -338,12 +527,13 @@ export const AbilityHotbar = memo(function AbilityHotbar({
 
   return (
     <View
+      collapsable={false}
       pointerEvents={Platform.OS === 'web' ? 'box-none' : 'none'}
       onLayout={handleContainerLayout}
       style={[
-        styles.hotbarContainer,
+        styles.abilityStripContainer,
         {
-          bottom: bottomOffset,
+          top: topOffset,
           left: leftBound,
           right: rightBound,
         },
@@ -351,97 +541,150 @@ export const AbilityHotbar = memo(function AbilityHotbar({
       testID="gameplay-ability-hotbar"
     >
       <View
+        collapsable={false}
         pointerEvents={Platform.OS === 'web' ? 'box-none' : 'none'}
         onLayout={handlePanelLayout}
         style={[
-          styles.hotbarPanel,
-          compact ? styles.hotbarPanelCompact : null,
+          styles.abilityStripRow,
+          compact ? styles.abilityStripRowCompact : null,
+          maxWidth > 0 ? { maxWidth } : null,
         ]}
+        testID="gameplay-active-effects"
       >
-        {HOTKEY_COLLECTIBLE_ORDER.map((abilityType) => {
-          const def = COLLECTIBLE_DEFINITIONS[abilityType];
-          const cfg = COLLECTIBLE_CONFIG[abilityType];
-          const count = Math.max(0, Number(inventory?.[abilityType]) || 0);
-          const effectKey = ABILITY_EFFECT_KEY_BY_TYPE[abilityType];
-          const remainingMs = effectKey
-            ? Math.max(0, Number(activeEffects?.[effectKey]) || 0)
-            : 0;
-          const isActive = remainingMs > 0;
-          const isEchoPulse = abilityType === COLLECTIBLE_TYPES.ECHO_PULSE;
-          const disabled =
-            controlsBlocked || count <= 0 || (!isEchoPulse && isActive);
-          const keyLabel = getKeyLabel(abilityType);
-          const accent = def?.color || COLORS.cyan;
-          const slotButtonId = `ability:${abilityType}`;
-          const isTouchPressed =
-            !disabled && activeTouchButtonId === slotButtonId;
+        {wardingCount > 0 ? (
+          <View
+            pointerEvents="none"
+            style={[
+              styles.abilityChip,
+              compact ? styles.abilityChipCompact : null,
+              styles.abilityChipWarding,
+            ]}
+            testID="active-effect-warding"
+          >
+            <MiniAbilityIcon
+              type={COLLECTIBLE_TYPES.WARDING_CHARM}
+              color="#f59e0b"
+              accentColor="#fde68a"
+            />
+            <Text style={[styles.abilityChipLabel, { color: '#fde68a' }]}>
+              WARD
+            </Text>
+            <Text style={[styles.abilityChipMeta, { color: '#fbbf24' }]}>
+              x{wardingCount}
+            </Text>
+          </View>
+        ) : null}
 
-          return (
-            <Pressable
-              key={abilityType}
-              pointerEvents={touchPointerMode}
-              onLayout={(e) => handleSlotLayout(slotButtonId, e)}
-              onPress={() => onActivateAbility?.(abilityType)}
-              disabled={disabled}
-              hitSlop={{ top: 6, bottom: 6, left: 3, right: 3 }}
-              accessibilityRole="button"
-              accessibilityLabel={`Activate ${def?.name || abilityType}`}
-              accessibilityState={{ disabled, selected: isActive }}
-              testID={`ability-slot-${abilityType}`}
-              style={({ pressed }) => [
-                styles.hotbarSlot,
-                compact ? styles.hotbarSlotCompact : null,
-                count > 0 || isActive
-                  ? { borderColor: accent }
-                  : styles.hotbarSlotEmpty,
-                isActive ? { backgroundColor: 'rgba(15, 23, 42, 0.94)' } : null,
-                disabled && !isActive ? styles.hotbarSlotDisabled : null,
-                (pressed || isTouchPressed) && !disabled
-                  ? styles.hotbarSlotPressed
-                  : null,
-              ]}
-            >
-              <View
-                style={[
-                  styles.hotbarSlotHeader,
-                  !showKeyHints ? styles.hotbarSlotHeaderCentered : null,
+        {activeAutoEffects.map((entry) => (
+          <View
+            key={entry.key}
+            pointerEvents="none"
+            style={[
+              styles.abilityChip,
+              compact ? styles.abilityChipCompact : null,
+              {
+                borderColor: entry.color,
+                backgroundColor: entry.bg,
+              },
+            ]}
+            testID={`active-effect-${entry.type}`}
+          >
+            <MiniAbilityIcon
+              type={entry.type}
+              color={entry.color}
+              accentColor={entry.accentColor}
+            />
+            <Text style={[styles.abilityChipLabel, { color: entry.accentColor }]}>
+              {entry.label}
+            </Text>
+            <Text style={[styles.abilityChipTimer, { color: entry.color }]}>
+              {formatSecondsCompact(activeEffects?.[entry.key])}
+            </Text>
+          </View>
+        ))}
+
+        {visibleManualAbilities.map(
+          ({ abilityType, count, remainingMs, isActive, isEchoPulse }) => {
+            const def = COLLECTIBLE_DEFINITIONS[abilityType];
+            const cfg = COLLECTIBLE_CONFIG[abilityType];
+            const disabled =
+              controlsBlocked || count <= 0 || (!isEchoPulse && isActive);
+            const keyLabel = getKeyLabel(abilityType);
+            const accent = def?.color || COLORS.cyan;
+            const accentSoft = def?.accentColor || COLORS.textPrimary;
+            const slotButtonId = `ability:${abilityType}`;
+            const isTouchPressed =
+              !disabled && activeTouchButtonId === slotButtonId;
+            const label =
+              MANUAL_ABILITY_LABELS[abilityType] ||
+              (cfg?.shortLabel || def?.shortName || '').toUpperCase();
+
+            return (
+              <Pressable
+                key={abilityType}
+                collapsable={false}
+                pointerEvents={touchPointerMode}
+                onLayout={(e) => handleSlotLayout(slotButtonId, e)}
+                onPress={() => onActivateAbility?.(abilityType)}
+                disabled={disabled}
+                hitSlop={{ top: 5, bottom: 5, left: 2, right: 2 }}
+                accessibilityRole="button"
+                accessibilityLabel={`Activate ${def?.name || abilityType}`}
+                accessibilityState={{ disabled, selected: isActive }}
+                testID={`ability-slot-${abilityType}`}
+                style={({ pressed }) => [
+                  styles.abilityChip,
+                  compact ? styles.abilityChipCompact : null,
+                  { borderColor: accent },
+                  isActive ? styles.abilityChipActive : styles.abilityChipReady,
+                  disabled && !isActive ? styles.abilityChipDisabled : null,
+                  (pressed || isTouchPressed) && !disabled
+                    ? styles.abilityChipPressed
+                    : null,
                 ]}
               >
-                {showKeyHints ? (
-                  <Text style={styles.hotbarKey}>{keyLabel}</Text>
+                <MiniAbilityIcon
+                  type={abilityType}
+                  color={accent}
+                  accentColor={accentSoft}
+                />
+                {showKeyHints && keyLabel ? (
+                  <Text style={styles.abilityChipKey}>{keyLabel}</Text>
                 ) : null}
                 <Text
-                  style={[
-                    styles.hotbarCount,
-                    count > 0 ? { color: def?.accentColor || COLORS.textPrimary } : null,
-                  ]}
+                  numberOfLines={1}
+                  style={[styles.abilityChipLabel, { color: accentSoft }]}
                 >
-                  x{count}
+                  {label}
                 </Text>
-              </View>
-              <Text
-                numberOfLines={1}
-                style={[
-                  styles.hotbarName,
-                  compact ? styles.hotbarNameCompact : null,
-                  isActive || count > 0 ? { color: accent } : null,
-                ]}
-              >
-                {isActive
-                  ? formatSecondsCompact(remainingMs)
-                  : cfg?.shortLabel || def?.shortName || ''}
-              </Text>
-            </Pressable>
-          );
-        })}
+                {isActive ? (
+                  <Text style={[styles.abilityChipTimer, { color: accent }]}>
+                    {formatSecondsCompact(remainingMs)}
+                  </Text>
+                ) : null}
+                {count > 0 ? (
+                  <Text
+                    style={[
+                      styles.abilityChipMeta,
+                      { color: isActive ? COLORS.textSecondary : accent },
+                    ]}
+                  >
+                    x{count}
+                  </Text>
+                ) : null}
+              </Pressable>
+            );
+          }
+        )}
 
-        {wayfinderEnabled ? (
+        {showWayfinderChip ? (
           <Pressable
+            collapsable={false}
             pointerEvents={touchPointerMode}
             onLayout={(e) => handleSlotLayout('ability:wayfinder_hint', e)}
             onPress={() => onTriggerWayfinderHint?.()}
             disabled={controlsBlocked || wayfinderHintsRemaining <= 0}
-            hitSlop={{ top: 6, bottom: 6, left: 3, right: 3 }}
+            hitSlop={{ top: 5, bottom: 5, left: 2, right: 2 }}
             accessibilityRole="button"
             accessibilityLabel="Trigger Wayfinder Hint"
             accessibilityState={{
@@ -449,49 +692,30 @@ export const AbilityHotbar = memo(function AbilityHotbar({
             }}
             testID="gameplay-wayfinder-hint-btn"
             style={({ pressed }) => [
-              styles.hotbarSlot,
-              compact ? styles.hotbarSlotCompact : null,
-              wayfinderHintsRemaining > 0
-                ? styles.hotbarHintReady
-                : styles.hotbarSlotEmpty,
-              controlsBlocked || wayfinderHintsRemaining <= 0
-                ? styles.hotbarSlotDisabled
-                : null,
+              styles.abilityChip,
+              compact ? styles.abilityChipCompact : null,
+              styles.abilityChipHint,
+              controlsBlocked ? styles.abilityChipDisabled : null,
               (pressed ||
                 activeTouchButtonId === 'ability:wayfinder_hint') &&
-              !controlsBlocked &&
-              wayfinderHintsRemaining > 0
-                ? styles.hotbarSlotPressed
+              !controlsBlocked
+                ? styles.abilityChipPressed
                 : null,
             ]}
           >
-            <View
-              style={[
-                styles.hotbarSlotHeader,
-                !showKeyHints ? styles.hotbarSlotHeaderCentered : null,
-              ]}
-            >
-              {showKeyHints ? (
-                <Text style={styles.hotbarKey}>{hintKeyLabel}</Text>
-              ) : null}
-              <Text
-                style={[
-                  styles.hotbarCount,
-                  wayfinderHintsRemaining > 0 ? { color: '#6ee7b7' } : null,
-                ]}
-              >
-                x{wayfinderHintsRemaining}
-              </Text>
-            </View>
-            <Text
-              numberOfLines={1}
-              style={[
-                styles.hotbarName,
-                compact ? styles.hotbarNameCompact : null,
-                wayfinderHintsRemaining > 0 ? { color: '#34d399' } : null,
-              ]}
-            >
+            <MiniAbilityIcon
+              type="wayfinder_hint"
+              color="#34d399"
+              accentColor="#6ee7b7"
+            />
+            {showKeyHints ? (
+              <Text style={styles.abilityChipKey}>{hintKeyLabel}</Text>
+            ) : null}
+            <Text style={[styles.abilityChipLabel, { color: '#6ee7b7' }]}>
               HINT
+            </Text>
+            <Text style={[styles.abilityChipMeta, { color: '#34d399' }]}>
+              x{wayfinderHintsRemaining}
             </Text>
           </Pressable>
         ) : null}
@@ -509,7 +733,9 @@ export const ToastAndSubtitleOverlay = memo(function ToastAndSubtitleOverlay({
   subtitleMaxWidth = 228,
 }) {
   const hasToasts = Array.isArray(toasts) && toasts.length > 0;
-  if (!hasToasts && !subtitle) return null;
+  const formattedSubtitle = formatSubtitleDisplayText(subtitle);
+  const hasSubtitle = formattedSubtitle.length > 0;
+  if (!hasToasts && !hasSubtitle) return null;
 
   return (
     <>
@@ -537,7 +763,7 @@ export const ToastAndSubtitleOverlay = memo(function ToastAndSubtitleOverlay({
         </View>
       ) : null}
 
-      {subtitle ? (
+      {hasSubtitle ? (
         <View
           pointerEvents="none"
           style={[
@@ -552,7 +778,7 @@ export const ToastAndSubtitleOverlay = memo(function ToastAndSubtitleOverlay({
         >
           <View style={styles.subtitleBox}>
             <Text numberOfLines={3} style={styles.subtitleText}>
-              {subtitle}
+              {formattedSubtitle}
             </Text>
           </View>
         </View>
@@ -708,7 +934,6 @@ const styles = StyleSheet.create({
     right: 0,
     zIndex: 19,
     alignItems: 'center',
-    gap: 5,
   },
   vitalsBar: {
     flexDirection: 'row',
@@ -801,117 +1026,87 @@ const styles = StyleSheet.create({
   healthFill: {
     height: '100%',
   },
-  activeBuffsRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'center',
-    gap: 5,
-    maxWidth: 480,
-  },
-  buffBadge: {
-    paddingHorizontal: 6,
-    paddingVertical: 2.5,
-    borderRadius: RADII.xs,
-    borderWidth: 1,
-  },
-  buffBadgeWarding: {
-    borderColor: '#f59e0b',
-    backgroundColor: 'rgba(245, 158, 11, 0.18)',
-  },
-  buffText: {
-    fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 9,
-    letterSpacing: 0.6,
-    includeFontPadding: false,
-  },
-  hotbarContainer: {
+  abilityStripContainer: {
     position: 'absolute',
-    left: 0,
-    right: 0,
     zIndex: 21,
     alignItems: 'center',
   },
-  hotbarPanel: {
+  abilityStripRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 5,
-    paddingVertical: 4,
-    borderRadius: RADII.sm,
-    backgroundColor: 'rgba(10, 15, 24, 0.84)',
-    borderWidth: 1,
-    borderColor: COLORS.borderStone,
-  },
-  hotbarPanelCompact: {
-    gap: 3,
-    paddingHorizontal: 4,
-    paddingVertical: 3,
-  },
-  hotbarSlot: {
-    minWidth: 44,
-    paddingHorizontal: 5,
-    paddingVertical: 3.5,
-    borderRadius: RADII.xs,
-    backgroundColor: 'rgba(17, 25, 39, 0.9)',
-    borderWidth: 1,
-    borderColor: COLORS.borderActive,
-    alignItems: 'center',
-    gap: 1.5,
-  },
-  hotbarSlotCompact: {
-    minWidth: 38,
-    paddingHorizontal: 3.5,
-    paddingVertical: 3,
-  },
-  hotbarSlotEmpty: {
-    borderColor: 'rgba(74, 98, 133, 0.42)',
-  },
-  hotbarHintReady: {
-    borderColor: '#34d399',
-    backgroundColor: 'rgba(16, 185, 129, 0.14)',
-  },
-  hotbarSlotDisabled: {
-    opacity: 0.48,
-  },
-  hotbarSlotPressed: {
-    backgroundColor: 'rgba(30, 43, 62, 0.95)',
-  },
-  hotbarSlotHeader: {
-    width: '100%',
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    gap: 4,
-  },
-  hotbarSlotHeaderCentered: {
     justifyContent: 'center',
+    gap: 4,
   },
-  hotbarKey: {
+  abilityStripRowCompact: {
+    gap: 3,
+  },
+  abilityChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3.5,
+    minHeight: 21,
+    paddingHorizontal: 5.5,
+    paddingVertical: 2.5,
+    borderRadius: RADII.xs,
+    borderWidth: 1,
+    backgroundColor: 'rgba(10, 15, 24, 0.84)',
+  },
+  abilityChipCompact: {
+    minHeight: 19,
+    paddingHorizontal: 4.5,
+    paddingVertical: 2,
+    gap: 3,
+  },
+  abilityChipWarding: {
+    borderColor: '#f59e0b',
+    backgroundColor: 'rgba(46, 30, 10, 0.88)',
+  },
+  abilityChipReady: {
+    backgroundColor: 'rgba(12, 18, 30, 0.86)',
+  },
+  abilityChipActive: {
+    backgroundColor: 'rgba(15, 29, 44, 0.92)',
+  },
+  abilityChipHint: {
+    borderColor: '#34d399',
+    backgroundColor: 'rgba(11, 34, 28, 0.86)',
+  },
+  abilityChipDisabled: {
+    opacity: 0.52,
+  },
+  abilityChipPressed: {
+    backgroundColor: 'rgba(30, 43, 62, 0.96)',
+  },
+  abilityChipKey: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
     fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: 8.5,
+    fontSize: 8,
     color: COLORS.textMuted,
     includeFontPadding: false,
   },
-  hotbarCount: {
+  abilityChipLabel: {
     fontFamily: FONT_FAMILIES.mono.bold,
     fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 9,
-    color: COLORS.textSecondary,
-    includeFontPadding: false,
-  },
-  hotbarName: {
-    fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 9,
+    fontSize: 8.5,
     letterSpacing: 0.4,
-    color: COLORS.textSecondary,
+    color: COLORS.textPrimary,
     includeFontPadding: false,
   },
-  hotbarNameCompact: {
-    fontSize: 8.2,
+  abilityChipTimer: {
+    fontFamily: FONT_FAMILIES.mono.bold,
+    fontWeight: FONT_WEIGHTS.bold,
+    fontSize: 8.5,
+    letterSpacing: 0.3,
+    includeFontPadding: false,
+  },
+  abilityChipMeta: {
+    fontFamily: FONT_FAMILIES.mono.bold,
+    fontWeight: FONT_WEIGHTS.bold,
+    fontSize: 8.5,
     letterSpacing: 0.2,
+    color: COLORS.textSecondary,
+    includeFontPadding: false,
   },
   toastStack: {
     position: 'absolute',
@@ -1094,5 +1289,147 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     justifyContent: 'center',
     gap: SPACING[2],
+  },
+});
+
+const miniIconStyles = StyleSheet.create({
+  box: {
+    width: 11,
+    height: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  veilDome: {
+    width: 9,
+    height: 9,
+    borderTopLeftRadius: 5,
+    borderTopRightRadius: 5,
+    borderBottomLeftRadius: 2,
+    borderBottomRightRadius: 2,
+    borderWidth: 1.2,
+  },
+  veilCore: {
+    position: 'absolute',
+    width: 3,
+    height: 3,
+    borderRadius: 1.5,
+  },
+  hourglassTop: {
+    position: 'absolute',
+    top: 0.5,
+    width: 7,
+    height: 4,
+    borderTopWidth: 1.2,
+    borderLeftWidth: 1.2,
+    borderRightWidth: 1.2,
+    borderBottomLeftRadius: 3,
+    borderBottomRightRadius: 3,
+  },
+  hourglassBot: {
+    position: 'absolute',
+    bottom: 0.5,
+    width: 7,
+    height: 4,
+    borderBottomWidth: 1.2,
+    borderLeftWidth: 1.2,
+    borderRightWidth: 1.2,
+    borderTopLeftRadius: 3,
+    borderTopRightRadius: 3,
+  },
+  centerDot: {
+    width: 3,
+    height: 3,
+    borderRadius: 1.5,
+  },
+  eyeOuter: {
+    width: 10,
+    height: 6.5,
+    borderRadius: 4,
+    borderWidth: 1.2,
+  },
+  eyeIris: {
+    position: 'absolute',
+    width: 3.2,
+    height: 3.2,
+    borderRadius: 1.6,
+  },
+  pulseOuter: {
+    position: 'absolute',
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    borderWidth: 1,
+    opacity: 0.8,
+  },
+  pulseInner: {
+    position: 'absolute',
+    width: 6.5,
+    height: 6.5,
+    borderRadius: 3.25,
+    borderWidth: 1,
+  },
+  pathNodeA: {
+    position: 'absolute',
+    left: 1,
+    bottom: 1.5,
+    width: 3,
+    height: 3,
+    borderRadius: 1.5,
+  },
+  pathLine: {
+    width: 7,
+    height: 1.5,
+    borderRadius: 1,
+    transform: [{ rotate: '-35deg' }],
+  },
+  pathNodeB: {
+    position: 'absolute',
+    right: 1,
+    top: 1.5,
+    width: 3,
+    height: 3,
+    borderRadius: 1.5,
+  },
+  circleOuter: {
+    position: 'absolute',
+    width: 9.5,
+    height: 9.5,
+    borderRadius: 4.75,
+    borderWidth: 1.2,
+  },
+  compassNeedle: {
+    width: 2,
+    height: 6,
+    borderRadius: 1,
+    transform: [{ rotate: '35deg' }],
+  },
+  lanternFrame: {
+    width: 7.5,
+    height: 9.5,
+    borderRadius: 2,
+    borderWidth: 1.2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  lanternFlame: {
+    width: 3,
+    height: 4.5,
+    borderRadius: 1.5,
+  },
+  shieldOuter: {
+    width: 8.5,
+    height: 9.5,
+    borderTopLeftRadius: 2,
+    borderTopRightRadius: 2,
+    borderBottomLeftRadius: 5,
+    borderBottomRightRadius: 5,
+    borderWidth: 1.2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  shieldInner: {
+    width: 3,
+    height: 3.5,
+    borderRadius: 1.5,
   },
 });

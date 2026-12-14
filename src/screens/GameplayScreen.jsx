@@ -69,7 +69,10 @@ import {
   normalizeCameraMode,
   resolveRenderConfig,
 } from '../game/three/renderConfig';
-import { COLLECTIBLE_TYPES } from '../game/mechanics/collectiblesConfig';
+import {
+  COLLECTIBLE_CONFIG,
+  COLLECTIBLE_TYPES,
+} from '../game/mechanics/collectiblesConfig';
 import {
   FLARE_FEEDBACK_TYPES,
   MAX_FLARE_AMMO,
@@ -249,7 +252,9 @@ export default function GameplayScreen({
   const [runId, setRunId] = useState(1);
   const [activeTouchButtonId, setActiveTouchButtonId] = useState(null);
   const [staminaHudHeight, setStaminaHudHeight] = useState(74);
-  const [weaponHudWidth, setWeaponHudWidth] = useState(0);
+  const [vitalsBarHeight, setVitalsBarHeight] = useState(26);
+  const [abilityStripHeight, setAbilityStripHeight] = useState(0);
+  const [echoPulseRemainingMs, setEchoPulseRemainingMs] = useState(0);
 
   // Lazily create or restore the maze scene data once per gameplay session so
   // re-renders, resizes, settings changes, and GL recovery reuse the exact maze
@@ -650,7 +655,7 @@ export default function GameplayScreen({
             y: rect.y,
             width: rect.width,
             height: rect.height,
-            padding: 6,
+            padding: 4,
             disabled: Boolean(cfg.controlsBlocked || cfg.wayfinderHintsRemaining <= 0),
           });
           continue;
@@ -674,7 +679,7 @@ export default function GameplayScreen({
             y: rect.y,
             width: rect.width,
             height: rect.height,
-            padding: 6,
+            padding: 4,
             disabled: Boolean(
               cfg.controlsBlocked || count <= 0 || (!isEchoPulse && isActive)
             ),
@@ -946,8 +951,6 @@ export default function GameplayScreen({
       const l = event?.nativeEvent?.layout;
       if (!l) return;
       weaponHudLayoutRef.current = { x: l.x, y: l.y, width: l.width, height: l.height };
-      const measuredW = Math.round(l.width || 0);
-      setWeaponHudWidth((prev) => (prev === measuredW ? prev : measuredW));
       syncActionButtonsInRouter();
     },
     [syncActionButtonsInRouter]
@@ -1017,6 +1020,18 @@ export default function GameplayScreen({
     if (h > 0) {
       setStaminaHudHeight((prev) => (prev === h ? prev : h));
     }
+  }, []);
+
+  const handleVitalsBarLayout = useCallback((layout) => {
+    const h = Math.round(layout?.height || 0);
+    if (h > 0) {
+      setVitalsBarHeight((prev) => (prev === h ? prev : h));
+    }
+  }, []);
+
+  const handleAbilityStripHeightChange = useCallback((nextHeight) => {
+    const h = Math.max(0, Math.round(Number(nextHeight) || 0));
+    setAbilityStripHeight((prev) => (prev === h ? prev : h));
   }, []);
 
   // Desktop Web mouse drag fallback so browser previews can look/drag cleanly
@@ -1287,6 +1302,7 @@ export default function GameplayScreen({
     prevFlashlightActiveRef.current = false;
     setWeaponHud(nextInitialWeapon);
     setWayfinderHintsRemaining(DEFAULT_MAX_WAYFINDER_HINTS);
+    setEchoPulseRemainingMs(0);
     setViewportSessionKey((prev) => prev + 1);
     setRunId((prev) => prev + 1);
     setPauseSnapshot(null);
@@ -1358,6 +1374,7 @@ export default function GameplayScreen({
     prevFlashlightActiveRef.current = false;
     setWeaponHud(nextInitialWeapon);
     setWayfinderHintsRemaining(DEFAULT_MAX_WAYFINDER_HINTS);
+    setEchoPulseRemainingMs(0);
     setViewportSessionKey((prev) => prev + 1);
     setRunId((prev) => prev + 1);
     setPauseSnapshot(null);
@@ -1427,6 +1444,7 @@ export default function GameplayScreen({
       prevFlashlightActiveRef.current = false;
       setWeaponHud(nextInitialWeapon);
       setWayfinderHintsRemaining(DEFAULT_MAX_WAYFINDER_HINTS);
+      setEchoPulseRemainingMs(0);
       setViewportSessionKey((prev) => prev + 1);
       setRunId((prev) => prev + 1);
       setPauseSnapshot(null);
@@ -2060,6 +2078,28 @@ export default function GameplayScreen({
     return () => clearInterval(intervalId);
   }, [controlsBlocked, hasActiveAbilityTimer]);
 
+  const isEchoPulseHudActive = echoPulseRemainingMs > 0;
+
+  useEffect(() => {
+    if (hasWon || isGameOver) {
+      setEchoPulseRemainingMs(0);
+      return undefined;
+    }
+    if (controlsBlocked || !isEchoPulseHudActive) {
+      return undefined;
+    }
+    let lastTickMs = Date.now();
+    const intervalId = setInterval(() => {
+      const nowMs = Date.now();
+      const deltaMs = Math.max(0, Math.min(250, nowMs - lastTickMs));
+      lastTickMs = nowMs;
+      if (deltaMs > 0) {
+        setEchoPulseRemainingMs((prev) => (prev <= deltaMs ? 0 : prev - deltaMs));
+      }
+    }, 100);
+    return () => clearInterval(intervalId);
+  }, [controlsBlocked, hasWon, isEchoPulseHudActive, isGameOver]);
+
   const isStaminaHudVisible = Boolean(
     !isTransitioning &&
       !isPauseMenuOpen &&
@@ -2277,6 +2317,9 @@ export default function GameplayScreen({
         sessionProgressRef.current = nextProgress;
         if (abilityType === COLLECTIBLE_TYPES.ECHO_PULSE) {
           viewportBridgeRef.current?.triggerEchoPulse?.();
+          setEchoPulseRemainingMs(
+            COLLECTIBLE_CONFIG[COLLECTIBLE_TYPES.ECHO_PULSE]?.durationMs || 2000
+          );
         }
         emitProgressEventFeedback(nextProgress.lastEvent);
       }
@@ -2573,7 +2616,20 @@ export default function GameplayScreen({
     ]
   );
 
-  const isCompactVitalsLayout = windowWidth > 0 && windowWidth < 680;
+  const estimatedStaminaGaugeWidth = Math.max(
+    106,
+    Math.min(138, Math.round((windowWidth || 720) * 0.155))
+  );
+  const topLeftReservedWidth =
+    leftInset + (isCompactTopHud ? 84 : 154) + 8;
+  const topRightReservedWidth =
+    rightInset + estimatedStaminaGaugeWidth + 8;
+  const centeredTopSpanWidth =
+    windowWidth > 0
+      ? windowWidth - 2 * Math.max(topLeftReservedWidth, topRightReservedWidth)
+      : 420;
+  const isCompactVitalsLayout =
+    windowWidth > 0 && (windowWidth < 680 || centeredTopSpanWidth < 332);
   const isGameplayHudVisible = Boolean(
     !isTransitioning &&
       !isPauseMenuOpen &&
@@ -2592,33 +2648,44 @@ export default function GameplayScreen({
     Math.max(148, Math.round((windowWidth || 720) * 0.3))
   );
 
-  const effectiveWeaponWidth = isWeaponHudVisible
-    ? weaponHudWidth > 0
-      ? weaponHudWidth
-      : isFlareEquipped
-        ? 176
-        : 84
-    : 0;
-  const hotbarLeftBound =
-    leftInset + (isTouchHudVisible ? DEFAULT_JOYSTICK_BASE_SIZE + 12 : 0);
-  const hotbarRightBound = isWeaponHudVisible
-    ? weaponHudRightOffset + effectiveWeaponWidth + 10
-    : rightInset + (isTouchHudVisible ? SPRINT_BUTTON_SIZE + SPRINT_HIT_PADDING + 12 : 0);
-  const hotbarAvailableWidth =
+  const vitalsTopOffset = isCompactVitalsLayout
+    ? topInset + (isCompactTopHud ? 70 : 36)
+    : topInset;
+  const abilityStripTopOffset = vitalsTopOffset + vitalsBarHeight + 4;
+  const abilityStripClearsLeftHud =
+    abilityStripTopOffset >= topInset + (isCompactTopHud ? 72 : 38);
+  const abilityLeftObstacle = abilityStripClearsLeftHud
+    ? leftInset + 8
+    : topLeftReservedWidth;
+  const abilityRightObstacle = topRightReservedWidth;
+  const symmetricAbilitySide = Math.max(
+    abilityLeftObstacle,
+    abilityRightObstacle
+  );
+  const symmetricAbilitySpan =
+    windowWidth > 0 ? windowWidth - 2 * symmetricAbilitySide : 420;
+  const useSymmetricAbilityBounds = symmetricAbilitySpan >= 240;
+  const abilityStripLeftBound = useSymmetricAbilityBounds
+    ? symmetricAbilitySide
+    : abilityLeftObstacle;
+  const abilityStripRightBound = useSymmetricAbilityBounds
+    ? symmetricAbilitySide
+    : abilityRightObstacle;
+  const abilityStripAvailableWidth =
     windowWidth > 0
-      ? Math.max(0, windowWidth - hotbarLeftBound - hotbarRightBound)
-      : 400;
-  const needsElevatedHotbar = hotbarAvailableWidth < 214;
-  const resolvedHotbarRightBound = needsElevatedHotbar
-    ? rightInset +
-      (isTouchHudVisible
-        ? SPRINT_BUTTON_SIZE + SPRINT_HIT_PADDING + 12
-        : TORCH_BUTTON_SIZE + 12)
-    : hotbarRightBound;
-  const isHotbarCompact = hotbarAvailableWidth < 285;
-  const hotbarBottomOffset = needsElevatedHotbar
-    ? bottomInset + 96
-    : bottomInset + 10;
+      ? Math.max(
+          160,
+          windowWidth - abilityStripLeftBound - abilityStripRightBound
+        )
+      : 420;
+  const abilityStripMaxWidth = Math.min(440, abilityStripAvailableWidth);
+  const isAbilityStripCompact = abilityStripAvailableWidth < 320;
+  const belowTopHudOffset =
+    vitalsTopOffset +
+    vitalsBarHeight +
+    (abilityStripHeight > 0 ? abilityStripHeight + 10 : 8);
+  const toastTopOffset = belowTopHudOffset;
+  const hidingLeakTopOffset = belowTopHudOffset;
 
   useEffect(() => {
     actionButtonConfigRef.current = {
@@ -3251,19 +3318,22 @@ export default function GameplayScreen({
 
         <AbilityHotbar
           visible={isGameplayHudVisible}
-          bottomOffset={hotbarBottomOffset}
-          leftBound={hotbarLeftBound}
-          rightBound={resolvedHotbarRightBound}
-          compact={isHotbarCompact}
+          topOffset={abilityStripTopOffset}
+          leftBound={abilityStripLeftBound}
+          rightBound={abilityStripRightBound}
+          maxWidth={abilityStripMaxWidth}
+          compact={isAbilityStripCompact}
           showKeyHints={!isTouchHudVisible}
           inventory={sessionProgress?.inventory}
           activeEffects={sessionProgress?.activeEffects}
+          echoPulseRemainingMs={echoPulseRemainingMs}
           controlsBlocked={controlsBlocked}
           wayfinderEnabled={wayfinderEnabled}
           wayfinderHintsRemaining={wayfinderHintsRemaining}
           keyBindings={abilityKeyBindings}
           activeTouchButtonId={activeTouchButtonId}
           onSlotBoundsChange={handleAbilitySlotBoundsChange}
+          onStripHeightChange={handleAbilityStripHeightChange}
           onActivateAbility={handleActivateAbility}
           onTriggerWayfinderHint={handleTriggerWayfinderHint}
         />
@@ -3299,8 +3369,7 @@ export default function GameplayScreen({
 
       <CollectiblesVitalsHud
         visible={isGameplayHudVisible}
-        topOffset={topInset}
-        isCompact={isCompactVitalsLayout}
+        topOffset={vitalsTopOffset}
         currentLevel={
           sessionProgress?.currentLevel ??
           activeMazeSceneData?.metadata?.level ??
@@ -3315,7 +3384,7 @@ export default function GameplayScreen({
         shardsCollected={sessionProgress?.shardsCollected ?? 0}
         totalShards={sessionProgress?.totalShards ?? 0}
         cumulativeScore={resolveAuthoritativeHudScore({ state: sessionProgress })}
-        activeEffects={sessionProgress?.activeEffects}
+        onBarLayout={handleVitalsBarLayout}
       />
 
       {isHidingLeakAlertVisible ? (
@@ -3323,7 +3392,7 @@ export default function GameplayScreen({
           pointerEvents="none"
           style={[
             styles.hidingLeakAlertContainer,
-            { top: topInset + (isCompactTopHud ? 74 : 62) },
+            { top: hidingLeakTopOffset },
           ]}
           testID="gameplay-hiding-leak-alert"
         >
@@ -3336,7 +3405,7 @@ export default function GameplayScreen({
       <ToastAndSubtitleOverlay
         toasts={toasts}
         subtitle={audioSubtitle}
-        topOffset={topInset + (isCompactVitalsLayout ? 104 : 56)}
+        topOffset={toastTopOffset}
         subtitleTopOffset={subtitleTopOffset}
         subtitleRightOffset={rightInset}
         subtitleMaxWidth={subtitleMaxWidth}

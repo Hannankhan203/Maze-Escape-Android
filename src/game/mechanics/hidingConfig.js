@@ -56,10 +56,10 @@ export const HIDING_SPOT_CONFIG = Object.freeze({
     flashlightDetectRange: 7.5,
     triggerRadius: 2.35,
     subtitles: {
-      enter: '[Locker door shuts]',
-      exit: '[Locker door creaks open]',
-      warning: '[Stale air inside locker]',
-      eject: '[Locker door bursts open]',
+      enter: 'Locker door shuts',
+      exit: 'Locker door creaks open',
+      warning: 'Stale air inside locker',
+      eject: 'Locker door bursts open',
     },
     cameraPose: {
       eyeHeight: 1.34,
@@ -118,10 +118,10 @@ export const HIDING_SPOT_CONFIG = Object.freeze({
     flashlightDetectRange: 9.5,
     triggerRadius: 2.45,
     subtitles: {
-      enter: '[Hauling up onto elevated platform]',
-      exit: '[Dropping down from steel platform]',
-      warning: '[Platform grating groans underfoot]',
-      eject: '[Losing grip on elevated platform!]',
+      enter: 'Hauling up onto elevated platform',
+      exit: 'Dropping down from steel platform',
+      warning: 'Platform grating groans underfoot',
+      eject: 'Losing grip on elevated platform!',
     },
     cameraPose: {
       eyeHeight: 0.76,
@@ -175,10 +175,10 @@ export const HIDING_SPOT_CONFIG = Object.freeze({
     flashlightDetectRange: 7.2,
     triggerRadius: 2.35,
     subtitles: {
-      enter: '[Crouching beneath pipes behind curtain]',
-      exit: '[Parting curtain and crawling clear]',
-      warning: '[Steam pressure rising in pipes]',
-      eject: '[Pipe valve hisses sharply]',
+      enter: 'Crouching beneath pipes behind curtain',
+      exit: 'Parting curtain and crawling clear',
+      warning: 'Steam pressure rising in pipes',
+      eject: 'Pipe valve hisses sharply',
     },
     cameraPose: {
       eyeHeight: 0.72,
@@ -238,10 +238,10 @@ export const HIDING_SPOT_CONFIG = Object.freeze({
     flashlightDetectRange: 8.0,
     triggerRadius: 2.45,
     subtitles: {
-      enter: '[Slipping into compressor bay]',
-      exit: '[Stepping clear of turbine]',
-      warning: '[Turbine housing overheating]',
-      eject: '[Compressor vents hot steam!]',
+      enter: 'Slipping into compressor bay',
+      exit: 'Stepping clear of turbine',
+      warning: 'Turbine housing overheating',
+      eject: 'Compressor vents hot steam!',
     },
     cameraPose: {
       eyeHeight: 1.145,
@@ -303,10 +303,10 @@ export const HIDING_SPOT_CONFIG = Object.freeze({
     flashlightDetectRange: 9.8,
     triggerRadius: 2.25,
     subtitles: {
-      enter: '[Pressing into dark wall alcove]',
-      exit: '[Stepping out of wall alcove]',
-      warning: '[Shallow alcove offers thin cover]',
-      eject: '[Foot scrapes concrete alcove]',
+      enter: 'Pressing into dark wall alcove',
+      exit: 'Stepping out of wall alcove',
+      warning: 'Shallow alcove offers thin cover',
+      eject: 'Foot scrapes concrete alcove',
     },
     cameraPose: {
       eyeHeight: 1.24,
@@ -367,10 +367,10 @@ export const HIDING_SPOT_CONFIG = Object.freeze({
     flashlightDetectRange: 9.2,
     triggerRadius: 2.35,
     subtitles: {
-      enter: '[Heavy vinyl curtains rustle]',
-      exit: '[Parting heavy curtains]',
-      warning: '[Curtains sway in draft]',
-      eject: '[Curtain rail clatters]',
+      enter: 'Heavy vinyl curtains rustle',
+      exit: 'Parting heavy curtains',
+      warning: 'Curtains sway in draft',
+      eject: 'Curtain rail clatters',
     },
     cameraPose: {
       eyeHeight: 1.32,
@@ -430,10 +430,10 @@ export const HIDING_SPOT_CONFIG = Object.freeze({
     flashlightDetectRange: 6.5,
     triggerRadius: 2.4,
     subtitles: {
-      enter: '[Heavy floor hatch clanks shut]',
-      exit: '[Lifting floor hatch lid]',
-      warning: '[Damp fumes filling maintenance pit]',
-      eject: '[Hatch lid slams upward]',
+      enter: 'Heavy floor hatch clanks shut',
+      exit: 'Lifting floor hatch lid',
+      warning: 'Damp fumes filling maintenance pit',
+      eject: 'Hatch lid slams upward',
     },
     cameraPose: {
       eyeHeight: 1.14,
@@ -489,10 +489,10 @@ export const HIDING_SPOT_CONFIG = Object.freeze({
     flashlightDetectRange: 8.8,
     triggerRadius: 2.35,
     subtitles: {
-      enter: '[Slipping behind storage crates]',
-      exit: '[Emerging from storage racks]',
-      warning: '[Loose crate shifts on rack]',
-      eject: '[Metal shelf rattles loudly]',
+      enter: 'Slipping behind storage crates',
+      exit: 'Emerging from storage racks',
+      warning: 'Loose crate shifts on rack',
+      eject: 'Metal shelf rattles loudly',
     },
     cameraPose: {
       eyeHeight: 0.88,
