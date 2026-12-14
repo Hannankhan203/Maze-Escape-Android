@@ -704,6 +704,8 @@ export class NativeSceneSession {
     this.playerController = new PlayerController({
       playerGroup,
       maze,
+      sceneryState: controller.elevatorSceneryGroup || null,
+      propColliders: controller.propColliders || null,
       rotationMode:
         this._renderConfig.cameraRig.thirdPersonMode ===
         THIRD_PERSON_CAMERA_MODES.FREE_LOOK

@@ -24,14 +24,19 @@ import {
   stepCeilingLights,
   syncCeilingLightsQuality,
 } from './buildCeilingLights';
+import { buildPropCollisionIndex } from '../world/gridCollision';
 import {
   buildElevatorScenery,
   disposeElevatorScenery,
+  getElevatorColliderDescriptors,
+  getElevatorFloorHeightAtWorld,
   getElevatorTextureSet,
   isElevatorSceneryPresetCached,
   pruneUnusedElevatorSceneryPools,
   resolveElevatorShaftCutouts,
   setElevatorExitLockedState,
+  stepElevatorLandingDustPool,
+  syncElevatorLandingDustConfig,
   syncElevatorSceneryQuality,
   warmElevatorTextureSetAsync,
 } from './buildElevatorScenery';
@@ -469,6 +474,26 @@ function createMazeSceneController({
     return lightingFocusWorldPos;
   };
 
+  if (parts.playerGroup && parts.elevatorSceneryGroup) {
+    const startDeckY = getElevatorFloorHeightAtWorld(
+      parts.playerGroup.position.x,
+      parts.playerGroup.position.z,
+      parts.elevatorSceneryGroup
+    );
+    parts.playerGroup.position.y = startDeckY;
+    if (cameraPose?.playerAnchor) {
+      cameraPose.playerAnchor.y = startDeckY;
+    }
+  }
+
+  const elevatorColliders = parts.elevatorSceneryGroup
+    ? getElevatorColliderDescriptors(parts.elevatorSceneryGroup)
+    : [];
+  let propCollisionIndex =
+    elevatorColliders.length > 0
+      ? buildPropCollisionIndex(elevatorColliders, initialMaze)
+      : null;
+
   const initialPlayerX = Number.isFinite(parts.playerGroup?.position?.x)
     ? parts.playerGroup.position.x
     : 0;
@@ -806,6 +831,11 @@ function createMazeSceneController({
     }
 
     if (parts.elevatorSceneryGroup) {
+      syncElevatorLandingDustConfig(parts.elevatorSceneryGroup, {
+        qualityPreset: nextPreset,
+        particlesEnabled: activeConfig?.environment?.particlesEnabled !== false,
+        reducedMotion: Boolean(activeConfig?.reducedMotion),
+      });
       setElevatorExitLockedState(parts.elevatorSceneryGroup, currentExitLocked, {
         highContrast: activeConfig.highContrast,
       });
@@ -853,6 +883,11 @@ function createMazeSceneController({
     mazeGroup: parts.mazeGroup,
     environmentGroup: parts.environmentGroup,
     elevatorSceneryGroup: parts.elevatorSceneryGroup,
+    propColliders: propCollisionIndex,
+    elevatorColliders,
+    getElevatorFloorHeightAtWorld(x, z) {
+      return getElevatorFloorHeightAtWorld(x, z, parts.elevatorSceneryGroup);
+    },
     ceilingVentsGroup: parts.ceilingVentsGroup,
     ceilingLightsGroup: parts.ceilingLightsGroup,
     collectibleManager: parts.collectibleManager,
@@ -1042,6 +1077,10 @@ function createMazeSceneController({
         );
       }
 
+      if (parts.elevatorSceneryGroup) {
+        stepElevatorLandingDustPool(parts.elevatorSceneryGroup, dt);
+      }
+
       if (parts.environmentGroup) {
         envAtmosphereStepOptions.reducedMotion = reducedMotion;
         envAtmosphereStepOptions.paused = false;
@@ -1065,6 +1104,8 @@ function createMazeSceneController({
     dispose() {
       if (disposed) return;
       disposed = true;
+      elevatorColliders.length = 0;
+      propCollisionIndex = null;
       ceilingLightsStepOptions.focusWorldPos = null;
       spiritLanternStepOptions.playerPosition = null;
 
@@ -1208,13 +1249,21 @@ export function buildMazeScene(
       }
     }
 
-    // 3. Static Architectural Start/Exit Elevator Portals & Vertical Shafts
+    // 3. Articulated Start/Exit Elevator Rigs, Ramps & Vertical Shafts
     if (maze) {
+      const initialLocked = Boolean(
+        maze.objectivesEnabled !== false &&
+          Array.isArray(maze.keycards) &&
+          maze.keycards.length > 0
+      );
       parts.elevatorSceneryGroup = buildElevatorScenery(maze, {
         qualityPreset: activeQualityPreset,
         shaftCutouts,
         startPreferredForward: playerOrientation?.forward || cameraPose.forward,
         surfaceSet,
+        isExitLocked: initialLocked,
+        particlesEnabled: activeConfig?.environment?.particlesEnabled !== false,
+        reducedMotion: Boolean(activeConfig?.reducedMotion),
       });
       if (parts.elevatorSceneryGroup) {
         root.add(parts.elevatorSceneryGroup);
@@ -1403,7 +1452,7 @@ export async function buildMazeSceneAsync(
       }
     }
 
-    // 3. Static Architectural Start/Exit Elevator Portals & Vertical Shafts
+    // 3. Articulated Start/Exit Elevator Rigs, Ramps & Vertical Shafts
     if (maze) {
       if (!(await checkpoint())) return null;
       const elevWarmed = await warmElevatorTextureSetAsync(activeQualityPreset, {
@@ -1414,11 +1463,19 @@ export async function buildMazeSceneAsync(
         disposePartialSceneSubsystems(parts, scene);
         return null;
       }
+      const initialLocked = Boolean(
+        maze.objectivesEnabled !== false &&
+          Array.isArray(maze.keycards) &&
+          maze.keycards.length > 0
+      );
       parts.elevatorSceneryGroup = buildElevatorScenery(maze, {
         qualityPreset: activeQualityPreset,
         shaftCutouts,
         startPreferredForward: playerOrientation?.forward || cameraPose.forward,
         surfaceSet,
+        isExitLocked: initialLocked,
+        particlesEnabled: activeConfig?.environment?.particlesEnabled !== false,
+        reducedMotion: Boolean(activeConfig?.reducedMotion),
       });
       if (parts.elevatorSceneryGroup) {
         root.add(parts.elevatorSceneryGroup);

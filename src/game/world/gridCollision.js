@@ -10,15 +10,17 @@ import {
 } from './worldCoords';
 
 /**
- * Pure native horizontal (XZ) maze-grid collision solver for THE ABYSS Android.
+ * Pure native horizontal (XZ) maze-grid + optional prop collision solver for
+ * THE ABYSS Android.
  *
- * Implements circle-vs-AABB collision against non-walkable `maze.grid` cells
- * and outer maze world boundaries using canonical `worldCoords` dimensions
- * (`CELL_SIZE = 4.0m`, `PLAYER_RADIUS = 0.75m`).
+ * Implements circle-vs-AABB collision against non-walkable `maze.grid` cells,
+ * outer maze world boundaries, and optional `propColliders` (AABB, OBB, or
+ * circle descriptors such as elevator H-columns, closed cabin walls,
+ * structural obstacles, control console, and closed extraction doors).
  *
  * Designed for zero-allocation per-frame execution inside `requestAnimationFrame`
- * when callers supply a reusable `options.out` buffer, while returning fresh
- * plain result objects for standalone queries.
+ * when callers supply a reusable `options.out` buffer, and reusable identically
+ * by both player and enemy locomotion callers.
  */
 
 export const DEFAULT_MAX_SUBSTEP = 0.25;
@@ -46,6 +48,7 @@ function createCollisionScratchFrame() {
       cols: 0,
     },
     candidates: [],
+    propCandidates: [],
     resolveOut: {
       x: 0,
       z: 0,
@@ -58,6 +61,7 @@ function createCollisionScratchFrame() {
       z: 0,
       collided: false,
       hitBoundary: false,
+      hitProp: false,
       hitX: false,
       hitZ: false,
     },
@@ -97,6 +101,18 @@ function acquireCandidateSlot(candidates, index) {
       maxX: 0,
       minZ: 0,
       maxZ: 0,
+      distSq: 0,
+    };
+    candidates[index] = cand;
+  }
+  return cand;
+}
+
+function acquirePropCandidateSlot(candidates, index) {
+  let cand = candidates[index];
+  if (!cand) {
+    cand = {
+      prop: null,
       distSq: 0,
     };
     candidates[index] = cand;
@@ -192,7 +208,7 @@ function resolveCircleBoxInto(x, z, radius, minX, maxX, minZ, maxZ, out) {
     return;
   }
 
-  // Fallback when circle center sits inside the solid wall AABB: eject via nearest face.
+  // Fallback when circle center sits inside the solid AABB: eject via nearest face.
   const distLeft = Math.abs(x - minX);
   const distRight = Math.abs(maxX - x);
   const distTop = Math.abs(z - minZ);
@@ -231,23 +247,365 @@ function resolveCircleBoxInto(x, z, radius, minX, maxX, minZ, maxZ, out) {
   out.normalZ = 1;
 }
 
-function runCollisionStep(
-  x,
-  z,
+function distanceSqToPropDescriptor(x, z, prop) {
+  if (!prop) return Infinity;
+  if (prop.shape === 'circle' && Number.isFinite(prop.radius)) {
+    const px = Number.isFinite(prop.cx) ? prop.cx : prop.x || 0;
+    const pz = Number.isFinite(prop.cz) ? prop.cz : prop.z || 0;
+    const d = Math.max(0, Math.hypot(x - px, z - pz) - Math.max(0, prop.radius));
+    return d * d;
+  }
+
+  if (
+    Number.isFinite(prop.ux) &&
+    Number.isFinite(prop.uz) &&
+    Number.isFinite(prop.vx) &&
+    Number.isFinite(prop.vz) &&
+    Number.isFinite(prop.localHalfW) &&
+    Number.isFinite(prop.localHalfD)
+  ) {
+    const dx = x - prop.cx;
+    const dz = z - prop.cz;
+    const lx = dx * prop.ux + dz * prop.uz;
+    const lz = dx * prop.vx + dz * prop.vz;
+    return distanceSqToBoxBounds(
+      lx,
+      lz,
+      -prop.localHalfW,
+      prop.localHalfW,
+      -prop.localHalfD,
+      prop.localHalfD
+    );
+  }
+
+  const minX = Number.isFinite(prop.minX) ? prop.minX : (prop.cx || 0) - (prop.halfW || 0);
+  const maxX = Number.isFinite(prop.maxX) ? prop.maxX : (prop.cx || 0) + (prop.halfW || 0);
+  const minZ = Number.isFinite(prop.minZ) ? prop.minZ : (prop.cz || 0) - (prop.halfD || 0);
+  const maxZ = Number.isFinite(prop.maxZ) ? prop.maxZ : (prop.cz || 0) + (prop.halfD || 0);
+  return distanceSqToBoxBounds(x, z, minX, maxX, minZ, maxZ);
+}
+
+function resolveCirclePropInto(x, z, radius, prop, out) {
+  if (!prop) {
+    out.x = x;
+    out.z = z;
+    out.hit = false;
+    out.normalX = 0;
+    out.normalZ = 0;
+    return;
+  }
+
+  if (prop.shape === 'circle' && Number.isFinite(prop.radius)) {
+    const px = Number.isFinite(prop.cx) ? prop.cx : prop.x || 0;
+    const pz = Number.isFinite(prop.cz) ? prop.cz : prop.z || 0;
+    const combined = radius + Math.max(0, prop.radius);
+    const dx = x - px;
+    const dz = z - pz;
+    const distSq = dx * dx + dz * dz;
+    if (distSq >= combined * combined - EPSILON) {
+      out.x = x;
+      out.z = z;
+      out.hit = false;
+      out.normalX = 0;
+      out.normalZ = 0;
+      return;
+    }
+    if (distSq > EPSILON) {
+      const dist = Math.sqrt(distSq);
+      const nx = dx / dist;
+      const nz = dz / dist;
+      out.x = px + nx * combined;
+      out.z = pz + nz * combined;
+      out.hit = true;
+      out.normalX = nx;
+      out.normalZ = nz;
+      return;
+    }
+    out.x = px + combined;
+    out.z = pz;
+    out.hit = true;
+    out.normalX = 1;
+    out.normalZ = 0;
+    return;
+  }
+
+  // OBB path when local basis vectors are present
+  if (
+    Number.isFinite(prop.ux) &&
+    Number.isFinite(prop.uz) &&
+    Number.isFinite(prop.vx) &&
+    Number.isFinite(prop.vz) &&
+    Number.isFinite(prop.localHalfW) &&
+    Number.isFinite(prop.localHalfD)
+  ) {
+    const dx = x - prop.cx;
+    const dz = z - prop.cz;
+    const lx = dx * prop.ux + dz * prop.uz;
+    const lz = dx * prop.vx + dz * prop.vz;
+    resolveCircleBoxInto(
+      lx,
+      lz,
+      radius,
+      -prop.localHalfW,
+      prop.localHalfW,
+      -prop.localHalfD,
+      prop.localHalfD,
+      out
+    );
+    if (!out.hit) {
+      out.x = x;
+      out.z = z;
+      return;
+    }
+    const rx = out.x;
+    const rz = out.z;
+    const nrx = out.normalX;
+    const nrz = out.normalZ;
+    out.x = prop.cx + rx * prop.ux + rz * prop.vx;
+    out.z = prop.cz + rx * prop.uz + rz * prop.vz;
+    out.normalX = nrx * prop.ux + nrz * prop.vx;
+    out.normalZ = nrx * prop.uz + nrz * prop.vz;
+    return;
+  }
+
+  // Standard world-axis AABB
+  const minX = Number.isFinite(prop.minX) ? prop.minX : (prop.cx || 0) - (prop.halfW || 0);
+  const maxX = Number.isFinite(prop.maxX) ? prop.maxX : (prop.cx || 0) + (prop.halfW || 0);
+  const minZ = Number.isFinite(prop.minZ) ? prop.minZ : (prop.cz || 0) - (prop.halfD || 0);
+  const maxZ = Number.isFinite(prop.maxZ) ? prop.maxZ : (prop.cz || 0) + (prop.halfD || 0);
+  resolveCircleBoxInto(x, z, radius, minX, maxX, minZ, maxZ, out);
+}
+
+/**
+ * Builds a grid-bucketed spatial index over prop collider descriptors for O(1)
+ * neighborhood lookups with zero per-frame allocations.
+ */
+export function buildPropCollisionIndex(descriptors, maze = null) {
+  const worldBounds = maze?.grid ? getMazeWorldBounds(maze) : null;
+  const rows = worldBounds?.rows || 0;
+  const cols = worldBounds?.cols || 0;
+  const originX = worldBounds?.originX || 0;
+  const originZ = worldBounds?.originZ || 0;
+
+  const list = Array.isArray(descriptors) ? descriptors : [];
+  const buckets = rows > 0 && cols > 0 ? new Array(rows * cols) : null;
+  const overflow = [];
+
+  for (let i = 0; i < list.length; i += 1) {
+    const desc = list[i];
+    if (!desc) continue;
+    desc._visitStamp = 0;
+
+    if (!buckets) {
+      overflow.push(desc);
+      continue;
+    }
+
+    let minX;
+    let maxX;
+    let minZ;
+    let maxZ;
+    if (desc.shape === 'circle' && Number.isFinite(desc.radius)) {
+      const px = Number.isFinite(desc.cx) ? desc.cx : desc.x || 0;
+      const pz = Number.isFinite(desc.cz) ? desc.cz : desc.z || 0;
+      minX = px - desc.radius;
+      maxX = px + desc.radius;
+      minZ = pz - desc.radius;
+      maxZ = pz + desc.radius;
+    } else if (
+      Number.isFinite(desc.ux) &&
+      Number.isFinite(desc.uz) &&
+      Number.isFinite(desc.vx) &&
+      Number.isFinite(desc.vz) &&
+      Number.isFinite(desc.localHalfW) &&
+      Number.isFinite(desc.localHalfD)
+    ) {
+      const worldHalfW = Number.isFinite(desc.halfW)
+        ? desc.halfW
+        : Math.abs(desc.ux) * desc.localHalfW + Math.abs(desc.vx) * desc.localHalfD;
+      const worldHalfD = Number.isFinite(desc.halfD)
+        ? desc.halfD
+        : Math.abs(desc.uz) * desc.localHalfW + Math.abs(desc.vz) * desc.localHalfD;
+      minX = Number.isFinite(desc.minX) ? desc.minX : (desc.cx || 0) - worldHalfW;
+      maxX = Number.isFinite(desc.maxX) ? desc.maxX : (desc.cx || 0) + worldHalfW;
+      minZ = Number.isFinite(desc.minZ) ? desc.minZ : (desc.cz || 0) - worldHalfD;
+      maxZ = Number.isFinite(desc.maxZ) ? desc.maxZ : (desc.cz || 0) + worldHalfD;
+    } else {
+      minX = Number.isFinite(desc.minX) ? desc.minX : (desc.cx || 0) - (desc.halfW || 0);
+      maxX = Number.isFinite(desc.maxX) ? desc.maxX : (desc.cx || 0) + (desc.halfW || 0);
+      minZ = Number.isFinite(desc.minZ) ? desc.minZ : (desc.cz || 0) - (desc.halfD || 0);
+      maxZ = Number.isFinite(desc.maxZ) ? desc.maxZ : (desc.cz || 0) + (desc.halfD || 0);
+    }
+
+    if (
+      !Number.isFinite(minX) ||
+      !Number.isFinite(maxX) ||
+      !Number.isFinite(minZ) ||
+      !Number.isFinite(maxZ)
+    ) {
+      overflow.push(desc);
+      continue;
+    }
+
+    // Pad slightly so dynamic sliding door colliders stay indexed across their travel range
+    const pad = desc.isDoor ? 0.75 : 0.15;
+    const c0 = clamp(Math.floor((minX - pad - originX) / CELL_SIZE), 0, cols - 1);
+    const c1 = clamp(Math.floor((maxX + pad - originX) / CELL_SIZE), 0, cols - 1);
+    const r0 = clamp(Math.floor((minZ - pad - originZ) / CELL_SIZE), 0, rows - 1);
+    const r1 = clamp(Math.floor((maxZ + pad - originZ) / CELL_SIZE), 0, rows - 1);
+
+    for (let r = r0; r <= r1; r += 1) {
+      for (let c = c0; c <= c1; c += 1) {
+        const idx = r * cols + c;
+        if (!buckets[idx]) buckets[idx] = [];
+        buckets[idx].push(desc);
+      }
+    }
+  }
+
+  return {
+    isPropCollisionIndex: true,
+    descriptors: list,
+    buckets,
+    overflow,
+    rows,
+    cols,
+    originX,
+    originZ,
+    visitSeq: 0,
+  };
+}
+
+function shouldSkipPropCollider(prop, options) {
+  if (!prop || prop.enabled === false) return true;
+  if (options?.ignorePropColliders) return true;
+  if (
+    typeof options?.shouldIgnorePropCollider === 'function' &&
+    options.shouldIgnorePropCollider(prop)
+  ) {
+    return true;
+  }
+  const ignoreKinds = options?.ignorePropKinds;
+  if (ignoreKinds) {
+    if (ignoreKinds instanceof Set && ignoreKinds.has(prop.kind)) return true;
+    if (Array.isArray(ignoreKinds) && ignoreKinds.includes(prop.kind)) return true;
+  }
+  return false;
+}
+
+function gatherPropCandidates(curX, curZ, radius, propColliders, options, frame) {
+  const propCandidates = frame.propCandidates;
+  if (!propColliders || options?.ignorePropColliders) return 0;
+
+  const paddedRadius = radius + 0.05;
+  const paddedSq = paddedRadius * paddedRadius;
+  let count = 0;
+
+  if (propColliders.isPropCollisionIndex) {
+    const index = propColliders;
+    if (!index.buckets) {
+      const list = index.overflow;
+      for (let i = 0; i < list.length; i += 1) {
+        const prop = list[i];
+        if (shouldSkipPropCollider(prop, options)) continue;
+        const dSq = distanceSqToPropDescriptor(curX, curZ, prop);
+        if (dSq < paddedSq) {
+          const slot = acquirePropCandidateSlot(propCandidates, count);
+          slot.prop = prop;
+          slot.distSq = dSq;
+          count += 1;
+        }
+      }
+      return count;
+    }
+
+    index.visitSeq += 1;
+    const stamp = index.visitSeq;
+    const c0 = clamp(
+      Math.floor((curX - paddedRadius - index.originX) / CELL_SIZE),
+      0,
+      index.cols - 1
+    );
+    const c1 = clamp(
+      Math.floor((curX + paddedRadius - index.originX) / CELL_SIZE),
+      0,
+      index.cols - 1
+    );
+    const r0 = clamp(
+      Math.floor((curZ - paddedRadius - index.originZ) / CELL_SIZE),
+      0,
+      index.rows - 1
+    );
+    const r1 = clamp(
+      Math.floor((curZ + paddedRadius - index.originZ) / CELL_SIZE),
+      0,
+      index.rows - 1
+    );
+
+    for (let r = r0; r <= r1; r += 1) {
+      const rowOffset = r * index.cols;
+      for (let c = c0; c <= c1; c += 1) {
+        const bucket = index.buckets[rowOffset + c];
+        if (!bucket) continue;
+        for (let b = 0; b < bucket.length; b += 1) {
+          const prop = bucket[b];
+          if (prop._visitStamp === stamp) continue;
+          prop._visitStamp = stamp;
+          if (shouldSkipPropCollider(prop, options)) continue;
+          const dSq = distanceSqToPropDescriptor(curX, curZ, prop);
+          if (dSq < paddedSq) {
+            const slot = acquirePropCandidateSlot(propCandidates, count);
+            slot.prop = prop;
+            slot.distSq = dSq;
+            count += 1;
+          }
+        }
+      }
+    }
+
+    const overflow = index.overflow;
+    for (let i = 0; i < overflow.length; i += 1) {
+      const prop = overflow[i];
+      if (prop._visitStamp === stamp) continue;
+      prop._visitStamp = stamp;
+      if (shouldSkipPropCollider(prop, options)) continue;
+      const dSq = distanceSqToPropDescriptor(curX, curZ, prop);
+      if (dSq < paddedSq) {
+        const slot = acquirePropCandidateSlot(propCandidates, count);
+        slot.prop = prop;
+        slot.distSq = dSq;
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  if (Array.isArray(propColliders)) {
+    for (let i = 0; i < propColliders.length; i += 1) {
+      const prop = propColliders[i];
+      if (shouldSkipPropCollider(prop, options)) continue;
+      const dSq = distanceSqToPropDescriptor(curX, curZ, prop);
+      if (dSq < paddedSq) {
+        const slot = acquirePropCandidateSlot(propCandidates, count);
+        slot.prop = prop;
+        slot.distSq = dSq;
+        count += 1;
+      }
+    }
+  }
+
+  return count;
+}
+
+function runGridWallPass(
+  curX,
+  curZ,
   maze,
   radius,
-  passes,
   bounds,
   frame,
-  stateOut,
   blockingCells
 ) {
-  let curX = clamp(x, bounds.minX, bounds.maxX);
-  let curZ = clamp(z, bounds.minZ, bounds.maxZ);
-  let hitBoundary = curX !== x || curZ !== z;
-  let hitX = curX !== x;
-  let hitZ = curZ !== z;
-
   const candidates = frame.candidates;
   const resolveOut = frame.resolveOut;
   const grid = maze.grid;
@@ -255,53 +613,49 @@ function runCollisionStep(
   const originZ = bounds.originZ;
   const rows = bounds.rows;
   const cols = bounds.cols;
-  let hitWall = false;
 
-  for (let pass = 0; pass < passes; pass += 1) {
-    const minCol = clamp(Math.floor((curX - radius - originX) / CELL_SIZE), 0, cols - 1);
-    const maxCol = clamp(Math.floor((curX + radius - originX) / CELL_SIZE), 0, cols - 1);
-    const minRow = clamp(Math.floor((curZ - radius - originZ) / CELL_SIZE), 0, rows - 1);
-    const maxRow = clamp(Math.floor((curZ + radius - originZ) / CELL_SIZE), 0, rows - 1);
+  const minCol = clamp(Math.floor((curX - radius - originX) / CELL_SIZE), 0, cols - 1);
+  const maxCol = clamp(Math.floor((curX + radius - originX) / CELL_SIZE), 0, cols - 1);
+  const minRow = clamp(Math.floor((curZ - radius - originZ) / CELL_SIZE), 0, rows - 1);
+  const maxRow = clamp(Math.floor((curZ + radius - originZ) / CELL_SIZE), 0, rows - 1);
 
-    let candidateCount = 0;
-    for (let r = minRow; r <= maxRow; r += 1) {
-      const rowArr = grid[r];
-      if (!rowArr) continue;
-      const cellMinZ = originZ + r * CELL_SIZE;
-      const cellMaxZ = cellMinZ + CELL_SIZE;
+  let candidateCount = 0;
+  for (let r = minRow; r <= maxRow; r += 1) {
+    const rowArr = grid[r];
+    if (!rowArr) continue;
+    const cellMinZ = originZ + r * CELL_SIZE;
+    const cellMaxZ = cellMinZ + CELL_SIZE;
 
-      for (let c = minCol; c <= maxCol; c += 1) {
-        if (rowArr[c] !== CELL_TYPES.PATH) {
-          const cellMinX = originX + c * CELL_SIZE;
-          const cellMaxX = cellMinX + CELL_SIZE;
-          const cand = acquireCandidateSlot(candidates, candidateCount);
-          cand.row = r;
-          cand.col = c;
-          cand.minX = cellMinX;
-          cand.maxX = cellMaxX;
-          cand.minZ = cellMinZ;
-          cand.maxZ = cellMaxZ;
-          cand.distSq = distanceSqToBoxBounds(
-            curX,
-            curZ,
-            cellMinX,
-            cellMaxX,
-            cellMinZ,
-            cellMaxZ
-          );
-          candidateCount += 1;
-        }
+    for (let c = minCol; c <= maxCol; c += 1) {
+      if (rowArr[c] !== CELL_TYPES.PATH) {
+        const cellMinX = originX + c * CELL_SIZE;
+        const cellMaxX = cellMinX + CELL_SIZE;
+        const cand = acquireCandidateSlot(candidates, candidateCount);
+        cand.row = r;
+        cand.col = c;
+        cand.minX = cellMinX;
+        cand.maxX = cellMaxX;
+        cand.minZ = cellMinZ;
+        cand.maxZ = cellMaxZ;
+        cand.distSq = distanceSqToBoxBounds(
+          curX,
+          curZ,
+          cellMinX,
+          cellMaxX,
+          cellMinZ,
+          cellMaxZ
+        );
+        candidateCount += 1;
       }
     }
+  }
 
-    if (candidateCount === 0) {
-      break;
-    }
-
+  let adjusted = false;
+  let hitX = false;
+  let hitZ = false;
+  if (candidateCount > 0) {
     // Resolving the nearest face first prevents snagging on seams between adjacent wall cells.
     sortCandidatesByDistSq(candidates, candidateCount);
-
-    let passAdjusted = false;
     for (let i = 0; i < candidateCount; i += 1) {
       const candidate = candidates[i];
       resolveCircleBoxInto(
@@ -318,8 +672,7 @@ function runCollisionStep(
       if (resolveOut.hit) {
         curX = resolveOut.x;
         curZ = resolveOut.z;
-        passAdjusted = true;
-        hitWall = true;
+        adjusted = true;
         if (Math.abs(resolveOut.normalX) > 0.1) hitX = true;
         if (Math.abs(resolveOut.normalZ) > 0.1) hitZ = true;
         pushUniqueBlockingCell(
@@ -328,6 +681,81 @@ function runCollisionStep(
           candidate.col,
           candidate.distSq
         );
+      }
+    }
+  }
+
+  frame.resolveOut.x = curX;
+  frame.resolveOut.z = curZ;
+  frame.resolveOut.hit = adjusted;
+  frame.resolveOut.normalX = hitX ? 1 : 0;
+  frame.resolveOut.normalZ = hitZ ? 1 : 0;
+  return adjusted;
+}
+
+function runCollisionStep(
+  x,
+  z,
+  maze,
+  radius,
+  passes,
+  bounds,
+  frame,
+  stateOut,
+  blockingCells,
+  propColliders,
+  options
+) {
+  let curX = clamp(x, bounds.minX, bounds.maxX);
+  let curZ = clamp(z, bounds.minZ, bounds.maxZ);
+  let hitBoundary = curX !== x || curZ !== z;
+  let hitX = curX !== x;
+  let hitZ = curZ !== z;
+
+  const resolveOut = frame.resolveOut;
+  const propCandidates = frame.propCandidates;
+  const hasProps = Boolean(propColliders && !options?.ignorePropColliders);
+  let hitWall = false;
+  let hitProp = false;
+  let lastPassHitProp = false;
+
+  for (let pass = 0; pass < passes; pass += 1) {
+    let passAdjusted = false;
+    lastPassHitProp = false;
+
+    if (runGridWallPass(curX, curZ, maze, radius, bounds, frame, blockingCells)) {
+      curX = resolveOut.x;
+      curZ = resolveOut.z;
+      passAdjusted = true;
+      hitWall = true;
+      if (resolveOut.normalX) hitX = true;
+      if (resolveOut.normalZ) hitZ = true;
+    }
+
+    if (hasProps) {
+      const propCount = gatherPropCandidates(
+        curX,
+        curZ,
+        radius,
+        propColliders,
+        options,
+        frame
+      );
+      if (propCount > 0) {
+        sortCandidatesByDistSq(propCandidates, propCount);
+        for (let i = 0; i < propCount; i += 1) {
+          const prop = propCandidates[i].prop;
+          resolveCirclePropInto(curX, curZ, radius, prop, resolveOut);
+          if (resolveOut.hit) {
+            curX = resolveOut.x;
+            curZ = resolveOut.z;
+            passAdjusted = true;
+            hitProp = true;
+            lastPassHitProp = true;
+            if (Math.abs(resolveOut.normalX) > 0.1) hitX = true;
+            if (Math.abs(resolveOut.normalZ) > 0.1) hitZ = true;
+          }
+        }
       }
     }
 
@@ -339,6 +767,7 @@ function runCollisionStep(
       if (clampedZ !== curZ) hitZ = true;
       curX = clampedX;
       curZ = clampedZ;
+      passAdjusted = true;
     }
 
     if (!passAdjusted) {
@@ -346,10 +775,32 @@ function runCollisionStep(
     }
   }
 
+  // Wall-priority final sweep: ensures props near walls/corners can never
+  // wedge or oscillate the collider across a maze wall boundary.
+  if (lastPassHitProp) {
+    if (runGridWallPass(curX, curZ, maze, radius, bounds, frame, blockingCells)) {
+      curX = resolveOut.x;
+      curZ = resolveOut.z;
+      hitWall = true;
+      if (resolveOut.normalX) hitX = true;
+      if (resolveOut.normalZ) hitZ = true;
+    }
+    const clampedX = clamp(curX, bounds.minX, bounds.maxX);
+    const clampedZ = clamp(curZ, bounds.minZ, bounds.maxZ);
+    if (clampedX !== curX || clampedZ !== curZ) {
+      hitBoundary = true;
+      if (clampedX !== curX) hitX = true;
+      if (clampedZ !== curZ) hitZ = true;
+      curX = clampedX;
+      curZ = clampedZ;
+    }
+  }
+
   stateOut.x = curX;
   stateOut.z = curZ;
-  stateOut.collided = hitBoundary || hitWall;
+  stateOut.collided = hitBoundary || hitWall || hitProp;
   stateOut.hitBoundary = hitBoundary;
+  stateOut.hitProp = hitProp;
   stateOut.hitX = hitX;
   stateOut.hitZ = hitZ;
 }
@@ -390,15 +841,17 @@ export function getCollisionWorldBounds(maze, radius = PLAYER_RADIUS, out = null
 
 /**
  * Checks whether a circular collider `(x, z, radius)` is inside walkable maze
- * space and clear of all maze boundaries and non-walkable wall cells.
+ * space and clear of all maze boundaries, non-walkable wall cells, and
+ * optional active `propColliders`.
  *
  * @param {number} x
  * @param {number} z
  * @param {object} maze
  * @param {number} [radius=PLAYER_RADIUS]
+ * @param {object} [options]
  * @returns {boolean}
  */
-export function isPositionClear(x, z, maze, radius = PLAYER_RADIUS) {
+export function isPositionClear(x, z, maze, radius = PLAYER_RADIUS, options = {}) {
   if (!Number.isFinite(x) || !Number.isFinite(z) || !maze?.grid) {
     return false;
   }
@@ -451,6 +904,23 @@ export function isPositionClear(x, z, maze, radius = PLAYER_RADIUS) {
       }
     }
 
+    const propColliders = options?.propColliders;
+    if (propColliders && !options?.ignorePropColliders) {
+      const propCount = gatherPropCandidates(
+        x,
+        z,
+        effectiveRadius,
+        propColliders,
+        options,
+        frame
+      );
+      for (let i = 0; i < propCount; i += 1) {
+        if (frame.propCandidates[i].distSq < rSq) {
+          return false;
+        }
+      }
+    }
+
     return true;
   } finally {
     releaseCollisionScratchFrame();
@@ -458,8 +928,8 @@ export function isPositionClear(x, z, maze, radius = PLAYER_RADIUS) {
 }
 
 /**
- * Resolves circular collider `(x, z)` against `maze.grid` walls and outer maze
- * boundaries in world X/Z space.
+ * Resolves circular collider `(x, z)` against `maze.grid` walls, outer maze
+ * boundaries, and optional `propColliders` in world X/Z space.
  *
  * @param {number} x
  * @param {number} z
@@ -467,9 +937,11 @@ export function isPositionClear(x, z, maze, radius = PLAYER_RADIUS) {
  * @param {object} [options]
  * @param {number} [options.radius=PLAYER_RADIUS]
  * @param {number} [options.passes=DEFAULT_COLLISION_PASSES]
+ * @param {Array|object|null} [options.propColliders=null]
+ * @param {boolean} [options.ignorePropColliders=false]
  * @param {Array|null} [options.blockingCells=null] Optional reusable array for blocked cell records
  * @param {object|null} [options.out=null] Optional reusable result object
- * @returns {{ x: number, z: number, collided: boolean, hitBoundary: boolean, hitX: boolean, hitZ: boolean, blockingCells: Array<{ row: number, col: number, distSq: number }> }}
+ * @returns {{ x: number, z: number, collided: boolean, hitBoundary: boolean, hitProp: boolean, hitX: boolean, hitZ: boolean, blockingCells: Array<{ row: number, col: number, distSq: number }> }}
  */
 export function resolveGridCollision(x, z, maze, options = {}) {
   const radius = Number.isFinite(options?.radius)
@@ -498,6 +970,7 @@ export function resolveGridCollision(x, z, maze, options = {}) {
       out.z = Number.isFinite(z) ? z : 0;
       out.collided = false;
       out.hitBoundary = false;
+      out.hitProp = false;
       out.hitX = false;
       out.hitZ = false;
       out.blockingCells = blockingCells;
@@ -514,13 +987,16 @@ export function resolveGridCollision(x, z, maze, options = {}) {
       frame.bounds,
       frame,
       stepState,
-      blockingCells
+      blockingCells,
+      options?.propColliders || null,
+      options
     );
 
     out.x = stepState.x;
     out.z = stepState.z;
     out.collided = stepState.collided;
     out.hitBoundary = stepState.hitBoundary;
+    out.hitProp = stepState.hitProp;
     out.hitX = stepState.hitX;
     out.hitZ = stepState.hitZ;
     out.blockingCells = blockingCells;
@@ -531,8 +1007,9 @@ export function resolveGridCollision(x, z, maze, options = {}) {
 }
 
 /**
- * Advances continuous X/Z movement using distance-bounded substeps (~0.25m max)
- * so high speeds or frame hitches cannot tunnel through maze walls or bounds.
+ * Advances continuous X/Z movement using distance-bounded substeps so high
+ * speeds or frame hitches cannot tunnel through maze walls, bounds, or thin
+ * elevator prop/door colliders.
  *
  * @param {number} startX
  * @param {number} startZ
@@ -543,9 +1020,11 @@ export function resolveGridCollision(x, z, maze, options = {}) {
  * @param {number} [options.radius=PLAYER_RADIUS]
  * @param {number} [options.maxStep=DEFAULT_MAX_SUBSTEP]
  * @param {number} [options.passes=DEFAULT_COLLISION_PASSES]
+ * @param {Array|object|null} [options.propColliders=null]
+ * @param {boolean} [options.ignorePropColliders=false]
  * @param {Array|null} [options.blockingCells=null]
  * @param {object|null} [options.out=null]
- * @returns {{ x: number, z: number, collided: boolean, hitBoundary: boolean, hitX: boolean, hitZ: boolean, blockingCells: Array<{ row: number, col: number, distSq: number }>, substeps: number }}
+ * @returns {{ x: number, z: number, collided: boolean, hitBoundary: boolean, hitProp: boolean, hitX: boolean, hitZ: boolean, blockingCells: Array<{ row: number, col: number, distSq: number }>, substeps: number, hasMidpoint: boolean, midX: number, midZ: number }}
  */
 export function moveWithSubsteps(
   startX,
@@ -572,6 +1051,7 @@ export function moveWithSubsteps(
     out.z = safeStartZ;
     out.collided = false;
     out.hitBoundary = false;
+    out.hitProp = false;
     out.hitX = false;
     out.hitZ = false;
     out.blockingCells = blockingCells;
@@ -585,9 +1065,16 @@ export function moveWithSubsteps(
   const radius = Number.isFinite(options?.radius)
     ? Math.max(0.05, options.radius)
     : PLAYER_RADIUS;
-  const maxStep = Number.isFinite(options?.maxStep)
+  const requestedMaxStep = Number.isFinite(options?.maxStep)
     ? clamp(options.maxStep, 0.05, 0.5)
     : DEFAULT_MAX_SUBSTEP;
+  const propColliders = options?.propColliders || null;
+  const hasProps = Boolean(propColliders && !options?.ignorePropColliders);
+  // Prevent tunneling through thin 0.08m..0.12m prop walls/doors even for smaller radii
+  const maxStep = hasProps
+    ? Math.min(requestedMaxStep, Math.max(0.08, radius * 0.75))
+    : requestedMaxStep;
+
   const passes =
     Number.isInteger(options?.passes) && options.passes > 0
       ? Math.min(MAX_COLLISION_PASSES, options.passes)
@@ -609,6 +1096,7 @@ export function moveWithSubsteps(
       out.z = safeStartZ + safeDeltaZ;
       out.collided = false;
       out.hitBoundary = false;
+      out.hitProp = false;
       out.hitX = false;
       out.hitZ = false;
       out.blockingCells = blockingCells;
@@ -623,6 +1111,7 @@ export function moveWithSubsteps(
     let curZ = safeStartZ;
     let collided = false;
     let hitBoundary = false;
+    let hitProp = false;
     let hitX = false;
     let hitZ = false;
     const stepState = frame.stepState;
@@ -640,7 +1129,9 @@ export function moveWithSubsteps(
         frame.bounds,
         frame,
         stepState,
-        blockingCells
+        blockingCells,
+        propColliders,
+        options
       );
 
       curX = stepState.x;
@@ -653,6 +1144,7 @@ export function moveWithSubsteps(
 
       if (stepState.collided) collided = true;
       if (stepState.hitBoundary) hitBoundary = true;
+      if (stepState.hitProp) hitProp = true;
       if (stepState.hitX) hitX = true;
       if (stepState.hitZ) hitZ = true;
     }
@@ -661,6 +1153,7 @@ export function moveWithSubsteps(
     out.z = curZ;
     out.collided = collided;
     out.hitBoundary = hitBoundary;
+    out.hitProp = hitProp;
     out.hitX = hitX;
     out.hitZ = hitZ;
     out.blockingCells = blockingCells;
@@ -676,13 +1169,8 @@ export function moveWithSubsteps(
 
 /**
  * Validates and corrects an initial or restored world-space `(x, z)` position
- * so it sits safely inside a walkable maze cell and outside wall colliders.
- *
- * Strategy:
- * 1. If `(x, z)` is already clear, return it unchanged (`corrected: false`).
- * 2. Attempt direct wall/bounds push-out via `resolveGridCollision`.
- * 3. If still blocked (e.g. embedded deep inside walls or outside maze bounds),
- *    snap to the nearest walkable cell center (or `maze.start` / first path cell).
+ * so it sits safely inside a walkable maze cell and outside wall and optional
+ * prop colliders.
  *
  * @param {number} x
  * @param {number} z
@@ -707,7 +1195,7 @@ export function resolveSafeSpawnPosition(x, z, maze, options = {}) {
   }
 
   const hasFiniteCoords = Number.isFinite(x) && Number.isFinite(z);
-  if (hasFiniteCoords && isPositionClear(x, z, maze, radius)) {
+  if (hasFiniteCoords && isPositionClear(x, z, maze, radius, options)) {
     return {
       x,
       z,
@@ -721,8 +1209,12 @@ export function resolveSafeSpawnPosition(x, z, maze, options = {}) {
     const resolved = resolveGridCollision(x, z, maze, {
       radius,
       passes: 4,
+      propColliders: options?.propColliders || null,
+      ignorePropColliders: Boolean(options?.ignorePropColliders),
+      ignorePropKinds: options?.ignorePropKinds || null,
+      shouldIgnorePropCollider: options?.shouldIgnorePropCollider || null,
     });
-    if (isPositionClear(resolved.x, resolved.z, maze, radius)) {
+    if (isPositionClear(resolved.x, resolved.z, maze, radius, options)) {
       return {
         x: resolved.x,
         z: resolved.z,
@@ -796,13 +1288,17 @@ export function resolveSafeSpawnPosition(x, z, maze, options = {}) {
   const finalRes = resolveGridCollision(bestCell.world.x, bestCell.world.z, maze, {
     radius,
     passes: 3,
+    propColliders: options?.propColliders || null,
+    ignorePropColliders: Boolean(options?.ignorePropColliders),
+    ignorePropKinds: options?.ignorePropKinds || null,
+    shouldIgnorePropCollider: options?.shouldIgnorePropCollider || null,
   });
 
   return {
     x: finalRes.x,
     z: finalRes.z,
     corrected: true,
-    valid: isPositionClear(finalRes.x, finalRes.z, maze, radius),
+    valid: isPositionClear(finalRes.x, finalRes.z, maze, radius, options),
     cell: worldToGrid(finalRes.x, finalRes.z, maze) || {
       row: bestCell.row,
       col: bestCell.col,

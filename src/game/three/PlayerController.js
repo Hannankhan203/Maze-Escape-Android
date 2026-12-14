@@ -4,6 +4,7 @@ import {
   resolveSafeSpawnPosition,
 } from '../world/gridCollision';
 import { PLAYER_RADIUS, worldToGrid } from '../world/worldCoords';
+import { getElevatorFloorHeightAtWorld } from './buildElevatorScenery';
 import { FRAME_LOOP_DEFAULTS } from './renderConfig';
 
 /**
@@ -198,6 +199,11 @@ export class PlayerController {
 
     this._playerGroup = null;
     this._maze = null;
+    this._sceneryState = null;
+    this._propColliders = null;
+    this._ignorePropColliders = false;
+    this._useElevatorFloorHeight =
+      resolvedOptions.useElevatorFloorHeight !== false;
     this._initialized = false;
     this._disposed = false;
 
@@ -232,6 +238,7 @@ export class PlayerController {
       z: 0,
       collided: false,
       hitBoundary: false,
+      hitProp: false,
       hitX: false,
       hitZ: false,
       blockingCells: this._blockingCellsScratch,
@@ -244,8 +251,15 @@ export class PlayerController {
       radius: this.config.radius,
       maxStep: this.config.maxSubstep,
       passes: 3,
+      propColliders: null,
+      ignorePropColliders: false,
       blockingCells: this._blockingCellsScratch,
       out: this._collisionOutScratch,
+    };
+    this._safeSpawnOptionsScratch = {
+      radius: this.config.radius,
+      propColliders: null,
+      ignorePropColliders: false,
     };
     this._updateResultScratch = {
       moved: false,
@@ -281,23 +295,25 @@ export class PlayerController {
       this._maze = maze || null;
     }
 
-    const pos = this._playerGroup?.position;
-    this._position.x =
-      pos && Number.isFinite(pos.x) ? pos.x : 0;
-    this._position.y =
-      pos && Number.isFinite(pos.y) ? pos.y : 0;
-    this._position.z =
-      pos && Number.isFinite(pos.z) ? pos.z : 0;
-
-    const rotY = this._playerGroup?.rotation?.y;
-    this._yaw = Number.isFinite(rotY) ? normalizeAngle(rotY) : 0;
-
-    this._initialSpawn.x = this._position.x;
-    this._initialSpawn.y = this._position.y;
-    this._initialSpawn.z = this._position.z;
-    this._initialSpawn.yaw = this._yaw;
-
     if (options && typeof options === 'object') {
+      if (options.sceneryState !== undefined) {
+        this._sceneryState = options.sceneryState || null;
+      }
+      if (options.propColliders !== undefined) {
+        this._propColliders = options.propColliders || null;
+        this._collisionOptionsScratch.propColliders = this._propColliders;
+        this._safeSpawnOptionsScratch.propColliders = this._propColliders;
+      }
+      if (options.ignorePropColliders !== undefined) {
+        this._ignorePropColliders = Boolean(options.ignorePropColliders);
+        this._collisionOptionsScratch.ignorePropColliders =
+          this._ignorePropColliders;
+        this._safeSpawnOptionsScratch.ignorePropColliders =
+          this._ignorePropColliders;
+      }
+      if (typeof options.useElevatorFloorHeight === 'boolean') {
+        this._useElevatorFloorHeight = options.useElevatorFloorHeight;
+      }
       if (options.rotationMode !== undefined) {
         this._rotationMode = normalizeRotationMode(
           options.rotationMode,
@@ -310,8 +326,33 @@ export class PlayerController {
       if (Number.isFinite(options.radius)) {
         this.config.radius = Math.max(0.05, options.radius);
         this._collisionOptionsScratch.radius = this.config.radius;
+        this._safeSpawnOptionsScratch.radius = this.config.radius;
       }
     }
+
+    const pos = this._playerGroup?.position;
+    this._position.x =
+      pos && Number.isFinite(pos.x) ? pos.x : 0;
+    this._position.z =
+      pos && Number.isFinite(pos.z) ? pos.z : 0;
+    const rawPosY = pos && Number.isFinite(pos.y) ? pos.y : 0;
+    const floorY = this._resolveFloorHeightAt(this._position.x, this._position.z);
+    this._position.y =
+      options?.syncInitialFloorHeight === true ||
+      (options?.syncInitialFloorHeight !== false && Math.abs(rawPosY) < 1e-4)
+        ? floorY
+        : rawPosY;
+    if (this._playerGroup?.position && this._playerGroup.position.y !== this._position.y) {
+      this._playerGroup.position.y = this._position.y;
+    }
+
+    const rotY = this._playerGroup?.rotation?.y;
+    this._yaw = Number.isFinite(rotY) ? normalizeAngle(rotY) : 0;
+
+    this._initialSpawn.x = this._position.x;
+    this._initialSpawn.y = this._position.y;
+    this._initialSpawn.z = this._position.z;
+    this._initialSpawn.yaw = this._yaw;
 
     this._syncCurrentCell();
     this.resetInput();
@@ -430,6 +471,44 @@ export class PlayerController {
     this._syncCurrentCell();
   }
 
+  setSceneryState(sceneryState, { syncFloorHeight = true } = {}) {
+    if (this._disposed) return;
+    this._sceneryState = sceneryState || null;
+    if (syncFloorHeight && this._useElevatorFloorHeight) {
+      const floorY = this._resolveFloorHeightAt(this._position.x, this._position.z);
+      this._position.y = floorY;
+      if (this._playerGroup?.position) {
+        this._playerGroup.position.y = floorY;
+      }
+    }
+  }
+
+  setPropColliders(propColliders) {
+    if (this._disposed) return;
+    this._propColliders = propColliders || null;
+    this._collisionOptionsScratch.propColliders = this._propColliders;
+    this._safeSpawnOptionsScratch.propColliders = this._propColliders;
+  }
+
+  get ignorePropColliders() {
+    return this._ignorePropColliders;
+  }
+
+  setIgnorePropColliders(ignore) {
+    if (this._disposed) return false;
+    this._ignorePropColliders = Boolean(ignore);
+    this._collisionOptionsScratch.ignorePropColliders = this._ignorePropColliders;
+    this._safeSpawnOptionsScratch.ignorePropColliders = this._ignorePropColliders;
+    return this._ignorePropColliders;
+  }
+
+  _resolveFloorHeightAt(x, z) {
+    if (!this._useElevatorFloorHeight || !this._sceneryState) {
+      return 0;
+    }
+    return getElevatorFloorHeightAtWorld(x, z, this._sceneryState);
+  }
+
   setPlayerGroup(playerGroup) {
     if (this._disposed) return;
     this._playerGroup = playerGroup || null;
@@ -475,11 +554,18 @@ export class PlayerController {
     return this._movementLocked;
   }
 
-  setPosition(x, y = this._position.y, z = this._position.z) {
+  setPosition(x, y = undefined, z = this._position.z) {
     if (this._disposed) return this._position;
     if (Number.isFinite(x)) this._position.x = x;
-    if (Number.isFinite(y)) this._position.y = y;
     if (Number.isFinite(z)) this._position.z = z;
+    if (Number.isFinite(y)) {
+      this._position.y = y;
+    } else if (y === null) {
+      this._position.y = this._resolveFloorHeightAt(
+        this._position.x,
+        this._position.z
+      );
+    }
     if (this._playerGroup?.position) {
       this._playerGroup.position.set(
         this._position.x,
@@ -758,6 +844,11 @@ export class PlayerController {
     this._hasMidPosition = false;
 
     if (this._maze?.grid) {
+      this._collisionOptionsScratch.propColliders = this._propColliders;
+      this._collisionOptionsScratch.ignorePropColliders =
+        typeof options?.ignorePropColliders === 'boolean'
+          ? options.ignorePropColliders
+          : this._ignorePropColliders;
       const moveRes = moveWithSubsteps(
         startX,
         startZ,
@@ -773,7 +864,9 @@ export class PlayerController {
       if (moveRes.hasMidpoint) {
         this._hasMidPosition = true;
         this._midPositionScratch.x = moveRes.midX;
-        this._midPositionScratch.y = this._position.y;
+        this._midPositionScratch.y = this._useElevatorFloorHeight && this._sceneryState
+          ? getElevatorFloorHeightAtWorld(moveRes.midX, moveRes.midZ, this._sceneryState)
+          : this._position.y;
         this._midPositionScratch.z = moveRes.midZ;
       }
     }
@@ -784,6 +877,13 @@ export class PlayerController {
 
     this._position.x = nextX;
     this._position.z = nextZ;
+    if (this._useElevatorFloorHeight && this._sceneryState) {
+      this._position.y = getElevatorFloorHeightAtWorld(
+        nextX,
+        nextZ,
+        this._sceneryState
+      );
+    }
     this._moved = moved;
     this._actualSpeed = actualSpeed;
 
@@ -894,12 +994,24 @@ export class PlayerController {
     const rawZ = Number.isFinite(posIn.z) ? posIn.z : this._position.z;
 
     if (this._maze?.grid) {
-      const safePos = resolveSafeSpawnPosition(rawX, rawZ, this._maze, {
-        radius: this.config.radius,
-      });
+      this._safeSpawnOptionsScratch.propColliders = this._propColliders;
+      this._safeSpawnOptionsScratch.ignorePropColliders =
+        this._ignorePropColliders;
+      const safePos = resolveSafeSpawnPosition(
+        rawX,
+        rawZ,
+        this._maze,
+        this._safeSpawnOptionsScratch
+      );
       this._position.x = safePos.x;
-      this._position.y = rawY;
       this._position.z = safePos.z;
+      const floorY = this._resolveFloorHeightAt(safePos.x, safePos.z);
+      this._position.y =
+        this._useElevatorFloorHeight && this._sceneryState
+          ? rawY > 0.25
+            ? Math.max(floorY, rawY)
+            : floorY
+          : rawY;
     } else {
       this._position.x = rawX;
       this._position.y = rawY;
@@ -976,8 +1088,14 @@ export class PlayerController {
 
     if (options?.restoreSpawn) {
       this._position.x = this._initialSpawn.x;
-      this._position.y = this._initialSpawn.y;
       this._position.z = this._initialSpawn.z;
+      this._position.y =
+        this._useElevatorFloorHeight && this._sceneryState
+          ? this._resolveFloorHeightAt(
+              this._initialSpawn.x,
+              this._initialSpawn.z
+            )
+          : this._initialSpawn.y;
       this._yaw = this._initialSpawn.yaw;
 
       if (this._playerGroup?.position) {
@@ -1006,10 +1124,14 @@ export class PlayerController {
     this.resetInput();
     this._playerGroup = null;
     this._maze = null;
+    this._sceneryState = null;
+    this._propColliders = null;
     this._hasCurrentCell = false;
     this._blockingCellsScratch.length = 0;
+    this._collisionOptionsScratch.propColliders = null;
     this._collisionOptionsScratch.blockingCells = null;
     this._collisionOptionsScratch.out = null;
+    this._safeSpawnOptionsScratch.propColliders = null;
     return true;
   }
 }
