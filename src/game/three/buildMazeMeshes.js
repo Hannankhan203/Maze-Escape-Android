@@ -76,8 +76,8 @@ function buildMergedWallLayer(
     layerName,
     chunkEntries,
     material,
-    castShadow: false,
-    receiveShadow: false,
+    castShadow: true,
+    receiveShadow: true,
     layout: chunkLayout,
   });
 }
@@ -190,7 +190,7 @@ export function buildMazeMeshes(
     chunkEntries: floorChunkEntries,
     material: floorMat,
     castShadow: false,
-    receiveShadow: false,
+    receiveShadow: true,
     layout: chunkLayout,
   });
   if (floorMesh) {

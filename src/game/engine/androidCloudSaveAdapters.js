@@ -24,6 +24,15 @@ import {
   createInitialActiveEffects,
   createInitialInventory,
 } from '../mechanics/collectiblesConfig';
+import {
+  DEFAULT_MAX_BATTERY,
+  clampBattery,
+  resolveMaxBattery,
+} from '../mechanics/flashlightConfig';
+import {
+  DEFAULT_MAX_BATTERY,
+  clampBattery,
+} from '../mechanics/flashlightConfig';
 import { gridToWorld3D, worldToGrid } from '../world/worldCoords';
 import {
   GAME_MODES,
@@ -119,6 +128,7 @@ export function buildLiveGameplaySaveState({
   mazeSceneData,
   playerSnapshot = null,
   weaponState = null,
+  flashlightState = null,
   sessionProgress = null,
   playtimeMs = 0,
 }) {
@@ -169,6 +179,21 @@ export function buildLiveGameplaySaveState({
     flareAmmo
   );
 
+  const rawMaxBattery =
+    flashlightState?.maxBattery ?? base.maxBattery ?? DEFAULT_MAX_BATTERY;
+  const maxBattery =
+    Number.isFinite(rawMaxBattery) && rawMaxBattery > 0
+      ? rawMaxBattery
+      : DEFAULT_MAX_BATTERY;
+  const battery = clampBattery(
+    flashlightState?.battery !== undefined
+      ? flashlightState.battery
+      : base.battery !== undefined
+        ? base.battery
+        : maxBattery,
+    maxBattery
+  );
+
   const safePlaytimeMs =
     Number.isFinite(playtimeMs) && playtimeMs >= 0 ? Math.round(playtimeMs) : 0;
 
@@ -181,6 +206,8 @@ export function buildLiveGameplaySaveState({
     currentLevel: meta.level ?? base.currentLevel ?? 1,
     playerPos,
     lastDirection,
+    battery,
+    maxBattery,
     flareAmmo,
     maxFlareAmmo,
     chamberLoaded,
@@ -214,6 +241,15 @@ export function buildPersistenceSnapshotFromRestoredState(restoredData) {
   );
   const chamberLoaded = normalizeFlareChamberLoaded(gs.chamberLoaded, flareAmmo);
 
+  const maxBattery =
+    Number.isFinite(gs.maxBattery) && gs.maxBattery > 0
+      ? gs.maxBattery
+      : DEFAULT_MAX_BATTERY;
+  const battery = clampBattery(
+    gs.battery !== undefined ? gs.battery : maxBattery,
+    maxBattery
+  );
+
   return {
     player: worldPos
       ? {
@@ -226,6 +262,11 @@ export function buildPersistenceSnapshotFromRestoredState(restoredData) {
       flareAmmo,
       maxFlareAmmo,
       chamberLoaded,
+    },
+    flashlight: {
+      active: false,
+      battery,
+      maxBattery,
     },
   };
 }

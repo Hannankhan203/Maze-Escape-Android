@@ -100,25 +100,25 @@ export function HowToPlayContent({ compact = false }) {
 
       <InfoSectionCard
         title="Flashlight & Wayfinder Navigation"
-        statusLabel="Controls Pending"
-        statusTone="pending"
+        statusLabel="Torch Live"
+        statusTone="partial"
         compact={compact}
         testID="how-to-play-section-flashlight"
       >
         <InfoParagraph compact={compact}>
-          Toggle your <InfoStrong>Flashlight</InfoStrong> on or off as you
-          explore. The beam drains battery while active—conserve charge in safe
-          corridors, recharge with <InfoStrong>Energy Cells</InfoStrong> (+45%
-          battery), and switch it off while hiding. Trigger the{' '}
-          <InfoStrong>Wayfinder</InfoStrong> breadcrumb pulse to highlight the
-          path toward the nearest uncollected keycard or the unlocked extraction
-          gate.
+          Toggle your <InfoStrong>Flashlight</InfoStrong> via the on-screen{' '}
+          <InfoStrong>TORCH</InfoStrong> control or your{' '}
+          <InfoStrong>Toggle Flashlight</InfoStrong> keybind (<InfoStrong>L</InfoStrong>).
+          The beam drains battery at 4%/sec while lit, recharges passively at
+          12%/sec when off, flickers below 25%, and leaks cover if left on while
+          hiding. Trigger the <InfoStrong>Wayfinder</InfoStrong> breadcrumb
+          pulse to highlight the path toward keycards or extraction.
         </InfoParagraph>
         <InfoStatusNote>
-          Live Android touch triggers for the Flashlight and Wayfinder pulse
-          await the upcoming gameplay systems phase. You can configure{' '}
-          <InfoStrong>Wayfinder Objective Compass</InfoStrong> now under{' '}
-          <InfoStrong>Settings → Gameplay</InfoStrong>.
+          Live Character Torch controls and battery HUD are active now;
+          Wayfinder pulse and Energy Cell pickups await the upcoming gameplay
+          systems phase. Configure <InfoStrong>Wayfinder Objective Compass</InfoStrong>{' '}
+          under <InfoStrong>Settings → Gameplay</InfoStrong>.
         </InfoStatusNote>
       </InfoSectionCard>
 

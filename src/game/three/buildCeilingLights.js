@@ -251,7 +251,7 @@ function buildHousingLayer(boxes, material, chunkLayout) {
     chunkEntries,
     material,
     castShadow: false,
-    receiveShadow: false,
+    receiveShadow: true,
     layout: useChunks ? chunkLayout : { ...chunkLayout, isChunked: false },
   });
 }

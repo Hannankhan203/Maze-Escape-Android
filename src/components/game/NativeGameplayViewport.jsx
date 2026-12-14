@@ -71,6 +71,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     externalTouchCoordinator = false,
     onLookRegionLayout = null,
     onStaminaChange = null,
+    onFlashlightChange = null,
     onWeaponStateChange = null,
     onWeaponFeedback = null,
     onSpecialCameraStateChange = null,
@@ -136,6 +137,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   const onMovementBridgeReadyRef = useRef(onMovementBridgeReady);
   const onLookRegionLayoutRef = useRef(onLookRegionLayout);
   const onStaminaChangeRef = useRef(onStaminaChange);
+  const onFlashlightChangeRef = useRef(onFlashlightChange);
   const onWeaponStateChangeRef = useRef(onWeaponStateChange);
   const onWeaponFeedbackRef = useRef(onWeaponFeedback);
   const onSpecialCameraStateChangeRef = useRef(onSpecialCameraStateChange);
@@ -158,6 +160,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   onMovementBridgeReadyRef.current = onMovementBridgeReady;
   onLookRegionLayoutRef.current = onLookRegionLayout;
   onStaminaChangeRef.current = onStaminaChange;
+  onFlashlightChangeRef.current = onFlashlightChange;
   onWeaponStateChangeRef.current = onWeaponStateChange;
   onWeaponFeedbackRef.current = onWeaponFeedback;
   onSpecialCameraStateChangeRef.current = onSpecialCameraStateChange;
@@ -337,6 +340,89 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       return activeSession.getWeaponState();
     }
     return persistedStateRef.current?.weapon || null;
+  }, []);
+
+  const toggleFlashlight = useCallback(() => {
+    if (interactionBlockedRef.current) {
+      return false;
+    }
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.toggleFlashlight();
+    }
+    return false;
+  }, []);
+
+  const setFlashlightActive = useCallback((nextActive, options = {}) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.setFlashlightActive(nextActive, options);
+    }
+    return false;
+  }, []);
+
+  const setBattery = useCallback((nextBattery, options = {}) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.setBattery(nextBattery, options);
+    }
+    return persistedStateRef.current?.flashlight?.battery ?? 100;
+  }, []);
+
+  const restoreBattery = useCallback((amount, options = {}) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.restoreBattery(amount, options);
+    }
+    return persistedStateRef.current?.flashlight?.battery ?? 100;
+  }, []);
+
+  const getFlashlightState = useCallback(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.getFlashlightState();
+    }
+    return persistedStateRef.current?.flashlight || null;
+  }, []);
+
+  const toggleFlashlight = useCallback(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.toggleFlashlight();
+    }
+    return false;
+  }, []);
+
+  const setFlashlightActive = useCallback((active, options = {}) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.setFlashlightActive(active, options);
+    }
+    return false;
+  }, []);
+
+  const setBattery = useCallback((nextBattery, options = {}) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.setBattery(nextBattery, options);
+    }
+    return persistedStateRef.current?.flashlight?.battery ?? 100;
+  }, []);
+
+  const restoreBattery = useCallback((amount) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.restoreBattery(amount);
+    }
+    return persistedStateRef.current?.flashlight?.battery ?? 100;
+  }, []);
+
+  const getFlashlightState = useCallback(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.getFlashlightState();
+    }
+    return persistedStateRef.current?.flashlight || null;
   }, []);
 
   const setHidingState = useCallback((poseOrConfig = null, overrides = null) => {
@@ -545,6 +631,11 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       fireFlareGun,
       reloadFlareGun,
       getWeaponState,
+      toggleFlashlight,
+      setFlashlightActive,
+      setBattery,
+      restoreBattery,
+      getFlashlightState,
       beginLookTouch,
       moveLookTouch,
       endLookTouch,
@@ -580,6 +671,11 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       fireFlareGun,
       reloadFlareGun,
       getWeaponState,
+      toggleFlashlight,
+      setFlashlightActive,
+      setBattery,
+      restoreBattery,
+      getFlashlightState,
       beginLookTouch,
       moveLookTouch,
       endLookTouch,
@@ -911,6 +1007,14 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
             }
             if (typeof onStaminaChangeRef.current === 'function') {
               onStaminaChangeRef.current(staminaSnapshot);
+            }
+          },
+          onFlashlightChange: (flashlightSnapshot) => {
+            if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
+              return;
+            }
+            if (typeof onFlashlightChangeRef.current === 'function') {
+              onFlashlightChangeRef.current(flashlightSnapshot);
             }
           },
           onWeaponStateChange: (weaponSnapshot) => {

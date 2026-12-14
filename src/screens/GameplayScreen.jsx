@@ -12,6 +12,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import CenterCrosshair from '../components/game/CenterCrosshair';
 import { resolveCrosshairVisibility } from '../components/game/centerCrosshairState';
+import FlashlightIndicator from '../components/game/FlashlightIndicator';
 import NativeGameplayViewport from '../components/game/NativeGameplayViewport';
 import PauseScreen from '../components/game/PauseScreen';
 import StaminaIndicator from '../components/game/StaminaIndicator';
@@ -56,6 +57,11 @@ import {
   WEAPON_STATES,
   computeFlareReserveAmmo,
 } from '../game/mechanics/flareGunConfig';
+import {
+  BATTERY_HUD_LEVELS,
+  HIDING_LEAK_PROMPT,
+  buildFlashlightHudSnapshot,
+} from '../game/mechanics/flashlightConfig';
 import { createRunTimer } from '../game/mechanics/runTimer';
 import { buildStaminaHudSnapshot } from '../game/three/staminaHudUtils';
 import { createMazeSceneData } from '../game/world/mazeSceneModel';
@@ -66,9 +72,11 @@ import {
   RADII,
   SPACING,
 } from '../theme/tokens';
+import { normalizeBindingKeyToken } from '../utils/persistence';
 
 const SPRINT_BUTTON_SIZE = 58;
 const SPRINT_HIT_PADDING = 8;
+const TORCH_BUTTON_SIZE = 48;
 const JOYSTICK_HIT_PADDING = 14;
 const WEAPON_FEEDBACK_DURATION_MS = 1500;
 
@@ -132,7 +140,11 @@ export default function GameplayScreen({
   const retryCloudSync = settingsContext?.retryCloudSync ?? null;
   const flushCloudSync = settingsContext?.flushCloudSync ?? null;
   const autosaveContext = useAutosaveOptional();
-  const { startPauseAmbience, stopPauseAmbience } = useAudioEngine();
+  const {
+    startPauseAmbience,
+    stopPauseAmbience,
+    playFlashlightToggleCue,
+  } = useAudioEngine();
 
   const persistedCameraMode = normalizeCameraMode(
     settingsContext?.gameplay?.cameraMode,
@@ -152,6 +164,18 @@ export default function GameplayScreen({
   isPauseMenuOpenRef.current = isPauseMenuOpen;
   const [isSprintPressed, setIsSprintPressed] = useState(false);
   const [staminaHud, setStaminaHud] = useState(() => buildStaminaHudSnapshot());
+  const [flashlightHud, setFlashlightHud] = useState(() =>
+    buildFlashlightHudSnapshot(
+      restoredSavePayload?.gameState
+        ? {
+            active: false,
+            battery: restoredSavePayload.gameState.battery,
+            maxBattery: restoredSavePayload.gameState.maxBattery,
+          }
+        : null
+    )
+  );
+  const prevFlashlightActiveRef = useRef(flashlightHud.active);
   const [weaponHud, setWeaponHud] = useState(() =>
     buildInitialWeaponHud(restoredSavePayload?.gameState || null)
   );
@@ -634,6 +658,8 @@ export default function GameplayScreen({
     runTimerRef.current?.reset(0);
     setSpecialCameraState(null);
     setStaminaHud(buildStaminaHudSnapshot());
+    setFlashlightHud(buildFlashlightHudSnapshot());
+    prevFlashlightActiveRef.current = false;
     setWeaponHud(buildInitialWeaponHud());
     setViewportSessionKey((prev) => prev + 1);
     setIsPauseMenuOpen(false);
@@ -682,6 +708,14 @@ export default function GameplayScreen({
       runTimerRef.current?.reset(restoredElapsedMs);
       setSpecialCameraState(null);
       setStaminaHud(buildStaminaHudSnapshot());
+      setFlashlightHud(
+        buildFlashlightHudSnapshot({
+          active: false,
+          battery: nextProgress.battery,
+          maxBattery: nextProgress.maxBattery,
+        })
+      );
+      prevFlashlightActiveRef.current = false;
       setWeaponHud(buildInitialWeaponHud(nextProgress));
       setViewportSessionKey((prev) => prev + 1);
       setIsPauseMenuOpen(false);
@@ -701,11 +735,14 @@ export default function GameplayScreen({
   const getSaveSnapshot = useCallback(() => {
     const playerSnapshot = viewportBridgeRef.current?.getPlayerState?.() || null;
     const liveWeapon = viewportBridgeRef.current?.getWeaponState?.() || weaponHud;
+    const liveFlashlight =
+      viewportBridgeRef.current?.getFlashlightState?.() || flashlightHud;
     const elapsedMs = runTimerRef.current ? runTimerRef.current.getElapsedMs() : 0;
     const gameState = buildLiveGameplaySaveState({
       mazeSceneData: activeMazeSceneData,
       playerSnapshot,
       weaponState: liveWeapon,
+      flashlightState: liveFlashlight,
       sessionProgress,
       playtimeMs: elapsedMs,
     });
@@ -714,7 +751,7 @@ export default function GameplayScreen({
       playtimeMs: elapsedMs,
       score: gameState.cumulativeScore ?? 0,
     };
-  }, [activeMazeSceneData, sessionProgress, weaponHud]);
+  }, [activeMazeSceneData, flashlightHud, sessionProgress, weaponHud]);
 
   const handleSaveCompleted = useCallback(
     (saveResult, baseline = null) => {
@@ -771,6 +808,30 @@ export default function GameplayScreen({
     }
     setStaminaHud(nextStaminaSnapshot);
   }, []);
+
+  const handleFlashlightChange = useCallback(
+    (nextFlashlightSnapshot) => {
+      if (
+        !nextFlashlightSnapshot ||
+        typeof nextFlashlightSnapshot !== 'object'
+      ) {
+        return;
+      }
+      const nextActive = Boolean(nextFlashlightSnapshot.active);
+      const prevActive = prevFlashlightActiveRef.current;
+      prevFlashlightActiveRef.current = nextActive;
+      setFlashlightHud(nextFlashlightSnapshot);
+
+      if (
+        (nextFlashlightSnapshot.reason === 'manual' ||
+          nextFlashlightSnapshot.reason === 'depleted') &&
+        prevActive !== nextActive
+      ) {
+        playFlashlightToggleCue(nextActive);
+      }
+    },
+    [playFlashlightToggleCue]
+  );
 
   const handleWeaponStateChange = useCallback((nextWeaponSnapshot) => {
     if (!nextWeaponSnapshot || typeof nextWeaponSnapshot !== 'object') {
@@ -848,6 +909,8 @@ export default function GameplayScreen({
       clearWeaponFeedback();
       setSpecialCameraState(null);
       setStaminaHud(buildStaminaHudSnapshot());
+      setFlashlightHud(buildFlashlightHudSnapshot());
+      prevFlashlightActiveRef.current = false;
       setWeaponHud(buildInitialWeaponHud());
       if (typeof onViewportError === 'function') {
         onViewportError(error);
@@ -924,6 +987,9 @@ export default function GameplayScreen({
   );
   const controlsBlocked = Boolean(
     isViewportPaused || isTransitioning || isExternalOverlayOpen || !isAppActive
+  );
+  const isTorchBlocked = Boolean(
+    controlsBlocked || specialCameraState?.isArrivalActive
   );
   const isTouchHudVisible = Boolean(
     showTouchControls &&
@@ -1100,6 +1166,74 @@ export default function GameplayScreen({
     [controlsBlocked]
   );
 
+  const handleToggleFlashlight = useCallback(() => {
+    if (isTorchBlocked) return;
+    viewportBridgeRef.current?.toggleFlashlight?.();
+  }, [isTorchBlocked]);
+
+  const flashlightKeyBinding =
+    settingsContext?.controls?.keyBindings?.flashlight || 'l';
+
+  useEffect(() => {
+    if (
+      Platform.OS !== 'web' ||
+      typeof window === 'undefined' ||
+      isTorchBlocked
+    ) {
+      return undefined;
+    }
+
+    const boundToken = normalizeBindingKeyToken(flashlightKeyBinding) || 'l';
+    const expectedCode =
+      boundToken === 'space'
+        ? 'Space'
+        : boundToken.length === 1 && boundToken >= 'a' && boundToken <= 'z'
+          ? `Key${boundToken.toUpperCase()}`
+          : null;
+
+    const handleKeyDown = (event) => {
+      if (
+        !event ||
+        event.defaultPrevented ||
+        event.repeat ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey
+      ) {
+        return;
+      }
+      const target = event.target;
+      if (target && typeof target.tagName === 'string') {
+        const tag = target.tagName.toUpperCase();
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          target.isContentEditable
+        ) {
+          return;
+        }
+      }
+      const normalizedEventKey =
+        typeof event.key === 'string'
+          ? normalizeBindingKeyToken(event.key)
+          : '';
+      const keyMatch = Boolean(
+        normalizedEventKey && normalizedEventKey === boundToken
+      );
+      const codeMatch =
+        expectedCode && typeof event.code === 'string' && event.code === expectedCode;
+      if (keyMatch || codeMatch) {
+        handleToggleFlashlight();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [flashlightKeyBinding, handleToggleFlashlight, isTorchBlocked]);
+
   const handleToggleFlareGun = useCallback(() => {
     if (controlsBlocked) return;
     viewportBridgeRef.current?.toggleFlareGun?.();
@@ -1139,10 +1273,32 @@ export default function GameplayScreen({
     weaponHud.state === WEAPON_STATES.HOLSTERING;
   const chamberRoundCount = weaponHud.chamberLoaded ? 1 : 0;
   const ammoReadout = `${chamberRoundCount}+${weaponHud.reserveAmmo}`;
+  const torchButtonBottomOffset =
+    bottomInset +
+    12 +
+    (isTouchHudVisible ? SPRINT_BUTTON_SIZE + SPRINT_HIT_PADDING + 10 : 0);
+  const torchButtonRightOffset =
+    rightInset +
+    (isTouchHudVisible
+      ? Math.round((SPRINT_BUTTON_SIZE - TORCH_BUTTON_SIZE) / 2)
+      : 0);
   const weaponHudBottomOffset = bottomInset + 12;
   const weaponHudRightOffset =
     rightInset +
-    (isTouchHudVisible ? SPRINT_BUTTON_SIZE + SPRINT_HIT_PADDING + 14 : 0);
+    (isTouchHudVisible
+      ? SPRINT_BUTTON_SIZE + SPRINT_HIT_PADDING + 14
+      : TORCH_BUTTON_SIZE + 14);
+  const isHidingLeakAlertVisible = Boolean(
+    isStaminaHudVisible &&
+      specialCameraState?.isHiding &&
+      !specialCameraState?.hidingTransitionOnly &&
+      specialCameraState?.stealthState?.hidingFlashlightLeak
+  );
+  const isTorchCritical =
+    flashlightHud.level === BATTERY_HUD_LEVELS.CRITICAL;
+  const isTorchDisabled = Boolean(
+    isTorchBlocked || (!flashlightHud.active && flashlightHud.battery <= 0)
+  );
 
   return (
     <View
@@ -1180,6 +1336,7 @@ export default function GameplayScreen({
           externalTouchCoordinator
           onLookRegionLayout={handleLookRegionLayout}
           onStaminaChange={handleStaminaChange}
+          onFlashlightChange={handleFlashlightChange}
           onWeaponStateChange={handleWeaponStateChange}
           onWeaponFeedback={handleWeaponFeedback}
           onSpecialCameraStateChange={handleSpecialCameraStateChange}
@@ -1396,7 +1553,86 @@ export default function GameplayScreen({
             status={staminaHud.status}
             reducedMotion={renderConfig.reducedMotion}
           />
+          <FlashlightIndicator
+            visible={isStaminaHudVisible}
+            active={flashlightHud.active}
+            isLit={flashlightHud.isLit}
+            battery={flashlightHud.battery}
+            maxBattery={flashlightHud.maxBattery}
+            level={flashlightHud.level}
+            isFlickering={flashlightHud.isFlickering}
+            reducedMotion={renderConfig.reducedMotion}
+          />
         </View>
+      ) : null}
+
+      {isHidingLeakAlertVisible ? (
+        <View
+          pointerEvents="none"
+          style={[
+            styles.hidingLeakAlertContainer,
+            { top: topInset + (isCompactTopHud ? 74 : 62) },
+          ]}
+          testID="gameplay-hiding-leak-alert"
+        >
+          <View style={styles.hidingLeakAlertBadge}>
+            <Text style={styles.hidingLeakAlertText}>{HIDING_LEAK_PROMPT}</Text>
+          </View>
+        </View>
+      ) : null}
+
+      {isWeaponHudVisible ? (
+        <Pressable
+          onPress={handleToggleFlashlight}
+          disabled={isTorchDisabled}
+          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+          accessibilityRole="button"
+          accessibilityLabel={
+            flashlightHud.active ? 'Turn off Torch' : 'Turn on Torch'
+          }
+          accessibilityHint="Toggles your character spotlight beam."
+          accessibilityState={{
+            selected: flashlightHud.active,
+            disabled: isTorchDisabled,
+          }}
+          testID="gameplay-torch-toggle-btn"
+          style={({ pressed }) => [
+            styles.torchButton,
+            {
+              bottom: torchButtonBottomOffset,
+              right: torchButtonRightOffset,
+            },
+            flashlightHud.isLit ? styles.torchButtonActive : null,
+            isTorchCritical && flashlightHud.isLit
+              ? styles.torchButtonCritical
+              : null,
+            isTorchDisabled ? styles.weaponActionButtonDisabled : null,
+            pressed && !isTorchDisabled ? styles.torchButtonPressed : null,
+          ]}
+        >
+          <View style={styles.torchButtonIcon} accessible={false}>
+            <View
+              style={[
+                styles.torchButtonBody,
+                flashlightHud.isLit ? styles.torchButtonBodyActive : null,
+              ]}
+            />
+            <View
+              style={[
+                styles.torchButtonLens,
+                flashlightHud.isLit ? styles.torchButtonLensActive : null,
+              ]}
+            />
+          </View>
+          <Text
+            style={[
+              styles.torchButtonLabel,
+              flashlightHud.isLit ? styles.torchButtonLabelActive : null,
+            ]}
+          >
+            TORCH
+          </Text>
+        </Pressable>
       ) : null}
 
       {isWeaponHudVisible ? (
@@ -1657,6 +1893,91 @@ const styles = StyleSheet.create({
   staminaHudOverlay: {
     position: 'absolute',
     zIndex: 20,
+    alignItems: 'flex-end',
+    gap: 5,
+  },
+  hidingLeakAlertContainer: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    zIndex: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  hidingLeakAlertBadge: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: RADII.xs,
+    backgroundColor: 'rgba(28, 12, 18, 0.9)',
+    borderWidth: 1,
+    borderColor: COLORS.warningBorder,
+  },
+  hidingLeakAlertText: {
+    fontFamily: FONT_FAMILIES.mono.bold,
+    fontWeight: FONT_WEIGHTS.bold,
+    fontSize: 10,
+    letterSpacing: 0.7,
+    color: '#fbbf24',
+    includeFontPadding: false,
+  },
+  torchButton: {
+    position: 'absolute',
+    zIndex: 21,
+    width: TORCH_BUTTON_SIZE,
+    height: TORCH_BUTTON_SIZE,
+    borderRadius: TORCH_BUTTON_SIZE / 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 3,
+    backgroundColor: 'rgba(12, 18, 28, 0.78)',
+    borderWidth: 1.5,
+    borderColor: 'rgba(74, 98, 133, 0.78)',
+  },
+  torchButtonActive: {
+    backgroundColor: 'rgba(251, 191, 36, 0.24)',
+    borderColor: '#fbbf24',
+  },
+  torchButtonCritical: {
+    borderColor: '#f87171',
+  },
+  torchButtonPressed: {
+    backgroundColor: 'rgba(26, 35, 50, 0.94)',
+  },
+  torchButtonIcon: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    width: 15,
+    height: 8,
+  },
+  torchButtonBody: {
+    width: 9,
+    height: 4,
+    borderRadius: 1,
+    backgroundColor: COLORS.textSecondary,
+  },
+  torchButtonBodyActive: {
+    backgroundColor: '#fbbf24',
+  },
+  torchButtonLens: {
+    width: 4,
+    height: 7,
+    borderTopRightRadius: 2,
+    borderBottomRightRadius: 2,
+    backgroundColor: COLORS.textSecondary,
+  },
+  torchButtonLensActive: {
+    backgroundColor: '#fef3c7',
+  },
+  torchButtonLabel: {
+    fontFamily: FONT_FAMILIES.mono.semiBold,
+    fontWeight: FONT_WEIGHTS.semiBold,
+    fontSize: 8.5,
+    letterSpacing: 0.8,
+    color: COLORS.textSecondary,
+    includeFontPadding: false,
+  },
+  torchButtonLabelActive: {
+    color: '#fde68a',
   },
   bottomLeftJoystick: {
     position: 'absolute',

@@ -7,6 +7,7 @@ import {
   normalizeAudioSettings,
 } from './StartScreenAmbienceController';
 import { PauseMenuAmbienceController } from './PauseMenuAmbienceController';
+import { FlashlightSfxController } from './FlashlightSfxController';
 import { AudioEngineContext } from './useAudioEngine';
 
 const DEFAULT_SETTINGS = Object.freeze({
@@ -86,6 +87,7 @@ export function AudioEngineProvider({
 
   const controllerRef = useRef(null);
   const pauseControllerRef = useRef(null);
+  const flashlightSfxRef = useRef(null);
   const audioSettingsRef = useRef(normalizedInitial);
   const isMountedRef = useRef(true);
   const isAppBackgroundedRef = useRef(
@@ -128,6 +130,42 @@ export function AudioEngineProvider({
     return pauseControllerRef.current;
   }, []);
 
+  const getFlashlightController = useCallback(() => {
+    if (!flashlightControllerRef.current) {
+      const sfxCtrl = new FlashlightSfxController({
+        master: audioSettingsRef.current.master,
+        effects: audioSettingsRef.current.effects,
+        muted: audioSettingsRef.current.muted,
+      });
+      if (
+        isAppBackgroundedRef.current ||
+        (AppState.currentState || 'active') !== 'active'
+      ) {
+        sfxCtrl.handleAppBackground();
+      }
+      flashlightControllerRef.current = sfxCtrl;
+    }
+    return flashlightControllerRef.current;
+  }, []);
+
+  const getFlashlightSfxController = useCallback(() => {
+    if (!flashlightSfxRef.current) {
+      const sfxCtrl = new FlashlightSfxController({
+        master: audioSettingsRef.current.master,
+        effects: audioSettingsRef.current.effects,
+        muted: audioSettingsRef.current.muted,
+      });
+      if (
+        isAppBackgroundedRef.current ||
+        (AppState.currentState || 'active') !== 'active'
+      ) {
+        sfxCtrl.handleAppBackground();
+      }
+      flashlightSfxRef.current = sfxCtrl;
+    }
+    return flashlightSfxRef.current;
+  }, []);
+
   // React to SettingsContext audio changes (local hydration, cloud hydration, user edits, sign-out)
   useEffect(() => {
     if (!settingsContext?.audio) {
@@ -156,6 +194,13 @@ export function AudioEngineProvider({
         muted: nextMix.muted,
       });
     }
+    if (flashlightSfxRef.current) {
+      flashlightSfxRef.current.setVolumeSettings({
+        master: nextMix.master,
+        effects: nextMix.effects,
+        muted: nextMix.muted,
+      });
+    }
   }, [settingsContext?.audio]);
 
   // Android foreground/background AppState lifecycle management
@@ -167,6 +212,7 @@ export function AudioEngineProvider({
     if (lastAppState !== 'active') {
       controller.pauseForBackground();
       pauseControllerRef.current?.handleAppBackground();
+      flashlightSfxRef.current?.handleAppBackground();
       if (isMountedRef.current) {
         setIsPauseAmbiencePlaying(false);
       }
@@ -177,6 +223,7 @@ export function AudioEngineProvider({
         isAppBackgroundedRef.current = true;
         controller.pauseForBackground();
         pauseControllerRef.current?.handleAppBackground();
+        flashlightSfxRef.current?.handleAppBackground();
         if (isMountedRef.current) {
           setIsPauseAmbiencePlaying(false);
         }
@@ -184,6 +231,7 @@ export function AudioEngineProvider({
         isAppBackgroundedRef.current = false;
         controller.resumeFromForeground().catch(() => {});
         pauseControllerRef.current?.handleAppForeground();
+        flashlightSfxRef.current?.handleAppForeground();
         if (isMountedRef.current) {
           setIsPauseAmbiencePlaying(
             Boolean(pauseControllerRef.current?.isRunning())
@@ -212,6 +260,10 @@ export function AudioEngineProvider({
       if (pauseControllerRef.current) {
         pauseControllerRef.current.dispose();
         pauseControllerRef.current = null;
+      }
+      if (flashlightSfxRef.current) {
+        flashlightSfxRef.current.dispose();
+        flashlightSfxRef.current = null;
       }
     };
   }, []);
@@ -297,6 +349,13 @@ export function AudioEngineProvider({
           muted: nextMix.muted,
         });
       }
+      if (flashlightSfxRef.current) {
+        flashlightSfxRef.current.setVolumeSettings({
+          master: nextMix.master,
+          effects: nextMix.effects,
+          muted: nextMix.muted,
+        });
+      }
       setAudioSettings(nextMix);
 
       if (
@@ -320,6 +379,19 @@ export function AudioEngineProvider({
     [getController, settingsContext]
   );
 
+  const playFlashlightToggleCue = useCallback(
+    (active) => {
+      const sfxCtrl = getFlashlightSfxController();
+      sfxCtrl.setVolumeSettings({
+        master: audioSettingsRef.current.master,
+        effects: audioSettingsRef.current.effects,
+        muted: audioSettingsRef.current.muted,
+      });
+      return sfxCtrl.playToggleCue(Boolean(active));
+    },
+    [getFlashlightSfxController]
+  );
+
   const contextValue = useMemo(
     () => ({
       isAvailable,
@@ -333,6 +405,7 @@ export function AudioEngineProvider({
       stopPauseAmbience,
       fadeOutForGameTransition,
       updateAudioSettings,
+      playFlashlightToggleCue,
     }),
     [
       isAvailable,
@@ -346,6 +419,7 @@ export function AudioEngineProvider({
       stopPauseAmbience,
       fadeOutForGameTransition,
       updateAudioSettings,
+      playFlashlightToggleCue,
     ]
   );
 

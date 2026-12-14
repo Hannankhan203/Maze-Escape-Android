@@ -259,7 +259,13 @@ function overlapsAnyCutout(minX, maxX, minZ, maxZ, cutouts, margin = 0.25) {
   return false;
 }
 
-function buildVentChunkedLayer(boxes, layerName, material, chunkLayout) {
+function buildVentChunkedLayer(
+  boxes,
+  layerName,
+  material,
+  chunkLayout,
+  { castShadow = false, receiveShadow = false } = {}
+) {
   if (!boxes || boxes.length === 0) return null;
 
   const buckets = chunkLayout.isChunked
@@ -315,8 +321,8 @@ function buildVentChunkedLayer(boxes, layerName, material, chunkLayout) {
     layerName,
     chunkEntries,
     material,
-    castShadow: false,
-    receiveShadow: false,
+    castShadow: Boolean(castShadow),
+    receiveShadow: Boolean(receiveShadow),
     layout: useChunks ? chunkLayout : { ...chunkLayout, isChunked: false },
   });
 }
@@ -794,19 +800,22 @@ export function buildCeilingVents(
     ductBoxes,
     'maze-ceiling-ducts',
     ductMat,
-    chunkLayout
+    chunkLayout,
+    { castShadow: true, receiveShadow: true }
   );
   const hardwareNode = buildVentChunkedLayer(
     hardwareBoxes,
     'maze-ceiling-duct-hardware',
     hardwareMat,
-    chunkLayout
+    chunkLayout,
+    { castShadow: false, receiveShadow: true }
   );
   const cavityNode = buildVentChunkedLayer(
     cavityBoxes,
     'maze-ceiling-vent-cavities',
     cavityMat,
-    chunkLayout
+    chunkLayout,
+    { castShadow: false, receiveShadow: false }
   );
 
   if (ductsNode) group.add(ductsNode);

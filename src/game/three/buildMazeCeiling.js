@@ -61,7 +61,14 @@ function buildMergedBoxesGeometry(boxes, tileUnits = CELL_SIZE * 2) {
   });
 }
 
-function buildCeilingBoxLayer(boxes, layerName, material, chunkLayout, forceMultiChunk = false) {
+function buildCeilingBoxLayer(
+  boxes,
+  layerName,
+  material,
+  chunkLayout,
+  forceMultiChunk = false,
+  castShadow = false
+) {
   if (!boxes || boxes.length === 0) return null;
 
   const buckets = chunkLayout.isChunked
@@ -109,8 +116,8 @@ function buildCeilingBoxLayer(boxes, layerName, material, chunkLayout, forceMult
     layerName,
     chunkEntries,
     material,
-    castShadow: false,
-    receiveShadow: false,
+    castShadow: Boolean(castShadow),
+    receiveShadow: true,
     layout: useChunks ? chunkLayout : { ...chunkLayout, isChunked: false },
   });
 }
@@ -410,7 +417,8 @@ export function buildMazeCeiling(
     'maze-ceiling-beams',
     beamMat,
     chunkLayout,
-    false
+    false,
+    true
   );
   if (beamsMesh) {
     ceilingGroup.add(beamsMesh);
@@ -507,7 +515,8 @@ export function buildMazeCeiling(
     'maze-ceiling-pillars',
     pillarMat,
     chunkLayout,
-    false
+    false,
+    true
   );
   if (pillarsMesh) {
     ceilingGroup.add(pillarsMesh);

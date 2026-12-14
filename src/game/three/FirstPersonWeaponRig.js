@@ -155,14 +155,14 @@ export class FirstPersonWeaponRig {
     // Exact inverse of rightWristPivot offset (+0.004, -0.245, -0.005)
     rightForearmMesh.position.set(-0.004, 0.245, 0.005);
     rightForearmMesh.castShadow = false;
-    rightForearmMesh.receiveShadow = false;
+    rightForearmMesh.receiveShadow = true;
     rightForearmMesh.frustumCulled = false;
     this.rightArmPivot.add(rightForearmMesh);
 
     const rightHandMesh = new THREE.Mesh(rightSegs.hand, this._gloveMaterial);
     rightHandMesh.name = 'fp-right-hand';
     rightHandMesh.castShadow = false;
-    rightHandMesh.receiveShadow = false;
+    rightHandMesh.receiveShadow = true;
     rightHandMesh.frustumCulled = false;
     this.rightArmPivot.add(rightHandMesh);
 
@@ -183,7 +183,7 @@ export class FirstPersonWeaponRig {
     this.flareGun = buildFlareGun({
       namePrefix: 'fp-flare-gun',
       castShadow: false,
-      receiveShadow: false,
+      receiveShadow: true,
       chamberShellVisible: true,
     });
     this.flareGun.root.traverse((obj) => {
@@ -206,14 +206,14 @@ export class FirstPersonWeaponRig {
     // Exact inverse of leftWristPivot offset (-0.004, -0.245, -0.005)
     leftForearmMesh.position.set(0.004, 0.245, 0.005);
     leftForearmMesh.castShadow = false;
-    leftForearmMesh.receiveShadow = false;
+    leftForearmMesh.receiveShadow = true;
     leftForearmMesh.frustumCulled = false;
     this.leftArmPivot.add(leftForearmMesh);
 
     const leftHandMesh = new THREE.Mesh(leftSegs.hand, this._gloveMaterial);
     leftHandMesh.name = 'fp-left-hand';
     leftHandMesh.castShadow = false;
-    leftHandMesh.receiveShadow = false;
+    leftHandMesh.receiveShadow = true;
     leftHandMesh.frustumCulled = false;
     this.leftArmPivot.add(leftHandMesh);
 

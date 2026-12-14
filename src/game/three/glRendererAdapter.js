@@ -414,6 +414,7 @@ export function createExpoWebGLRenderer({
   renderer.toneMapping = renderConfig.renderer.toneMapping;
   renderer.toneMappingExposure = renderConfig.renderer.toneMappingExposure;
   renderer.shadowMap.enabled = Boolean(renderConfig.renderer.shadowsEnabled);
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.setClearColor(
     renderConfig.renderer.backgroundColorHex,
     renderConfig.renderer.clearAlpha

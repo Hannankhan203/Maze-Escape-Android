@@ -651,8 +651,8 @@ function buildElevatorPortalNode({
   if (steelGeo) {
     const mesh = new THREE.Mesh(steelGeo, steelMat);
     mesh.name = `${portalGroup.name}-frame`;
-    mesh.castShadow = false;
-    mesh.receiveShadow = false;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
     portalGroup.add(mesh);
   }
 
@@ -665,7 +665,7 @@ function buildElevatorPortalNode({
     const mesh = new THREE.Mesh(hazardGeo, hazardMat);
     mesh.name = `${portalGroup.name}-threshold`;
     mesh.castShadow = false;
-    mesh.receiveShadow = false;
+    mesh.receiveShadow = true;
     portalGroup.add(mesh);
   }
 
@@ -678,7 +678,7 @@ function buildElevatorPortalNode({
     const mesh = new THREE.Mesh(accentGeo, accentMat);
     mesh.name = `${portalGroup.name}-indicator`;
     mesh.castShadow = false;
-    mesh.receiveShadow = false;
+    mesh.receiveShadow = true;
     portalGroup.add(mesh);
   }
 
@@ -846,7 +846,7 @@ function buildVerticalShaftNode({
     const mesh = new THREE.Mesh(wallGeo, shaftConcreteMat);
     mesh.name = `${shaftGroup.name}-concrete-walls`;
     mesh.castShadow = false;
-    mesh.receiveShadow = false;
+    mesh.receiveShadow = true;
     shaftGroup.add(mesh);
   }
 
@@ -859,7 +859,7 @@ function buildVerticalShaftNode({
     const mesh = new THREE.Mesh(railGeo, guideRailMat);
     mesh.name = `${shaftGroup.name}-rails-cables`;
     mesh.castShadow = false;
-    mesh.receiveShadow = false;
+    mesh.receiveShadow = true;
     shaftGroup.add(mesh);
   }
 

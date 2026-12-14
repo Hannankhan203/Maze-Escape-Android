@@ -107,10 +107,28 @@ export const PSYCH_EVENT_ASSETS = Object.freeze([
   }),
 ]);
 
+export const FLASHLIGHT_AUDIO_ASSETS = Object.freeze({
+  on: Object.freeze({
+    id: 'flashlight_on',
+    label: 'Flashlight Switch On',
+    source: require('../../../assets/audio/sfx/flashlight_on.wav'),
+    durationSec: 0.12,
+    mixGain: 1.0,
+  }),
+  off: Object.freeze({
+    id: 'flashlight_off',
+    label: 'Flashlight Switch Off',
+    source: require('../../../assets/audio/sfx/flashlight_off.wav'),
+    durationSec: 0.12,
+    mixGain: 1.0,
+  }),
+});
+
 export const START_SCREEN_AUDIO_ASSETS = Object.freeze({
   beds: START_AMBIENCE_BEDS,
   industrialEvents: INDUSTRIAL_EVENT_ASSETS,
   psychEvents: PSYCH_EVENT_ASSETS,
+  flashlight: FLASHLIGHT_AUDIO_ASSETS,
 });
 
 export default START_SCREEN_AUDIO_ASSETS;

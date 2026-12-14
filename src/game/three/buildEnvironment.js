@@ -211,7 +211,7 @@ export function buildEnvironment(
   plinthMesh.position.y =
     ENVIRONMENT_DEFAULTS.plinthTopY - ENVIRONMENT_DEFAULTS.plinthThickness * 0.5;
   plinthMesh.castShadow = false;
-  plinthMesh.receiveShadow = false;
+  plinthMesh.receiveShadow = true;
   root.add(plinthMesh);
 
   // -------------------------------------------------------------------------

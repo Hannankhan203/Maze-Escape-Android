@@ -365,14 +365,15 @@ function SettingsViewInner({
 
           <SettingsSliderRow
             title="Sound Effects (SFX)"
-            description="Saved for footsteps, flashlight clicks, hazards, and enemy cues once gameplay audio connects."
+            description="Controls live flashlight toggle clicks now; footsteps, hazards, and enemy cues connect in upcoming phases."
             value={audio.effects}
             min={0}
             max={1}
             step={0.05}
             formatValue={formatPercent}
             onValueChange={(val) => updateSetting('audio', 'effects', val)}
-            scopeTag="Gameplay Pending"
+            scopeTag="Partial Live"
+            scopeActive
             testID="setting-audio-effects"
           />
 

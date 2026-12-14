@@ -223,8 +223,8 @@ function createPlayerMaterials(config) {
 function createPartMesh(name, geometry, material, partMeta = null) {
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = name;
-  mesh.castShadow = false;
-  mesh.receiveShadow = false;
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
   if (partMeta && typeof partMeta === 'object') {
     mesh.userData = {
       ...(mesh.userData || {}),
@@ -637,20 +637,20 @@ export function buildPlayer(options = {}) {
 
     const tpFlareGun = buildFlareGun({
       namePrefix: 'tp-flare-gun',
-      castShadow: false,
-      receiveShadow: false,
+      castShadow: true,
+      receiveShadow: true,
       chamberShellVisible: true,
     });
     const tpWeaponMeshes = [];
     tpFlareGun.root.traverse((node) => {
       if (node && node.isMesh) {
-        node.castShadow = false;
-        node.receiveShadow = false;
+        node.castShadow = true;
+        node.receiveShadow = true;
         node.userData = {
           ...(node.userData || {}),
           presentationPart: 'weapon',
           isTpWeapon: true,
-          baseCastShadow: false,
+          baseCastShadow: true,
           baseVisible: true,
         };
         tpWeaponMeshes.push(node);
@@ -750,8 +750,8 @@ export function buildPlayer(options = {}) {
     const allMeshes = [];
     root.traverse((node) => {
       if (node.isMesh && !node.userData?.isTpWeapon) {
-        node.castShadow = false;
-        node.receiveShadow = false;
+        node.castShadow = true;
+        node.receiveShadow = true;
         node.userData = {
           ...(node.userData || {}),
           baseCastShadow: node.castShadow,

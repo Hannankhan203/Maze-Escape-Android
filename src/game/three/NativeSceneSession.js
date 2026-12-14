@@ -27,7 +27,31 @@ import {
   resolveFlareAmmoCap,
   traceMazeEnvironmentRay,
 } from '../mechanics/flareGunConfig';
-import { resolveHidingCameraPose } from '../mechanics/hidingConfig';
+import {
+  HIDING_SPOT_CONFIG,
+  resolveHidingCameraPose,
+} from '../mechanics/hidingConfig';
+import {
+  DEFAULT_MAX_BATTERY,
+  FLASHLIGHT_DRAIN_RATE_PER_SEC,
+  FLASHLIGHT_FP_POSITION,
+  FLASHLIGHT_FP_TARGET_POSITION,
+  FLASHLIGHT_RECHARGE_RATE_PER_SEC,
+  FLASHLIGHT_SHADOW_SETTINGS,
+  FLASHLIGHT_TP_POSITION,
+  FLASHLIGHT_TP_TARGET_POSITION,
+  HIDING_EXPOSURE_DECAY_RATE,
+  HIDING_LEAK_PROMPT,
+  INITIAL_FLASHLIGHT_ACTIVE,
+  buildFlashlightHudSnapshot,
+  clampBattery,
+  computeFlashlightIntensity,
+  isFlashlightLit,
+  resolveFlashlightShadowMapSize,
+  resolveFlashlightThirdPersonHeight,
+  resolveMaxBattery,
+  shouldPublishFlashlightHudSnapshot,
+} from '../mechanics/flashlightConfig';
 import { CameraRig, THIRD_PERSON_CAMERA_MODES } from './CameraRig';
 import {
   PLAYER_ROTATION_MODES,
@@ -135,6 +159,10 @@ export class NativeSceneSession {
 
     this._onStaminaChange =
       typeof options.onStaminaChange === 'function' ? options.onStaminaChange : null;
+    this._onFlashlightChange =
+      typeof options.onFlashlightChange === 'function'
+        ? options.onFlashlightChange
+        : null;
     this._onWeaponStateChange =
       typeof options.onWeaponStateChange === 'function'
         ? options.onWeaponStateChange
@@ -162,6 +190,8 @@ export class NativeSceneSession {
     this._initialized = false;
     this._initializing = false;
     this._paused = false;
+    this._isGameOver = Boolean(options.isGameOver);
+    this._hasWon = Boolean(options.hasWon);
     this._running = false;
     this._firstFrameReported = false;
     this._rafId = null;
@@ -205,6 +235,47 @@ export class NativeSceneSession {
     this._lastPublishedStamina = null;
     this._lastStaminaPublishMs = 0;
 
+    // Authoritative Player Flashlight ("Character Torch") & battery state
+    this._flashlightActive = INITIAL_FLASHLIGHT_ACTIVE;
+    this._maxBattery = resolveMaxBattery(
+      options.maxBattery ?? DEFAULT_MAX_BATTERY
+    );
+    this._battery = clampBattery(
+      options.initialBattery ?? this._maxBattery,
+      this._maxBattery
+    );
+    this._batteryDrainRate = FLASHLIGHT_DRAIN_RATE_PER_SEC;
+    this._batteryRechargeRate = FLASHLIGHT_RECHARGE_RATE_PER_SEC;
+    this._flashlightHudScratch = buildFlashlightHudSnapshot({
+      active: this._flashlightActive,
+      battery: this._battery,
+      maxBattery: this._maxBattery,
+      isGameOver: this._isGameOver,
+      hasWon: this._hasWon,
+    });
+    this._lastPublishedFlashlight = null;
+    this._lastFlashlightPublishMs = 0;
+    this._flashlightShadowCache = {
+      dirty: true,
+      hasRendered: false,
+      wasVisible: false,
+      hadShadowMap: false,
+      castShadow: false,
+      mapSize: 0,
+      lastLightX: NaN,
+      lastLightY: NaN,
+      lastLightZ: NaN,
+      lastTargetX: NaN,
+      lastTargetY: NaN,
+      lastTargetZ: NaN,
+      lastFov: 0,
+      lastFar: 0,
+      lastFocus: 0,
+      lastCasterCount: 0,
+      lastCasterHash: 0,
+    };
+    this._flashlightShadowCasterScratch = [];
+
     // Authoritative Flare Gun weapon state machine
     this._equippedSlot = WEAPON_SLOTS.EMPTY_HANDS;
     this._weaponState = WEAPON_STATES.EMPTY_HANDS;
@@ -228,6 +299,18 @@ export class NativeSceneSession {
 
     // Special hiding / hazard / arrival / stealth camera & interaction states
     this._hidingInteraction = null;
+    this._hidingExposureState = {
+      active: false,
+      timeHiddenSec: 0,
+      maxDurationSec: 22,
+      warningRatio: 0.72,
+      flashlightExposureRate: 0.45,
+      flashlightDetectRange: 7.5,
+      exposure: 0,
+      warning: false,
+      flashlightLeak: false,
+      compromised: false,
+    };
     this._hazardInteraction = null;
     this._arrivalInteraction = null;
     this._stealthState = null;
@@ -250,7 +333,7 @@ export class NativeSceneSession {
     this._tpWeaponSocketVisible = null;
     this._fpBodyYaw = 0;
     this._fpBodyCatchupActive = false;
-    this._flashlightParentMode = 'tp';
+    this._flashlightParentMode = null;
 
     // Pre-allocated scratch math objects (zero allocations inside frame loop)
     this._eyePosScratch = new THREE.Vector3();
@@ -429,16 +512,20 @@ export class NativeSceneSession {
       this._restorePersistenceSnapshot(this._initialSnapshot);
     }
 
-    // Sync initial presentation, weapon visibility, flashlight, and FOV
+    // Sync initial presentation, weapon visibility, flashlight, shadow settings, and FOV
     this._syncPlayerAnchorToCameraRig();
     this.cameraRig.update(0, { immediate: true });
+    this._syncFlashlightShadowSettings();
     this._applyPresentationAndWeaponSync(0, null);
+    this._applySpotlightLightState(this._elapsedSec);
     this._syncCameraFov(true);
+    this._prewarmFlashlightResources();
 
     this._initialized = true;
     this._initializing = false;
 
     this._publishStaminaHud(true);
+    this._publishFlashlightHud(true, 'init');
     this._publishWeaponHud(true);
     this._publishSpecialCameraState(true);
     return true;
@@ -545,6 +632,16 @@ export class NativeSceneSession {
       }
     }
 
+    if (snapshot.flashlight && typeof snapshot.flashlight === 'object') {
+      const f = snapshot.flashlight;
+      this._maxBattery = resolveMaxBattery(f.maxBattery ?? this._maxBattery);
+      this._battery = clampBattery(
+        f.battery ?? this._maxBattery,
+        this._maxBattery
+      );
+      this._flashlightActive = Boolean(f.active) && this._battery > 0;
+    }
+
     if (snapshot.hiding && snapshot.hiding.active) {
       this.setHidingState(snapshot.hiding);
       if (snapshot.camera && this.cameraRig && !this.cameraRig.isDisposed) {
@@ -562,6 +659,7 @@ export class NativeSceneSession {
       player: this.playerController?.getSnapshot?.() || null,
       camera: this.cameraRig?.getState?.() || null,
       weapon: this.getWeaponState(),
+      flashlight: this.getFlashlightState(),
       hiding: this._hidingInteraction ? { ...this._hidingInteraction } : null,
       stealthState: this._stealthState ? { ...this._stealthState } : null,
     };
@@ -750,6 +848,7 @@ export class NativeSceneSession {
   applyCameraLookDelta(deltaX, deltaY) {
     if (this.isDisposed || this._paused || !this.cameraRig) return;
     this.cameraRig.applyLookDelta(deltaX, deltaY);
+    this._syncFlashlightRig();
   }
 
   setInputSource(ref) {
@@ -807,6 +906,138 @@ export class NativeSceneSession {
     }
   }
 
+  _syncHidingExposureConfig(resolvedHiding) {
+    const exp = this._hidingExposureState;
+    if (!resolvedHiding || !resolvedHiding.active || resolvedHiding.transitionOnly) {
+      this._resetHidingExposureState();
+      return;
+    }
+
+    const spotSpec = resolvedHiding.spotType
+      ? HIDING_SPOT_CONFIG[resolvedHiding.spotType] || null
+      : null;
+
+    const maxDurationSec = Math.max(
+      5,
+      Number.isFinite(resolvedHiding.maxDurationSec)
+        ? resolvedHiding.maxDurationSec
+        : spotSpec?.maxDurationSec || 22
+    );
+    const warningRatio = clamp(
+      Number.isFinite(resolvedHiding.warningRatio)
+        ? resolvedHiding.warningRatio
+        : spotSpec?.warningRatio || 0.72,
+      0.05,
+      0.99
+    );
+    const flashlightExposureRate = Math.max(
+      0.01,
+      Number.isFinite(resolvedHiding.flashlightExposureRate)
+        ? resolvedHiding.flashlightExposureRate
+        : spotSpec?.flashlightExposureRate || 0.45
+    );
+    const flashlightDetectRange = Math.max(
+      0,
+      Number.isFinite(resolvedHiding.flashlightDetectRange)
+        ? resolvedHiding.flashlightDetectRange
+        : spotSpec?.flashlightDetectRange || 7.5
+    );
+
+    const sameSpot =
+      exp.active &&
+      this._hidingInteraction?.spotType === resolvedHiding.spotType;
+
+    exp.active = true;
+    exp.maxDurationSec = maxDurationSec;
+    exp.warningRatio = warningRatio;
+    exp.flashlightExposureRate = flashlightExposureRate;
+    exp.flashlightDetectRange = flashlightDetectRange;
+
+    if (!sameSpot) {
+      exp.timeHiddenSec = 0;
+      exp.exposure = 0;
+      exp.compromised = false;
+    }
+
+    const lit = this._isFlashlightLit();
+    exp.flashlightLeak = lit;
+    exp.warning = Boolean(
+      exp.compromised ||
+        lit ||
+        exp.timeHiddenSec / maxDurationSec >= warningRatio
+    );
+  }
+
+  _resetHidingExposureState() {
+    const exp = this._hidingExposureState;
+    exp.active = false;
+    exp.timeHiddenSec = 0;
+    exp.exposure = 0;
+    exp.warning = false;
+    exp.flashlightLeak = false;
+    exp.compromised = false;
+  }
+
+  _stepHidingExposure(dt) {
+    const exp = this._hidingExposureState;
+    if (
+      !this._hidingInteraction?.active ||
+      this._hidingInteraction.transitionOnly ||
+      this._isGameOver ||
+      this._hasWon
+    ) {
+      if (exp.active) {
+        this._resetHidingExposureState();
+      }
+      return;
+    }
+
+    if (!exp.active) {
+      this._syncHidingExposureConfig(this._hidingInteraction);
+    }
+
+    if (dt > 0) {
+      exp.timeHiddenSec += dt;
+    }
+
+    const maxDur = Math.max(5, exp.maxDurationSec || 22);
+    const timeRatio = exp.timeHiddenSec / maxDur;
+    const flashlightOn = Boolean(
+      this._flashlightActive && this._battery > 0 && !this._isGameOver && !this._hasWon
+    );
+    exp.flashlightLeak = flashlightOn;
+
+    if (flashlightOn) {
+      exp.exposure = Math.min(
+        1,
+        exp.exposure + (exp.flashlightExposureRate || 0.45) * dt
+      );
+    } else {
+      const baselineExposure =
+        timeRatio > exp.warningRatio
+          ? (timeRatio - exp.warningRatio) /
+            Math.max(0.05, 1 - exp.warningRatio)
+          : 0;
+      if (exp.exposure > baselineExposure) {
+        exp.exposure = Math.max(
+          baselineExposure,
+          exp.exposure - dt * HIDING_EXPOSURE_DECAY_RATE
+        );
+      } else {
+        exp.exposure = baselineExposure;
+      }
+    }
+
+    if (exp.exposure >= 1.0 || exp.timeHiddenSec >= maxDur) {
+      exp.compromised = true;
+      exp.exposure = 1.0;
+    }
+
+    exp.warning = Boolean(
+      exp.compromised || exp.flashlightLeak || timeRatio >= exp.warningRatio
+    );
+  }
+
   _buildResolvedStealthState() {
     const manual =
       this._stealthState && typeof this._stealthState === 'object'
@@ -828,6 +1059,42 @@ export class NativeSceneSession {
     );
     const hidingSpotType =
       manual?.hidingSpotType ?? this._hidingInteraction?.spotType ?? null;
+    const exp = this._hidingExposureState;
+    const flashlightExposed = Boolean(
+      isHiding &&
+        (exp.active ? exp.flashlightLeak : this._isFlashlightLit())
+    );
+    const hidingWarning = Boolean(
+      manual && typeof manual.hidingWarning === 'boolean'
+        ? manual.hidingWarning
+        : isHiding && (exp.warning || flashlightExposed)
+    );
+    const hidingFlashlightLeak = Boolean(
+      manual && typeof manual.hidingFlashlightLeak === 'boolean'
+        ? manual.hidingFlashlightLeak
+        : flashlightExposed
+    );
+    const hidingCompromised = Boolean(
+      manual && typeof manual.hidingCompromised === 'boolean'
+        ? manual.hidingCompromised
+        : isHiding && exp.compromised
+    );
+    const hidingExposure = isHiding
+      ? clamp(
+          Number.isFinite(manual?.hidingExposure)
+            ? manual.hidingExposure
+            : exp.exposure,
+          0,
+          1
+        )
+      : 0;
+    const flashlightDetectRange = isHiding
+      ? exp.flashlightDetectRange
+      : 0;
+    const hidingTimeRemainingSec = isHiding
+      ? Math.max(0, (exp.maxDurationSec || 22) - exp.timeHiddenSec)
+      : 0;
+
     if (!manual && !isHiding && !isHazardActive && !hidingSpotType) {
       return null;
     }
@@ -836,10 +1103,19 @@ export class NativeSceneSession {
       isHiding,
       isHazardActive,
       hidingSpotType,
+      hidingExposure,
+      hidingWarning,
+      hidingFlashlightLeak,
+      hidingCompromised,
+      flashlightExposed,
+      flashlightDetectRange,
+      hidingTimeRemainingSec,
+      hidingLeakPrompt: hidingFlashlightLeak ? HIDING_LEAK_PROMPT : null,
     };
   }
 
   getSpecialCameraState() {
+    const stealthState = this._buildResolvedStealthState();
     return {
       isHiding: Boolean(this._hidingInteraction?.active),
       hidingSpotType: this._hidingInteraction?.spotType ?? null,
@@ -858,7 +1134,12 @@ export class NativeSceneSession {
       weaponBlockedReason: this._getWeaponBlockReason(),
       canSwitchCameraMode: this.canSwitchCameraMode(),
       queuedCameraMode: this._queuedCameraMode,
-      stealthState: this._buildResolvedStealthState(),
+      flashlightActive: Boolean(this._flashlightActive),
+      flashlightLit: this._isFlashlightLit(),
+      hidingFlashlightLeak: Boolean(stealthState?.hidingFlashlightLeak),
+      hidingCompromised: Boolean(stealthState?.hidingCompromised),
+      hidingExposure: stealthState?.hidingExposure ?? 0,
+      stealthState,
     };
   }
 
@@ -867,7 +1148,7 @@ export class NativeSceneSession {
     const next = this.getSpecialCameraState();
     const prev = this._lastPublishedSpecialState;
     const stealthKey = next.stealthState
-      ? `${next.stealthState.isHiding ? 1 : 0}:${next.stealthState.isHazardActive ? 1 : 0}:${next.stealthState.hidingSpotType || ''}:${next.stealthState.interactionPrompt || ''}:${next.stealthState.interactionState || ''}`
+      ? `${next.stealthState.isHiding ? 1 : 0}:${next.stealthState.isHazardActive ? 1 : 0}:${next.stealthState.hidingSpotType || ''}:${next.stealthState.interactionPrompt || ''}:${next.stealthState.interactionState || ''}:${next.stealthState.hidingFlashlightLeak ? 1 : 0}:${next.stealthState.hidingWarning ? 1 : 0}:${next.stealthState.hidingCompromised ? 1 : 0}`
       : '';
     const prevStealthKey = prev?._stealthKey || '';
 
@@ -886,6 +1167,8 @@ export class NativeSceneSession {
       prev.weaponBlockedReason !== next.weaponBlockedReason ||
       prev.canSwitchCameraMode !== next.canSwitchCameraMode ||
       prev.queuedCameraMode !== next.queuedCameraMode ||
+      prev.hidingFlashlightLeak !== next.hidingFlashlightLeak ||
+      prev.hidingCompromised !== next.hidingCompromised ||
       stealthKey !== prevStealthKey;
 
     if (!changed) return;
@@ -904,6 +1187,7 @@ export class NativeSceneSession {
       return this.clearHidingState();
     }
 
+    this._syncHidingExposureConfig(resolved);
     this._hidingInteraction = resolved;
 
     if (this.playerController && !this.playerController.isDisposed) {
@@ -932,6 +1216,7 @@ export class NativeSceneSession {
     this._enforceWeaponRestrictions(FLARE_FEEDBACK_TYPES.BLOCKED_HIDING);
     this.cameraRig?.update?.(0, { immediate: Boolean(resolved.snapPlayerToAnchor) });
     this._applyPresentationAndWeaponSync(0, null);
+    this._updateFlashlightShadowCache();
     this._syncCameraFov(true);
     this._publishWeaponHud(true);
     this._publishSpecialCameraState(true);
@@ -981,7 +1266,7 @@ export class NativeSceneSession {
     if (Number.isFinite(fpForwardOffset)) {
       this._hidingInteraction.fpForwardOffset = fpForwardOffset;
     }
-    return Boolean(
+    const updated = Boolean(
       this.cameraRig?.updateHidingPoseHeights?.(
         eyeHeight,
         followHeight,
@@ -995,15 +1280,20 @@ export class NativeSceneSession {
         fpForwardOffset
       )
     );
+    this._syncFlashlightRig();
+    this._updateFlashlightShadowCache();
+    return updated;
   }
 
   clearHidingState() {
     if (this.isDisposed) return null;
     this._hidingInteraction = null;
+    this._resetHidingExposureState();
     this._syncMovementLockToController();
     this.cameraRig?.clearHidingState?.();
     this._flushQueuedCameraMode();
     this._applyPresentationAndWeaponSync(0, null);
+    this._updateFlashlightShadowCache();
     this._syncCameraFov(true);
     this._publishWeaponHud(true);
     this._publishSpecialCameraState(true);
@@ -2149,6 +2439,19 @@ export class NativeSceneSession {
     }
   }
 
+  _setMeshListCastShadow(meshes, enabled) {
+    if (!Array.isArray(meshes)) return;
+    const allow = Boolean(enabled);
+    for (let i = 0; i < meshes.length; i += 1) {
+      const m = meshes[i];
+      if (!m) continue;
+      const nextCast = allow ? Boolean(m.userData?.baseCastShadow ?? true) : false;
+      if (m.castShadow !== nextCast) {
+        m.castShadow = nextCast;
+      }
+    }
+  }
+
   _applyPlayerPresentationState(flags) {
     const playerGroup = this.mazeController?.playerGroup;
     const rig = playerGroup?.userData?.rig || null;
@@ -2170,6 +2473,8 @@ export class NativeSceneSession {
       if (nextMode === PLAYER_PRESENTATION_MODES.FULL) {
         this._fpHeadSeparatedVisible = true;
         this._setMeshListVisible(rig.allMeshes, true);
+        this._setMeshListCastShadow(rig.allMeshes, true);
+        this._setMeshListCastShadow(rig.tpWeaponMeshes, true);
       } else if (nextMode === PLAYER_PRESENTATION_MODES.FP_INTERACTION_ARMS) {
         this._fpHeadSeparatedVisible = false;
         this._setMeshListVisible(rig.torsoMeshes, false);
@@ -2178,10 +2483,14 @@ export class NativeSceneSession {
         this._setMeshListVisible(rig.rearBackpackMeshes, false);
         this._setMeshListVisible(rig.leftArmMeshes, true);
         this._setMeshListVisible(rig.rightArmMeshes, true);
+        this._setMeshListCastShadow(rig.allMeshes, false);
+        this._setMeshListCastShadow(rig.tpWeaponMeshes, false);
       } else {
         this._setMeshListVisible(rig.torsoMeshes, true);
         this._setMeshListVisible(rig.lowerBodyMeshes, true);
         this._setMeshListVisible(rig.rearBackpackMeshes, false);
+        this._setMeshListCastShadow(rig.allMeshes, false);
+        this._setMeshListCastShadow(rig.tpWeaponMeshes, false);
       }
     }
 
@@ -2262,44 +2571,82 @@ export class NativeSceneSession {
     return { showFpRig, showTpWeapon };
   }
 
-  _syncFlashlightRig(flags) {
+  _syncFlashlightRig(flags = null) {
     const controller = this.mazeController;
-    if (!controller || !this.camera || !this.cameraRig) return;
+    if (!controller || !this.camera || !this.cameraRig || this.isDisposed) return;
 
     const { spotlight, spotlightTarget, flashlightRig } = controller;
-    if (!spotlight || !spotlightTarget || !flashlightRig) return;
+    if (!spotlight || !spotlightTarget) return;
 
-    // Flashlight toggle UI is not active on Android yet; keep light disabled while keeping parenting consistent
-    if (spotlight.visible !== false) {
-      spotlight.visible = false;
+    // Keep Three.js SpotLight shaders compiled (never toggle spotlight.visible = false)
+    if (spotlight.visible !== true) {
+      spotlight.visible = true;
     }
 
-    if (flags.isSettledFp) {
-      if (this._flashlightParentMode !== 'fp') {
-        this.camera.add(spotlight);
-        this.camera.add(spotlightTarget);
-        spotlight.position.set(0, -0.05, 0);
-        spotlightTarget.position.set(0, -0.05, -12);
-        this._flashlightParentMode = 'fp';
-      }
-    } else {
-      if (this._flashlightParentMode !== 'tp') {
+    const resolvedFlags = flags || this._resolvePresentationFlags();
+    const useThirdPersonRig = Boolean(resolvedFlags?.effectiveTp && flashlightRig);
+
+    if (useThirdPersonRig) {
+      if (spotlight.parent !== flashlightRig) {
         flashlightRig.add(spotlight);
+      }
+      if (spotlightTarget.parent !== flashlightRig) {
         flashlightRig.add(spotlightTarget);
-        spotlight.position.set(0, 0, 0);
-        spotlightTarget.position.set(0, 0, -12);
-        this._flashlightParentMode = 'tp';
       }
-      const playerPos = this.playerController?.getPosition();
-      if (playerPos) {
-        flashlightRig.position.set(playerPos.x, playerPos.y + 1.35, playerPos.z);
-      }
-      flashlightRig.rotation.set(
-        this.cameraRig.getCameraLookPitch(),
-        this.cameraRig.getCameraLookYaw(),
-        0,
-        'YXZ'
+      this._flashlightParentMode = 'tp';
+
+      const flashlightHeight = resolveFlashlightThirdPersonHeight(
+        this._hidingInteraction
       );
+      const playerPos = this.playerController?.getPosition?.();
+      if (playerPos) {
+        flashlightRig.position.set(
+          playerPos.x,
+          playerPos.y + flashlightHeight,
+          playerPos.z
+        );
+      }
+
+      // Free-Look orbits only the camera around the character; chest beam stays locked to character facing.
+      const lookYaw = this.cameraRig.isFreeLookActive()
+        ? (this.playerController?.yaw ?? 0)
+        : this.cameraRig.getCameraLookYaw();
+      const lookPitch = this.cameraRig.isFreeLookActive()
+        ? 0
+        : this.cameraRig.getCameraLookPitch();
+      flashlightRig.rotation.set(lookPitch, lookYaw, 0, 'YXZ');
+
+      spotlight.position.set(
+        FLASHLIGHT_TP_POSITION.x,
+        FLASHLIGHT_TP_POSITION.y,
+        FLASHLIGHT_TP_POSITION.z
+      );
+      spotlightTarget.position.set(
+        FLASHLIGHT_TP_TARGET_POSITION.x,
+        FLASHLIGHT_TP_TARGET_POSITION.y,
+        FLASHLIGHT_TP_TARGET_POSITION.z
+      );
+      flashlightRig.updateMatrixWorld(true);
+    } else if (this.camera) {
+      if (spotlight.parent !== this.camera) {
+        this.camera.add(spotlight);
+      }
+      if (spotlightTarget.parent !== this.camera) {
+        this.camera.add(spotlightTarget);
+      }
+      this._flashlightParentMode = 'fp';
+
+      spotlight.position.set(
+        FLASHLIGHT_FP_POSITION.x,
+        FLASHLIGHT_FP_POSITION.y,
+        FLASHLIGHT_FP_POSITION.z
+      );
+      spotlightTarget.position.set(
+        FLASHLIGHT_FP_TARGET_POSITION.x,
+        FLASHLIGHT_FP_TARGET_POSITION.y,
+        FLASHLIGHT_FP_TARGET_POSITION.z
+      );
+      this.camera.updateMatrixWorld(true);
     }
   }
 
@@ -2443,6 +2790,567 @@ export class NativeSceneSession {
   }
 
   // =========================================================================
+  // Character Torch / Dynamic SpotLight, Shadows, Battery & Flicker
+  // =========================================================================
+
+  _areSpotlightShadowsEnabled() {
+    return Boolean(
+      this.renderer?.shadowMap?.enabled &&
+        this._renderConfig?.renderer?.shadowsEnabled &&
+        this._renderConfig?.shadows?.enabled &&
+        this._renderConfig?.presetId !== 'performance'
+    );
+  }
+
+  _isFlashlightLit() {
+    const spot = this.mazeController?.spotlight;
+    return Boolean(
+      isFlashlightLit({
+        active: this._flashlightActive,
+        battery: this._battery,
+        isGameOver: this._isGameOver,
+        hasWon: this._hasWon,
+      }) &&
+        spot &&
+        spot.intensity > 0
+    );
+  }
+
+  _applySpotlightLightState(elapsedSec = this._elapsedSec) {
+    const spot = this.mazeController?.spotlight;
+    if (!spot) return 0;
+    if (spot.visible !== true) {
+      spot.visible = true;
+    }
+    const nextIntensity = computeFlashlightIntensity({
+      active: this._flashlightActive,
+      battery: this._battery,
+      elapsedSec,
+      isGameOver: this._isGameOver,
+      hasWon: this._hasWon,
+    });
+    spot.intensity = nextIntensity;
+    return nextIntensity;
+  }
+
+  _collectDynamicShadowCasters() {
+    const list = this._flashlightShadowCasterScratch;
+    list.length = 0;
+    const playerGroup = this.mazeController?.playerGroup;
+    if (
+      playerGroup &&
+      playerGroup.visible &&
+      this._playerPresentationMode === PLAYER_PRESENTATION_MODES.FULL
+    ) {
+      list.push({
+        x: playerGroup.position.x,
+        y: playerGroup.position.y,
+        z: playerGroup.position.z,
+        ry: playerGroup.rotation.y,
+      });
+    }
+    return list;
+  }
+
+  invalidateFlashlightShadow(options = {}) {
+    if (!this._flashlightShadowCache) return;
+    this._flashlightShadowCache.dirty = true;
+    if (options?.resetFirstRender) {
+      this._flashlightShadowCache.hasRendered = false;
+    }
+    const spot = this.mazeController?.spotlight;
+    if (spot?.shadow) {
+      if (
+        spot.castShadow &&
+        (this._isFlashlightLit() || Boolean(options?.forceNeedsUpdate))
+      ) {
+        spot.shadow.needsUpdate = true;
+      } else {
+        spot.shadow.needsUpdate = false;
+      }
+    }
+  }
+
+  _syncFlashlightShadowSettings() {
+    const spot = this.mazeController?.spotlight;
+    if (!spot) return;
+
+    const shadowsEnabled = this._areSpotlightShadowsEnabled();
+    const wasEnabled = Boolean(spot.castShadow);
+    spot.castShadow = shadowsEnabled;
+
+    if (!spot.shadow) return;
+
+    spot.shadow.autoUpdate = FLASHLIGHT_SHADOW_SETTINGS.autoUpdate;
+    const targetSize = resolveFlashlightShadowMapSize(
+      this._renderConfig?.presetId
+    );
+    let mapResized = false;
+
+    if (
+      spot.shadow.mapSize &&
+      (spot.shadow.mapSize.width !== targetSize ||
+        spot.shadow.mapSize.height !== targetSize)
+    ) {
+      spot.shadow.mapSize.set(targetSize, targetSize);
+      mapResized = true;
+      if (spot.shadow.map) {
+        try {
+          spot.shadow.map.dispose?.();
+        } catch {
+          // Ignore shadow map resize disposal error.
+        }
+        spot.shadow.map = null;
+      }
+      if (this._flashlightShadowCache) {
+        this._flashlightShadowCache.hadShadowMap = false;
+      }
+    }
+
+    spot.shadow.focus = FLASHLIGHT_SHADOW_SETTINGS.focus;
+    if (spot.shadow.camera) {
+      spot.shadow.camera.near = FLASHLIGHT_SHADOW_SETTINGS.near;
+      spot.shadow.camera.far = FLASHLIGHT_SHADOW_SETTINGS.far;
+      spot.shadow.camera.fov = FLASHLIGHT_SHADOW_SETTINGS.fov;
+      spot.shadow.camera.updateProjectionMatrix?.();
+    }
+    spot.shadow.bias = FLASHLIGHT_SHADOW_SETTINGS.bias;
+    spot.shadow.normalBias = FLASHLIGHT_SHADOW_SETTINGS.normalBias;
+    spot.shadow.radius = FLASHLIGHT_SHADOW_SETTINGS.radius;
+
+    if (!shadowsEnabled) {
+      spot.shadow.needsUpdate = false;
+      if (this._flashlightShadowCache) {
+        this._flashlightShadowCache.castShadow = false;
+        this._flashlightShadowCache.mapSize = targetSize;
+        this._flashlightShadowCache.dirty = true;
+      }
+    } else if (
+      !wasEnabled ||
+      mapResized ||
+      !this._flashlightShadowCache?.hasRendered ||
+      this._flashlightShadowCache?.mapSize !== targetSize
+    ) {
+      this.invalidateFlashlightShadow({ resetFirstRender: true });
+      if (this._flashlightShadowCache) {
+        this._flashlightShadowCache.castShadow = true;
+        this._flashlightShadowCache.mapSize = targetSize;
+      }
+    }
+  }
+
+  _updateFlashlightShadowCache() {
+    const cache = this._flashlightShadowCache;
+    const spot = this.mazeController?.spotlight;
+    const target = this.mazeController?.spotlightTarget;
+    if (!cache || !spot || !spot.shadow) return false;
+
+    if (!spot.visible) {
+      spot.visible = true;
+    }
+
+    const shadow = spot.shadow;
+    const shadowMapEnabled = this.renderer?.shadowMap
+      ? Boolean(this.renderer.shadowMap.enabled)
+      : false;
+    const isLit = this._isFlashlightLit();
+    const isShadowActive = Boolean(
+      spot.visible && spot.castShadow && shadowMapEnabled && isLit
+    );
+
+    if (!isShadowActive) {
+      shadow.needsUpdate = false;
+      cache.wasVisible = false;
+      return false;
+    }
+
+    if (shadow.map) {
+      cache.hadShadowMap = true;
+    }
+
+    spot.updateMatrixWorld?.(true);
+    target?.updateMatrixWorld?.(true);
+
+    const lm = spot.matrixWorld.elements;
+    const lx = lm[12];
+    const ly = lm[13];
+    const lz = lm[14];
+
+    let tx = lx;
+    let ty = ly;
+    let tz = lz - 12;
+    if (target) {
+      const tm = target.matrixWorld.elements;
+      tx = tm[12];
+      ty = tm[13];
+      tz = tm[14];
+    }
+
+    let dx = tx - lx;
+    let dy = ty - ly;
+    let dz = tz - lz;
+    const dirLen = Math.hypot(dx, dy, dz);
+    if (dirLen > 1e-6) {
+      dx /= dirLen;
+      dy /= dirLen;
+      dz /= dirLen;
+    } else {
+      dx = 0;
+      dy = 0;
+      dz = -1;
+    }
+
+    const casters = this._collectDynamicShadowCasters();
+    const shadowCam = shadow.camera;
+    const maxRange =
+      (shadowCam?.far || FLASHLIGHT_SHADOW_SETTINGS.far) +
+      FLASHLIGHT_SHADOW_SETTINGS.dynamicCasterRangePadding;
+    const maxRangeSq = maxRange * maxRange;
+    let relevantCount = 0;
+    let sigHash = 0;
+
+    if (casters && casters.length > 0) {
+      for (let i = 0; i < casters.length; i += 1) {
+        const c = casters[i];
+        if (!c) continue;
+        const vx = c.x - lx;
+        const vy = (c.y || 0) + 0.9 - ly;
+        const vz = c.z - lz;
+        const distSq = vx * vx + vy * vy + vz * vz;
+        if (distSq > maxRangeSq) continue;
+        if (distSq > FLASHLIGHT_SHADOW_SETTINGS.closeCasterDistSq) {
+          const forwardDot = vx * dx + vy * dy + vz * dz;
+          if (
+            forwardDot <
+            FLASHLIGHT_SHADOW_SETTINGS.coneForwardDotThreshold * Math.sqrt(distSq)
+          ) {
+            continue;
+          }
+        }
+        relevantCount += 1;
+        const qx = Math.round(c.x * 32);
+        const qy = Math.round((c.y || 0) * 32);
+        const qz = Math.round(c.z * 32);
+        const qr = Math.round((c.ry || 0) * 16);
+        sigHash =
+          (sigHash +
+            ((qx * 73856093) ^
+              (qy * 19349663) ^
+              (qz * 83492791) ^
+              (qr * 49979687))) |
+          0;
+      }
+    }
+
+    const lightDeltaSq = Number.isFinite(cache.lastLightX)
+      ? (lx - cache.lastLightX) * (lx - cache.lastLightX) +
+        (ly - cache.lastLightY) * (ly - cache.lastLightY) +
+        (lz - cache.lastLightZ) * (lz - cache.lastLightZ)
+      : Infinity;
+    const targetDeltaSq = Number.isFinite(cache.lastTargetX)
+      ? (tx - cache.lastTargetX) * (tx - cache.lastTargetX) +
+        (ty - cache.lastTargetY) * (ty - cache.lastTargetY) +
+        (tz - cache.lastTargetZ) * (tz - cache.lastTargetZ)
+      : Infinity;
+
+    const poseChanged =
+      lightDeltaSq >= FLASHLIGHT_SHADOW_SETTINGS.poseDeltaSqThreshold ||
+      targetDeltaSq >= FLASHLIGHT_SHADOW_SETTINGS.poseDeltaSqThreshold;
+    const fov = shadowCam?.fov || 0;
+    const far = shadowCam?.far || 0;
+    const focus = shadow.focus || 0;
+    const cameraChanged =
+      fov !== cache.lastFov || far !== cache.lastFar || focus !== cache.lastFocus;
+    const castersDirty =
+      (relevantCount > 0 &&
+        (relevantCount !== cache.lastCasterCount ||
+          sigHash !== cache.lastCasterHash)) ||
+      (relevantCount === 0 && cache.lastCasterCount > 0);
+    const mapRecreatedNeeded = cache.hadShadowMap && !shadow.map;
+
+    const needsInvalidation =
+      cache.dirty ||
+      !cache.hasRendered ||
+      !cache.wasVisible ||
+      mapRecreatedNeeded ||
+      poseChanged ||
+      cameraChanged ||
+      castersDirty;
+
+    if (needsInvalidation) {
+      shadow.needsUpdate = true;
+      cache.dirty = false;
+      cache.hasRendered = true;
+      cache.lastLightX = lx;
+      cache.lastLightY = ly;
+      cache.lastLightZ = lz;
+      cache.lastTargetX = tx;
+      cache.lastTargetY = ty;
+      cache.lastTargetZ = tz;
+      cache.lastFov = fov;
+      cache.lastFar = far;
+      cache.lastFocus = focus;
+      cache.lastCasterCount = relevantCount;
+      cache.lastCasterHash = sigHash;
+    }
+
+    cache.wasVisible = true;
+    return needsInvalidation;
+  }
+
+  _prewarmFlashlightResources() {
+    if (this.isDisposed || !this.scene || !this.camera || !this.mazeController) {
+      return false;
+    }
+
+    this._syncFlashlightRig();
+    this._applySpotlightLightState(this._elapsedSec);
+    this.scene.updateMatrixWorld?.(true);
+
+    const spot = this.mazeController.spotlight;
+    const isLit = isFlashlightLit({
+      active: this._flashlightActive,
+      battery: this._battery,
+      isGameOver: this._isGameOver,
+      hasWon: this._hasWon,
+    });
+
+    if (this.renderer && typeof this.renderer.compile === 'function') {
+      const playerGroup = this.mazeController.playerGroup;
+      const prevPlayerVisible = playerGroup ? playerGroup.visible : false;
+      const tpGunRoot = playerGroup?.userData?.rig?.flareGun?.root || null;
+      const prevTpGunVisible = tpGunRoot ? tpGunRoot.visible : false;
+      const fpRigRoot = this.mazeController.fpWeaponRig?.root || null;
+      const prevFpRigVisible = fpRigRoot ? fpRigRoot.visible : false;
+
+      if (playerGroup) playerGroup.visible = true;
+      if (tpGunRoot) tpGunRoot.visible = true;
+      if (fpRigRoot) fpRigRoot.visible = true;
+
+      try {
+        this.renderer.compile(this.scene, this.camera);
+      } catch {
+        // Ignore shader compile errors on restricted GL contexts.
+      } finally {
+        if (playerGroup) playerGroup.visible = prevPlayerVisible;
+        if (tpGunRoot) tpGunRoot.visible = prevTpGunVisible;
+        if (fpRigRoot) fpRigRoot.visible = prevFpRigVisible;
+      }
+    }
+
+    const shadowsEnabled = Boolean(
+      this.renderer?.shadowMap?.enabled && spot?.castShadow && spot?.shadow
+    );
+    if (shadowsEnabled && typeof this.renderer.render === 'function') {
+      const shadow = spot.shadow;
+      const prevIntensity = spot.intensity;
+      const prevNeedsUpdate = Boolean(shadow.needsUpdate);
+      spot.visible = true;
+      spot.intensity = isLit ? prevIntensity : 0;
+      shadow.needsUpdate = true;
+      if (this.renderer.shadowMap) {
+        this.renderer.shadowMap.needsUpdate = true;
+      }
+      try {
+        this.renderer.render(this.scene, this.camera);
+      } catch {
+        // Ignore shadow prewarm render errors.
+      } finally {
+        spot.visible = true;
+        spot.intensity = isLit ? prevIntensity : 0;
+        if (this._flashlightShadowCache) {
+          this._flashlightShadowCache.hadShadowMap = Boolean(shadow.map);
+          this._flashlightShadowCache.hasRendered = Boolean(shadow.map);
+          if (!isLit) {
+            shadow.needsUpdate = false;
+            this._flashlightShadowCache.wasVisible = false;
+            this._flashlightShadowCache.dirty = true;
+          } else {
+            shadow.needsUpdate = prevNeedsUpdate;
+            this._flashlightShadowCache.wasVisible = true;
+          }
+        } else if (!isLit) {
+          shadow.needsUpdate = false;
+        }
+      }
+    } else {
+      this._updateFlashlightShadowCache();
+    }
+
+    return true;
+  }
+
+  _stepFlashlightAndBattery(dt) {
+    if (this._flashlightActive && !this._isGameOver && !this._hasWon) {
+      this._battery = Math.max(
+        0,
+        this._battery - this._batteryDrainRate * dt
+      );
+      if (this._battery <= 0) {
+        this._flashlightActive = false;
+        this._applySpotlightLightState(this._elapsedSec);
+        this._updateFlashlightShadowCache();
+        this._publishFlashlightHud(true, 'depleted');
+        this._publishSpecialCameraState(false);
+        return;
+      }
+    } else if (!this._flashlightActive && !this._isGameOver && !this._hasWon) {
+      this._battery = Math.min(
+        this._maxBattery,
+        this._battery + this._batteryRechargeRate * dt
+      );
+    }
+
+    this._applySpotlightLightState(this._elapsedSec);
+  }
+
+  toggleFlashlight() {
+    if (
+      this.isDisposed ||
+      !this._initialized ||
+      this._paused ||
+      this._isGameOver ||
+      this._hasWon ||
+      this._arrivalInteraction?.active
+    ) {
+      return false;
+    }
+
+    if (!this._flashlightActive && this._battery <= 0) {
+      return false;
+    }
+
+    this._flashlightActive = !this._flashlightActive;
+    this._syncFlashlightRig();
+    this._applySpotlightLightState(this._elapsedSec);
+    this._updateFlashlightShadowCache();
+    this._publishFlashlightHud(true, 'manual');
+    this._publishSpecialCameraState(false);
+
+    return this._flashlightActive;
+  }
+
+  setFlashlightActive(nextActive, options = {}) {
+    if (this.isDisposed) return false;
+    const requested = Boolean(nextActive);
+    const resolved =
+      requested && !this._isGameOver && !this._hasWon && this._battery > 0;
+    const changed = this._flashlightActive !== resolved;
+    this._flashlightActive = resolved;
+
+    if (this._initialized) {
+      this._syncFlashlightRig();
+      this._applySpotlightLightState(this._elapsedSec);
+      this._updateFlashlightShadowCache();
+      if (changed || options?.forcePublish) {
+        this._publishFlashlightHud(true, options?.reason || 'sync');
+        this._publishSpecialCameraState(false);
+      }
+    }
+    return this._flashlightActive;
+  }
+
+  setBattery(nextBattery, options = {}) {
+    if (this.isDisposed) return this._battery;
+    const raw = Number(nextBattery);
+    const clamped = Number.isFinite(raw)
+      ? clampBattery(raw, this._maxBattery)
+      : this._battery;
+    this._battery = clamped;
+
+    let depleted = false;
+    if (this._battery <= 0 && this._flashlightActive) {
+      this._flashlightActive = false;
+      depleted = true;
+    }
+
+    if (this._initialized) {
+      this._applySpotlightLightState(this._elapsedSec);
+      this._updateFlashlightShadowCache();
+      this._publishFlashlightHud(
+        true,
+        depleted ? 'depleted' : options?.reason || 'restore'
+      );
+      this._publishSpecialCameraState(false);
+    }
+    return this._battery;
+  }
+
+  restoreBattery(amount, options = {}) {
+    if (this.isDisposed) return this._battery;
+    const delta = Math.max(0, Number(amount) || 0);
+    return this.setBattery(this._battery + delta, {
+      ...options,
+      reason: options?.reason || 'pickup',
+    });
+  }
+
+  getFlashlightState() {
+    return {
+      active: Boolean(this._flashlightActive),
+      battery: this._battery,
+      maxBattery: this._maxBattery,
+      isLit: this._isFlashlightLit(),
+    };
+  }
+
+  setTerminalGameState({ isGameOver = undefined, hasWon = undefined } = {}) {
+    if (this.isDisposed) return;
+    if (typeof isGameOver === 'boolean') {
+      this._isGameOver = isGameOver;
+    }
+    if (typeof hasWon === 'boolean') {
+      this._hasWon = hasWon;
+    }
+    if ((this._isGameOver || this._hasWon) && this._flashlightActive) {
+      this._flashlightActive = false;
+    }
+    if (this._initialized) {
+      this._applySpotlightLightState(this._elapsedSec);
+      this._updateFlashlightShadowCache();
+      this._publishFlashlightHud(true, 'terminal');
+      this._publishSpecialCameraState(false);
+    }
+  }
+
+  _publishFlashlightHud(force = false, reason = null) {
+    if (this.isDisposed || !this._onFlashlightChange) {
+      return;
+    }
+    const snap = buildFlashlightHudSnapshot(
+      {
+        active: this._flashlightActive,
+        battery: this._battery,
+        maxBattery: this._maxBattery,
+        isGameOver: this._isGameOver,
+        hasWon: this._hasWon,
+        reason,
+      },
+      this._maxBattery,
+      this._flashlightHudScratch
+    );
+    const nowMs = nowMilliseconds();
+    if (
+      force ||
+      shouldPublishFlashlightHudSnapshot(
+        this._lastPublishedFlashlight,
+        snap,
+        nowMs,
+        this._lastFlashlightPublishMs
+      )
+    ) {
+      const copy = { ...snap };
+      this._lastPublishedFlashlight = copy;
+      this._lastFlashlightPublishMs = nowMs;
+      try {
+        this._onFlashlightChange(copy);
+      } catch {
+        // Isolate HUD listener errors from frame loop.
+      }
+    }
+  }
+
+  // =========================================================================
   // Frame Loop, Lifecycle, Resize, Config Updates & Disposal
   // =========================================================================
 
@@ -2504,8 +3412,10 @@ export class NativeSceneSession {
     // 0. Flush any queued camera perspective toggle once transitions/locks finish
     this._flushQueuedCameraMode();
 
-    // 1. Advance weapon state machine (draw, holster, reload, cooldown, recoil, ADS)
+    // 1. Advance weapon state machine & flashlight battery/flicker + hiding cover leak
     this._stepWeaponState(dt);
+    this._stepFlashlightAndBattery(dt);
+    this._stepHidingExposure(dt);
 
     // 2. Step movement via camera-relative horizontal basis (respecting special state movement locks)
     const input = this._readEffectiveMovementInput();
@@ -2518,6 +3428,8 @@ export class NativeSceneSession {
     this._syncPlayerAnchorToCameraRig();
     this._applyPresentationAndWeaponSync(dt, moveResult);
     this.cameraRig.update(dt);
+    this._syncFlashlightRig();
+    this._updateFlashlightShadowCache();
 
     // 4. Update FOV for ADS zoom without mutating base FOV
     this._syncCameraFov(false);
@@ -2534,6 +3446,7 @@ export class NativeSceneSession {
 
     // 6. Publish throttled HUD & special camera state snapshots
     this._publishStaminaHud(false);
+    this._publishFlashlightHud(false);
     this._publishWeaponHud(false);
     this._publishSpecialCameraState(false);
   }
@@ -2542,6 +3455,7 @@ export class NativeSceneSession {
     if (this.isDisposed || !this.renderer || !this.scene || !this.camera) {
       return;
     }
+    this._updateFlashlightShadowCache();
     this.renderer.render(this.scene, this.camera);
     this.rendererAdapter?.presentFrame?.();
 
@@ -2647,8 +3561,28 @@ export class NativeSceneSession {
       }
     }
 
+    const prevShadowsEnabled = Boolean(this.renderer?.shadowMap?.enabled);
+    const nextShadowsEnabled = Boolean(nextConfig.renderer.shadowsEnabled);
+    if (this.renderer?.shadowMap) {
+      this.renderer.shadowMap.enabled = nextShadowsEnabled;
+      this.renderer.shadowMap.type = THREE.PCFShadowMap;
+      if (prevShadowsEnabled !== nextShadowsEnabled) {
+        this.renderer.shadowMap.needsUpdate = true;
+      }
+    }
+
     if (this.mazeController) {
       this.mazeController.applyConfig(nextConfig, { renderer: this.renderer });
+      this._syncFlashlightShadowSettings();
+      if (
+        nextShadowsEnabled &&
+        !prevShadowsEnabled &&
+        this._initialized &&
+        this.mazeController.spotlight?.castShadow &&
+        !this.mazeController.spotlight?.shadow?.map
+      ) {
+        this._prewarmFlashlightResources();
+      }
     }
 
     if (this.rendererAdapter && prevPreset !== nextConfig.presetId) {
@@ -2743,11 +3677,17 @@ export class NativeSceneSession {
 
     this._movementInputSourceRef = null;
     this._hidingInteraction = null;
+    this._resetHidingExposureState();
     this._hazardInteraction = null;
     this._arrivalInteraction = null;
     this._stealthState = null;
     this._queuedCameraMode = null;
     this._lastPublishedSpecialState = null;
+    this._lastPublishedFlashlight = null;
+    this._flashlightShadowCache = null;
+    this._flashlightShadowCasterScratch.length = 0;
+    this._onFlashlightChange = null;
+    this._flashlightParentMode = null;
     this._onStaminaChange = null;
     this._onWeaponStateChange = null;
     this._onWeaponFeedback = null;

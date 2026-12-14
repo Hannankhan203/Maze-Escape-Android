@@ -166,8 +166,8 @@ export const RENDER_QUALITY_PRESETS = Object.freeze({
     antialias: true,
     msaaSamples: 2,
     shadows: Object.freeze({
-      enabled: false,
-      futureMapSize: 1024,
+      enabled: true,
+      futureMapSize: 512,
     }),
     textures: Object.freeze({
       tier: 'medium',
@@ -210,7 +210,7 @@ export const RENDER_QUALITY_PRESETS = Object.freeze({
     antialias: true,
     msaaSamples: 4,
     shadows: Object.freeze({
-      enabled: false,
+      enabled: true,
       futureMapSize: 1024,
     }),
     textures: Object.freeze({
@@ -419,7 +419,7 @@ export function resolveRenderConfig(options = {}) {
     renderer: Object.freeze({
       ...RENDERER_DEFAULTS,
       antialias: rawAntialias,
-      shadowsEnabled: false,
+      shadowsEnabled: Boolean(preset.shadows.enabled),
     }),
     camera: Object.freeze({
       ...CAMERA_DEFAULTS,
