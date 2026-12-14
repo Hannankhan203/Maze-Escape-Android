@@ -1,63 +1,48 @@
 /**
  * Safe haptic feedback helpers for collectible pickups, keycards, gate unlock,
- * and manual consumable activations on Android & iOS via `expo-haptics`.
+ * manual ability activations, and rejected interactions on Android & iOS via
+ * React Native's built-in `Vibration` API (no extra native packages required).
  *
- * Gracefully degrades to a no-op on web or devices without haptic engines.
+ * Gracefully degrades to a no-op on web or devices without vibration support.
  */
 
-import { Platform } from 'react-native';
-import * as Haptics from 'expo-haptics';
+import { Platform, Vibration } from 'react-native';
 
 function isHapticsSupported(enabled = true) {
   if (!enabled) return false;
-  return Platform.OS === 'android' || Platform.OS === 'ios';
+  if (Platform.OS !== 'android' && Platform.OS !== 'ios') return false;
+  return typeof Vibration?.vibrate === 'function';
+}
+
+function safeVibrate(pattern) {
+  try {
+    Vibration.vibrate(pattern);
+  } catch {
+    // Ignore haptic / permission failures cleanly.
+  }
 }
 
 export function triggerPickupHaptic(enabled = true) {
   if (!isHapticsSupported(enabled)) return;
-  try {
-    Haptics.impactAsync?.(Haptics.ImpactFeedbackStyle.Light)?.catch?.(() => {});
-  } catch {
-    // Ignore haptic failures.
-  }
+  safeVibrate(18);
 }
 
 export function triggerKeycardHaptic(enabled = true) {
   if (!isHapticsSupported(enabled)) return;
-  try {
-    Haptics.impactAsync?.(Haptics.ImpactFeedbackStyle.Medium)?.catch?.(() => {});
-  } catch {
-    // Ignore haptic failures.
-  }
+  safeVibrate(32);
 }
 
 export function triggerGateUnlockHaptic(enabled = true) {
   if (!isHapticsSupported(enabled)) return;
-  try {
-    Haptics.notificationAsync?.(
-      Haptics.NotificationFeedbackType.Success
-    )?.catch?.(() => {});
-  } catch {
-    // Ignore haptic failures.
-  }
+  safeVibrate([0, 28, 45, 55]);
 }
 
 export function triggerAbilityHaptic(enabled = true) {
   if (!isHapticsSupported(enabled)) return;
-  try {
-    Haptics.impactAsync?.(Haptics.ImpactFeedbackStyle.Medium)?.catch?.(() => {});
-  } catch {
-    // Ignore haptic failures.
-  }
+  safeVibrate(28);
 }
 
 export function triggerRejectedHaptic(enabled = true) {
   if (!isHapticsSupported(enabled)) return;
-  try {
-    Haptics.notificationAsync?.(
-      Haptics.NotificationFeedbackType.Warning
-    )?.catch?.(() => {});
-  } catch {
-    // Ignore haptic failures.
-  }
+  safeVibrate([0, 22, 35, 22]);
 }

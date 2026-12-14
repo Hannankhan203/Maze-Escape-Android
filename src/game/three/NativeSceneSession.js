@@ -276,7 +276,9 @@ export class NativeSceneSession {
     this._currPlayerPosScratch = { x: 0, y: 0, z: 0 };
     this._lastEmittedCellKey = null;
     this._lastRejectedNotifyById = new Map();
+    this._rejectedProximityById = new Map();
     this._pendingPickupAtById = new Map();
+    this._inLockedExitZone = false;
     this._lastLockedExitAttemptMs = 0;
     const initMaze = this.mazeSceneData?.maze ?? null;
     this._gameplayState = {
@@ -3476,6 +3478,8 @@ export class NativeSceneSession {
     if (options.isReset) {
       this._pendingPickupAtById.clear();
       this._lastRejectedNotifyById.clear();
+      this._rejectedProximityById.clear();
+      this._inLockedExitZone = false;
       this._lastLockedExitAttemptMs = 0;
     } else {
       if (Array.isArray(nextState.items)) {
@@ -3555,11 +3559,29 @@ export class NativeSceneSession {
     return this.mazeController.spawnEchoPulse?.(pos, options) || null;
   }
 
-  _emitPickupRejected(entry, reason, nowMs) {
+  _emitPickupRejected(entry, reason, nowMs, contact = null) {
     if (!this._onPickupRejected || !entry) return;
     const key = entry.id || `${entry.type}-${reason}`;
+    const existingProximity = entry.id
+      ? this._rejectedProximityById.get(entry.id)
+      : null;
+    if (existingProximity && existingProximity.reason === reason) {
+      return;
+    }
     const lastMs = this._lastRejectedNotifyById.get(key) || 0;
     if (nowMs - lastMs < 1100) return;
+
+    const pickupRadius =
+      Number.isFinite(contact?.combinedRadius) && contact.combinedRadius > 0
+        ? contact.combinedRadius
+        : 0.9;
+    const clearRadius = pickupRadius + 0.4;
+    if (entry.id) {
+      this._rejectedProximityById.set(entry.id, {
+        reason,
+        clearDistSq: clearRadius * clearRadius,
+      });
+    }
     this._lastRejectedNotifyById.set(key, nowMs);
     try {
       this._onPickupRejected({ reason, item: entry });
@@ -3583,12 +3605,12 @@ export class NativeSceneSession {
       const hp = this._gameplayState.health ?? 100;
       const maxHp = this._gameplayState.maxHealth ?? 100;
       if (hp >= maxHp - 1e-4) {
-        this._emitPickupRejected(entry, 'health_full', nowMs);
+        this._emitPickupRejected(entry, 'health_full', nowMs, contact);
         return;
       }
     } else if (entry.type === COLLECTIBLE_TYPES.ENERGY_CELL) {
       if (this._battery >= this._maxBattery - 1e-4) {
-        this._emitPickupRejected(entry, 'battery_full', nowMs);
+        this._emitPickupRejected(entry, 'battery_full', nowMs, contact);
         return;
       }
       const restorePct = Number.isFinite(entry.restorePercent)
@@ -3598,7 +3620,7 @@ export class NativeSceneSession {
       this.restoreBattery(amount, { reason: 'pickup' });
     } else if (entry.type === COLLECTIBLE_TYPES.FLARE_AMMO) {
       if (this._flareAmmo >= this._maxFlareAmmo) {
-        this._emitPickupRejected(entry, 'flare_ammo_full', nowMs);
+        this._emitPickupRejected(entry, 'flare_ammo_full', nowMs, contact);
         return;
       }
       const reward = Number.isFinite(entry.ammoAmount) ? entry.ammoAmount : 2;
@@ -3607,6 +3629,9 @@ export class NativeSceneSession {
       this._publishWeaponHud(true);
     }
 
+    if (entry.id) {
+      this._rejectedProximityById.delete(entry.id);
+    }
     this._pendingPickupAtById.set(entry.id, nowMs);
     if (this._onCollectiblePickup) {
       const enrichedContact =
@@ -3657,6 +3682,21 @@ export class NativeSceneSession {
       !this._paused && !this._isGameOver && !this._hasWon && currPos
     );
 
+    if (currPos && this._rejectedProximityById.size > 0) {
+      for (const [id, rec] of this._rejectedProximityById.entries()) {
+        const itemEntry = cm?.items?.get(id);
+        if (!itemEntry || !itemEntry.worldPos) {
+          this._rejectedProximityById.delete(id);
+          continue;
+        }
+        const dx = currPos.x - itemEntry.worldPos.x;
+        const dz = currPos.z - itemEntry.worldPos.z;
+        if (dx * dx + dz * dz > rec.clearDistSq) {
+          this._rejectedProximityById.delete(id);
+        }
+      }
+    }
+
     if (cm && !cm.isDisposed) {
       cm.update(
         dt,
@@ -3669,6 +3709,7 @@ export class NativeSceneSession {
           evaluatePickups: canEvaluateGameplay,
           playerRadius: this.playerController?.config?.radius,
           playerHeight: DEFAULT_PLAYER_MODEL_CONFIG.height,
+          qualityPreset: this._renderConfig.presetId,
         }
       );
     }
@@ -3691,18 +3732,26 @@ export class NativeSceneSession {
       }
     }
 
-    if (
+    const isAtExitCell = Boolean(
       canEvaluateGameplay &&
-      maze.exit &&
-      cell.row === maze.exit.row &&
-      cell.col === maze.exit.col
+        maze.exit &&
+        cell.row === maze.exit.row &&
+        cell.col === maze.exit.col
+    );
+
+    if (!isAtExitCell) {
+      this._inLockedExitZone = false;
+      return;
+    }
+
+    if (
+      this._gameplayState.objectivesEnabled &&
+      this._gameplayState.isExitLocked
     ) {
-      if (
-        this._gameplayState.objectivesEnabled &&
-        this._gameplayState.isExitLocked
-      ) {
+      if (!this._inLockedExitZone) {
+        this._inLockedExitZone = true;
         const nowMs = nowMilliseconds();
-        if (nowMs - this._lastLockedExitAttemptMs >= 1400) {
+        if (nowMs - this._lastLockedExitAttemptMs >= 900) {
           this._lastLockedExitAttemptMs = nowMs;
           if (this._onLockedExitAttempt) {
             try {
@@ -3712,7 +3761,10 @@ export class NativeSceneSession {
             }
           }
         }
-      } else if (this._onExitReached) {
+      }
+    } else {
+      this._inLockedExitZone = false;
+      if (this._onExitReached) {
         try {
           this._onExitReached(cell);
         } catch {
@@ -3729,7 +3781,7 @@ export class NativeSceneSession {
     const scratch = this._minimapFrameScratch;
     if (!scratch) return;
 
-    const pos = this.playerController.getPosition();
+    const pos = this.playerController.getPosition(this._currPlayerPosScratch);
     const maze = this.mazeSceneData?.maze ?? null;
     const startRow = maze?.start?.row ?? 1;
     const startCol = maze?.start?.col ?? 1;
@@ -3891,6 +3943,12 @@ export class NativeSceneSession {
         }
       }
     }
+  }
+
+  renderSingleFrame() {
+    if (this.isDisposed || !this._initialized) return false;
+    this._renderFrame();
+    return true;
   }
 
   start() {
@@ -4119,7 +4177,9 @@ export class NativeSceneSession {
     this._onMinimapFrame = null;
     this._minimapFrameScratch = null;
     this._lastRejectedNotifyById?.clear?.();
+    this._rejectedProximityById?.clear?.();
     this._pendingPickupAtById?.clear?.();
+    this._inLockedExitZone = false;
     this._onCollectiblePickup = null;
     this._onKeycardPickup = null;
     this._onPickupRejected = null;

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { CELL_SIZE, gridToWorld } from '../world/worldCoords';
+import { CELL_TYPES } from '../generation/mazeConfig';
+import { CELL_SIZE, gridToWorld, worldToGrid } from '../world/worldCoords';
 import {
   buildCollectionBurst,
   buildCollectibleItemMesh,
@@ -86,6 +87,31 @@ export class CollectibleManager {
     if (!entry?.mesh) return;
     disposeObject3D(entry.mesh);
     this.disposedMeshCount += 1;
+  }
+
+  _hasLineOfSightToPlayer(fromX, fromZ, toX, toZ) {
+    const grid = this._currentMaze?.grid;
+    if (!Array.isArray(grid) || grid.length === 0) {
+      return true;
+    }
+    const dx = toX - fromX;
+    const dz = toZ - fromZ;
+    const dist = Math.hypot(dx, dz);
+    if (!Number.isFinite(dist) || dist <= 0.01) {
+      return true;
+    }
+    const sampleCount = Math.max(2, Math.ceil(dist / 0.35));
+    for (let i = 0; i <= sampleCount; i += 1) {
+      const t = i / sampleCount;
+      const sx = fromX + dx * t;
+      const sz = fromZ + dz * t;
+      const cell = worldToGrid(sx, sz, this._currentMaze);
+      if (!cell) return false;
+      if (grid[cell.row]?.[cell.col] !== CELL_TYPES.PATH) {
+        return false;
+      }
+    }
+    return true;
   }
 
   _parkEchoMarkerToPool(entry) {
@@ -686,7 +712,9 @@ export class CollectibleManager {
         : playerWorldPos;
     const px = hasPlayerPos ? playerWorldPos.x : 0;
     const pz = hasPlayerPos ? playerWorldPos.z : 0;
-    const maxAnimDistSq = 36 * 36;
+    const isPerformancePreset = options?.qualityPreset === 'performance';
+    const maxAnimDistSq = isPerformancePreset ? 18 * 18 : 36 * 36;
+    const secondaryAnimDistSq = isPerformancePreset ? 14 * 14 : maxAnimDistSq;
     const prevItemPos = this._scratchPrevItemPos;
 
     // Animate items & evaluate swept 3D physical capsule-vs-collider pickups
@@ -701,13 +729,14 @@ export class CollectibleManager {
       const dz = hasPlayerPos ? pz - mesh.position.z : 0;
       const distSq = hasPlayerPos ? dx * dx + dz * dz : 0;
 
-      // Spectral Compass magnetizes nearby Soul Shards smoothly toward the player,
+      // Spectral Compass magnetizes nearby unobstructed Soul Shards smoothly toward the player,
       // but collection STILL strictly requires genuine 3D physical capsule contact below.
       if (
         compassActive &&
         hasPlayerPos &&
         data.type === 'soul_shards' &&
-        distSq <= 36.0
+        distSq <= 36.0 &&
+        this._hasLineOfSightToPlayer(mesh.position.x, mesh.position.z, px, pz)
       ) {
         const dist = Math.sqrt(distSq);
         if (dist > 0.01) {
@@ -728,22 +757,24 @@ export class CollectibleManager {
           Math.sin(t * (data.bobFreq || 2.2)) * (data.bobAmp || 0.12);
         entry.worldPos.y = mesh.position.y;
 
-        if (Array.isArray(data.orbitRings)) {
-          for (let i = 0; i < data.orbitRings.length; i += 1) {
-            const ring = data.orbitRings[i];
-            ring.rotation.z += delta * (i % 2 === 0 ? 1.8 : -1.4);
+        if (!hasPlayerPos || distSq <= secondaryAnimDistSq) {
+          if (Array.isArray(data.orbitRings)) {
+            for (let i = 0; i < data.orbitRings.length; i += 1) {
+              const ring = data.orbitRings[i];
+              ring.rotation.z += delta * (i % 2 === 0 ? 1.8 : -1.4);
+            }
           }
-        }
-        if (data.coreMat) {
-          const pulseBase = Number.isFinite(data.pulseBase)
-            ? data.pulseBase
-            : 0.72;
-          const pulseAmp = Number.isFinite(data.pulseAmp) ? data.pulseAmp : 0.35;
-          const pulseFreq = Number.isFinite(data.pulseFreq)
-            ? data.pulseFreq
-            : 3.4;
-          data.coreMat.emissiveIntensity =
-            pulseBase + pulseAmp * Math.sin(t * pulseFreq);
+          if (data.coreMat) {
+            const pulseBase = Number.isFinite(data.pulseBase)
+              ? data.pulseBase
+              : 0.72;
+            const pulseAmp = Number.isFinite(data.pulseAmp) ? data.pulseAmp : 0.35;
+            const pulseFreq = Number.isFinite(data.pulseFreq)
+              ? data.pulseFreq
+              : 3.4;
+            data.coreMat.emissiveIntensity =
+              pulseBase + pulseAmp * Math.sin(t * pulseFreq);
+          }
         }
       }
 
@@ -784,14 +815,16 @@ export class CollectibleManager {
           Math.sin(t * (data.bobFreq || 2.2)) * (data.bobAmp || 0.15);
         entry.worldPos.y = mesh.position.y;
 
-        if (Array.isArray(data.orbitRings)) {
-          for (let i = 0; i < data.orbitRings.length; i += 1) {
-            const ring = data.orbitRings[i];
-            ring.rotation.z += delta * 2.0;
+        if (!hasPlayerPos || distSq <= secondaryAnimDistSq) {
+          if (Array.isArray(data.orbitRings)) {
+            for (let i = 0; i < data.orbitRings.length; i += 1) {
+              const ring = data.orbitRings[i];
+              ring.rotation.z += delta * 2.0;
+            }
           }
-        }
-        if (data.coreMat) {
-          data.coreMat.emissiveIntensity = 0.8 + 0.35 * Math.sin(t * 3.5);
+          if (data.coreMat) {
+            data.coreMat.emissiveIntensity = 0.8 + 0.35 * Math.sin(t * 3.5);
+          }
         }
       }
 

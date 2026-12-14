@@ -32,10 +32,11 @@ export function HowToPlayContent({ compact = false }) {
         <Text style={styles.scopeBannerTitle}>Android Touch &amp; 3D Status</Text>
         <Text style={styles.scopeBannerBody}>
           Native Android 3D maze exploration, touch movement, sprinting, camera
-          look, First/Third-Person switching, Flare Gun combat actions, Pause
-          Screen sub-views, Cloud Saves, and live Settings are active. Enemy AI,
-          collectible pickups, hiding triggers, and environmental hazard
-          encounters will connect in upcoming gameplay phases.
+          look, First/Third-Person switching, Flare Gun combat actions,
+          Collectibles, Keycards, Flare Ammo, the Ability Hotbar, Pause Screen
+          sub-views, Cloud Saves, and live Settings are active. Enemy AI,
+          hiding triggers, and environmental hazard encounters will connect in
+          upcoming gameplay phases.
         </Text>
       </View>
 
@@ -117,9 +118,9 @@ export function HowToPlayContent({ compact = false }) {
           <InfoStrong>H</InfoStrong> on hardware keyboards).
         </InfoParagraph>
         <InfoStatusNote>
-          Live Minimap fog-of-war, Character Torch, and Wayfinder compass are
-          active now; Energy Cell pickups and hostile entity spawners await
-          upcoming gameplay phases. Configure{' '}
+          Live Minimap fog-of-war, Character Torch, Energy Cell battery
+          pickups (+30%), and Wayfinder compass are active now; hostile entity
+          spawners arrive in upcoming gameplay phases. Configure{' '}
           <InfoStrong>Wayfinder Objective Compass</InfoStrong> under{' '}
           <InfoStrong>Settings → Gameplay</InfoStrong>.
         </InfoStatusNote>
@@ -127,51 +128,56 @@ export function HowToPlayContent({ compact = false }) {
 
       <InfoSectionCard
         title="Stored Abilities & Tactical Shortcuts"
-        statusLabel="Reference Active"
-        statusTone="partial"
+        statusLabel="Hotbar Active"
+        statusTone="available"
         compact={compact}
         testID="how-to-play-section-abilities"
       >
         <InfoParagraph compact={compact}>
           Tactical relics are stored in your inventory upon pickup and activated
-          on demand: <InfoStrong>Phantom Veil</InfoStrong> grants 12s of
-          stealth concealment; <InfoStrong>Time Fragment</InfoStrong> slows
-          nearby enemies by 55% for 10s; <InfoStrong>Watcher&apos;s Eye</InfoStrong>{' '}
-          reveals enemies and keycards for 18s; and{' '}
-          <InfoStrong>Echo Pulse</InfoStrong> emits a sonic shockwave that stuns
-          nearby enemies.
+          on demand from the bottom-center Ability Hotbar (or keys{' '}
+          <InfoStrong>Q / T / F / E</InfoStrong>):{' '}
+          <InfoStrong>Phantom Veil</InfoStrong> grants 4s of stealth
+          concealment; <InfoStrong>Time Fragment</InfoStrong> slows nearby
+          entities within 8 tiles by 50% for 5s;{' '}
+          <InfoStrong>Watcher&apos;s Eye</InfoStrong> senses entities within 10
+          tiles for 6s; and <InfoStrong>Echo Pulse</InfoStrong> emits a 6-tile
+          sonic shockwave that stuns nearby entities for 2s.
         </InfoParagraph>
         <InfoStatusNote>
-          Open <InfoStrong>Abilities</InfoStrong> inside the Pause Screen at any
-          time to inspect all 12 items, held counts, active durations, and
-          effects. Live HUD touch activation slots connect alongside collectible
-          spawning in upcoming gameplay phases.
+          Touch hotbar activation, active timers, audio/haptics, and 3D Echo
+          Pulse waves are live; enemy-facing slow, stun, stealth, and outline
+          targets automatically engage once Enemy AI spawners are mounted. Open{' '}
+          <InfoStrong>Abilities</InfoStrong> inside the Pause Screen at any time
+          to inspect all 12 items and held counts.
         </InfoStatusNote>
       </InfoSectionCard>
 
       <InfoSectionCard
         title="Keycards, Soul Shards & Automatic Pickups"
-        statusLabel="Spawning Pending"
-        statusTone="pending"
+        statusLabel="Active on Android"
+        statusTone="available"
         compact={compact}
         testID="how-to-play-section-pickups"
       >
         <InfoParagraph compact={compact}>
-          Collect all required <InfoStrong>Resonance Keycards</InfoStrong> to
-          unlock the extraction elevator gate. Gather{' '}
-          <InfoStrong>Soul Shards</InfoStrong> (+250 score each) and survival
-          pickups: <InfoStrong>Health Capsules</InfoStrong> (+35% health),{' '}
-          <InfoStrong>Energy Cells</InfoStrong> (+45% battery),{' '}
-          <InfoStrong>Warding Charms</InfoStrong> (passively absorbs one enemy
-          hit), <InfoStrong>Spectral Compass</InfoStrong> (points toward exit or
-          keycards for 25s), <InfoStrong>Spirit Lantern</InfoStrong> (warm aura
-          light for 20s), and <InfoStrong>Echo Reveal</InfoStrong> (highlights
-          the shortest path to the exit for 12s).
+          Collect all required <InfoStrong>Resonance Keycards</InfoStrong> (+300
+          score each) to unlock the extraction elevator gate. Gather{' '}
+          <InfoStrong>Soul Shards</InfoStrong> (+125 score each) and survival
+          pickups (+100 score each): <InfoStrong>Health Capsules</InfoStrong>{' '}
+          (+25% health), <InfoStrong>Energy Cells</InfoStrong> (+30% battery),{' '}
+          <InfoStrong>Flare Ammo</InfoStrong> (+2 rounds from Level 3+, max 3),{' '}
+          <InfoStrong>Warding Charms</InfoStrong> (passively absorbs one hit),{' '}
+          <InfoStrong>Spectral Compass</InfoStrong> (magnetizes unobstructed
+          Soul Shards and reveals items/keycards within 6 tiles on the Minimap
+          for 6s), <InfoStrong>Spirit Lantern</InfoStrong> (warm illumination
+          aura for 8s), and <InfoStrong>Echo Reveal</InfoStrong> (highlights the
+          shortest path to the exit for 4.5s).
         </InfoParagraph>
         <InfoStatusNote>
-          Keycard progress, score, health, battery, Flare Gun ammo, and
-          inventory state are tracked in the Abilities catalog and persisted in
-          Cloud Saves.
+          3D world spawning, pickup bursts, Keycard gate unlocking, live HUD
+          scoring, Ability catalog tracking, and Cloud Save restoration are
+          active on Android.
         </InfoStatusNote>
       </InfoSectionCard>
 

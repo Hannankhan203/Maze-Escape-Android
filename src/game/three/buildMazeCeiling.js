@@ -1,7 +1,10 @@
 import * as THREE from 'three';
 import { CELL_TYPES } from '../generation/mazeConfig';
 import { CELL_SIZE, gridToWorld } from '../world/worldCoords';
-import { getMazeSurfaceTextureSet } from './mazeSurfaceTextures';
+import {
+  getMazeSurfaceTextureSet,
+  shouldUseSurfaceDetailMaps,
+} from './mazeSurfaceTextures';
 import {
   buildChunkedLayerNode,
   createMazeChunkLayout,
@@ -154,6 +157,7 @@ export function buildMazeCeiling(
 
   const resolvedSurfaceSet =
     surfaceSet || getMazeSurfaceTextureSet({ qualityPreset });
+  const useDetailMaps = shouldUseSurfaceDetailMaps(qualityPreset);
   const chunkLayout = providedChunkLayout || createMazeChunkLayout(maze);
 
   const floorWidth = cols * CELL_SIZE;
@@ -250,8 +254,8 @@ export function buildMazeCeiling(
   const ceilingMat = new THREE.MeshStandardMaterial({
     color: MAZE_CEILING_PALETTE.deck,
     map: resolvedSurfaceSet.ceiling.map,
-    roughnessMap: resolvedSurfaceSet.ceiling.roughnessMap,
-    bumpMap: resolvedSurfaceSet.ceiling.bumpMap,
+    roughnessMap: useDetailMaps ? resolvedSurfaceSet.ceiling.roughnessMap : null,
+    bumpMap: useDetailMaps ? resolvedSurfaceSet.ceiling.bumpMap : null,
     bumpScale: 0.048,
     roughness: 0.95,
     metalness: 0.015,
@@ -404,8 +408,8 @@ export function buildMazeCeiling(
   const beamMat = new THREE.MeshStandardMaterial({
     color: MAZE_CEILING_PALETTE.beam,
     map: resolvedSurfaceSet.ceiling.map,
-    roughnessMap: resolvedSurfaceSet.ceiling.roughnessMap,
-    bumpMap: resolvedSurfaceSet.ceiling.bumpMap,
+    roughnessMap: useDetailMaps ? resolvedSurfaceSet.ceiling.roughnessMap : null,
+    bumpMap: useDetailMaps ? resolvedSurfaceSet.ceiling.bumpMap : null,
     bumpScale: 0.044,
     roughness: 0.95,
     metalness: 0.02,
@@ -502,8 +506,8 @@ export function buildMazeCeiling(
   const pillarMat = new THREE.MeshStandardMaterial({
     color: MAZE_CEILING_PALETTE.pillar,
     map: resolvedSurfaceSet.ceiling.map,
-    roughnessMap: resolvedSurfaceSet.ceiling.roughnessMap,
-    bumpMap: resolvedSurfaceSet.ceiling.bumpMap,
+    roughnessMap: useDetailMaps ? resolvedSurfaceSet.ceiling.roughnessMap : null,
+    bumpMap: useDetailMaps ? resolvedSurfaceSet.ceiling.bumpMap : null,
     bumpScale: 0.048,
     roughness: 0.94,
     metalness: 0.02,

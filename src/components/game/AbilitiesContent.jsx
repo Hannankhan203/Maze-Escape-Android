@@ -254,8 +254,8 @@ export default function AbilitiesContent({
           <View style={[styles.summaryIconBadge, styles.summaryIconShards]}>
             <AbilityGlyph
               type={COLLECTIBLE_TYPES.SOUL_SHARDS}
-              color="#60a5fa"
-              accentColor="#dbeafe"
+              color="#a855f7"
+              accentColor="#e9d5ff"
             />
           </View>
           <View style={styles.summaryCopy}>
@@ -663,7 +663,7 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(245, 158, 11, 0.36)',
   },
   summaryCardShards: {
-    borderColor: 'rgba(96, 165, 250, 0.36)',
+    borderColor: 'rgba(168, 85, 247, 0.36)',
   },
   summaryIconBadge: {
     width: 34,
@@ -678,8 +678,8 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(245, 158, 11, 0.14)',
   },
   summaryIconShards: {
-    borderColor: 'rgba(96, 165, 250, 0.45)',
-    backgroundColor: 'rgba(96, 165, 250, 0.14)',
+    borderColor: 'rgba(168, 85, 247, 0.45)',
+    backgroundColor: 'rgba(168, 85, 247, 0.14)',
   },
   summaryCopy: {
     flex: 1,

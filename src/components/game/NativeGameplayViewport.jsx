@@ -1168,6 +1168,8 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
             }
             if (!effectivePausedRef.current) {
               session.start();
+            } else {
+              session.renderSingleFrame?.();
             }
           })
           .catch((asyncInitError) => {

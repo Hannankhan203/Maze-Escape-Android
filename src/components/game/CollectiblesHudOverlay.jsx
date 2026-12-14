@@ -1,5 +1,6 @@
-import React, { memo } from 'react';
+import React, { memo, useCallback, useEffect, useRef } from 'react';
 import {
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -67,20 +68,20 @@ const ACTIVE_EFFECT_CHIPS = [
   {
     key: 'phantomVeilRemainingMs',
     label: 'VEIL',
-    color: '#a855f7',
-    bg: 'rgba(168, 85, 247, 0.18)',
+    color: '#06b6d4',
+    bg: 'rgba(6, 182, 212, 0.18)',
   },
   {
     key: 'timeFragmentRemainingMs',
     label: 'TIME SLOW',
-    color: '#22d3ee',
-    bg: 'rgba(34, 211, 238, 0.16)',
+    color: '#ec4899',
+    bg: 'rgba(236, 72, 153, 0.16)',
   },
   {
     key: 'watchersEyeRemainingMs',
     label: 'EYE',
-    color: '#e879f9',
-    bg: 'rgba(232, 121, 249, 0.16)',
+    color: '#8b5cf6',
+    bg: 'rgba(139, 92, 246, 0.16)',
   },
 ];
 
@@ -233,16 +234,90 @@ const ABILITY_EFFECT_KEY_BY_TYPE = Object.freeze({
 export const AbilityHotbar = memo(function AbilityHotbar({
   visible = true,
   bottomOffset = 14,
+  leftBound = 0,
+  rightBound = 0,
+  compact = false,
+  showKeyHints = true,
   inventory = null,
   activeEffects = null,
   controlsBlocked = false,
   wayfinderEnabled = true,
   wayfinderHintsRemaining = 3,
   keyBindings = null,
+  activeTouchButtonId = null,
+  onSlotBoundsChange = null,
   onActivateAbility = null,
   onTriggerWayfinderHint = null,
 }) {
+  const containerLayoutRef = useRef(null);
+  const panelLayoutRef = useRef(null);
+  const slotLayoutsRef = useRef({});
+  const onSlotBoundsChangeRef = useRef(onSlotBoundsChange);
+  useEffect(() => {
+    onSlotBoundsChangeRef.current = onSlotBoundsChange;
+  }, [onSlotBoundsChange]);
+
+  const publishSlotBounds = useCallback(() => {
+    const cb = onSlotBoundsChangeRef.current;
+    if (typeof cb !== 'function') return;
+    const container = containerLayoutRef.current;
+    const panel = panelLayoutRef.current;
+    if (!container || !panel) return;
+    const nextBounds = {};
+    const slots = slotLayoutsRef.current;
+    const keys = Object.keys(slots);
+    for (let i = 0; i < keys.length; i += 1) {
+      const slotId = keys[i];
+      const s = slots[slotId];
+      if (!s || s.width <= 0 || s.height <= 0) continue;
+      nextBounds[slotId] = {
+        x: container.x + panel.x + s.x,
+        y: container.y + panel.y + s.y,
+        width: s.width,
+        height: s.height,
+      };
+    }
+    cb(nextBounds);
+  }, []);
+
+  const handleContainerLayout = useCallback(
+    (event) => {
+      const l = event?.nativeEvent?.layout;
+      if (!l) return;
+      containerLayoutRef.current = { x: l.x, y: l.y, width: l.width, height: l.height };
+      publishSlotBounds();
+    },
+    [publishSlotBounds]
+  );
+
+  const handlePanelLayout = useCallback(
+    (event) => {
+      const l = event?.nativeEvent?.layout;
+      if (!l) return;
+      panelLayoutRef.current = { x: l.x, y: l.y, width: l.width, height: l.height };
+      publishSlotBounds();
+    },
+    [publishSlotBounds]
+  );
+
+  const handleSlotLayout = useCallback(
+    (slotId, event) => {
+      const l = event?.nativeEvent?.layout;
+      if (!l) return;
+      slotLayoutsRef.current[slotId] = {
+        x: l.x,
+        y: l.y,
+        width: l.width,
+        height: l.height,
+      };
+      publishSlotBounds();
+    },
+    [publishSlotBounds]
+  );
+
   if (!visible) return null;
+
+  const touchPointerMode = Platform.OS === 'web' ? 'auto' : 'none';
 
   const getKeyLabel = (abilityType) => {
     switch (abilityType) {
@@ -263,11 +338,26 @@ export const AbilityHotbar = memo(function AbilityHotbar({
 
   return (
     <View
-      pointerEvents="box-none"
-      style={[styles.hotbarContainer, { bottom: bottomOffset }]}
+      pointerEvents={Platform.OS === 'web' ? 'box-none' : 'none'}
+      onLayout={handleContainerLayout}
+      style={[
+        styles.hotbarContainer,
+        {
+          bottom: bottomOffset,
+          left: leftBound,
+          right: rightBound,
+        },
+      ]}
       testID="gameplay-ability-hotbar"
     >
-      <View style={styles.hotbarPanel}>
+      <View
+        pointerEvents={Platform.OS === 'web' ? 'box-none' : 'none'}
+        onLayout={handlePanelLayout}
+        style={[
+          styles.hotbarPanel,
+          compact ? styles.hotbarPanelCompact : null,
+        ]}
+      >
         {HOTKEY_COLLECTIBLE_ORDER.map((abilityType) => {
           const def = COLLECTIBLE_DEFINITIONS[abilityType];
           const cfg = COLLECTIBLE_CONFIG[abilityType];
@@ -282,10 +372,15 @@ export const AbilityHotbar = memo(function AbilityHotbar({
             controlsBlocked || count <= 0 || (!isEchoPulse && isActive);
           const keyLabel = getKeyLabel(abilityType);
           const accent = def?.color || COLORS.cyan;
+          const slotButtonId = `ability:${abilityType}`;
+          const isTouchPressed =
+            !disabled && activeTouchButtonId === slotButtonId;
 
           return (
             <Pressable
               key={abilityType}
+              pointerEvents={touchPointerMode}
+              onLayout={(e) => handleSlotLayout(slotButtonId, e)}
               onPress={() => onActivateAbility?.(abilityType)}
               disabled={disabled}
               hitSlop={{ top: 6, bottom: 6, left: 3, right: 3 }}
@@ -295,16 +390,26 @@ export const AbilityHotbar = memo(function AbilityHotbar({
               testID={`ability-slot-${abilityType}`}
               style={({ pressed }) => [
                 styles.hotbarSlot,
+                compact ? styles.hotbarSlotCompact : null,
                 count > 0 || isActive
                   ? { borderColor: accent }
                   : styles.hotbarSlotEmpty,
                 isActive ? { backgroundColor: 'rgba(15, 23, 42, 0.94)' } : null,
                 disabled && !isActive ? styles.hotbarSlotDisabled : null,
-                pressed && !disabled ? styles.hotbarSlotPressed : null,
+                (pressed || isTouchPressed) && !disabled
+                  ? styles.hotbarSlotPressed
+                  : null,
               ]}
             >
-              <View style={styles.hotbarSlotHeader}>
-                <Text style={styles.hotbarKey}>{keyLabel}</Text>
+              <View
+                style={[
+                  styles.hotbarSlotHeader,
+                  !showKeyHints ? styles.hotbarSlotHeaderCentered : null,
+                ]}
+              >
+                {showKeyHints ? (
+                  <Text style={styles.hotbarKey}>{keyLabel}</Text>
+                ) : null}
                 <Text
                   style={[
                     styles.hotbarCount,
@@ -318,6 +423,7 @@ export const AbilityHotbar = memo(function AbilityHotbar({
                 numberOfLines={1}
                 style={[
                   styles.hotbarName,
+                  compact ? styles.hotbarNameCompact : null,
                   isActive || count > 0 ? { color: accent } : null,
                 ]}
               >
@@ -331,6 +437,8 @@ export const AbilityHotbar = memo(function AbilityHotbar({
 
         {wayfinderEnabled ? (
           <Pressable
+            pointerEvents={touchPointerMode}
+            onLayout={(e) => handleSlotLayout('ability:wayfinder_hint', e)}
             onPress={() => onTriggerWayfinderHint?.()}
             disabled={controlsBlocked || wayfinderHintsRemaining <= 0}
             hitSlop={{ top: 6, bottom: 6, left: 3, right: 3 }}
@@ -342,32 +450,44 @@ export const AbilityHotbar = memo(function AbilityHotbar({
             testID="gameplay-wayfinder-hint-btn"
             style={({ pressed }) => [
               styles.hotbarSlot,
+              compact ? styles.hotbarSlotCompact : null,
               wayfinderHintsRemaining > 0
                 ? styles.hotbarHintReady
                 : styles.hotbarSlotEmpty,
               controlsBlocked || wayfinderHintsRemaining <= 0
                 ? styles.hotbarSlotDisabled
                 : null,
-              pressed && !controlsBlocked && wayfinderHintsRemaining > 0
+              (pressed ||
+                activeTouchButtonId === 'ability:wayfinder_hint') &&
+              !controlsBlocked &&
+              wayfinderHintsRemaining > 0
                 ? styles.hotbarSlotPressed
                 : null,
             ]}
           >
-            <View style={styles.hotbarSlotHeader}>
-              <Text style={styles.hotbarKey}>{hintKeyLabel}</Text>
+            <View
+              style={[
+                styles.hotbarSlotHeader,
+                !showKeyHints ? styles.hotbarSlotHeaderCentered : null,
+              ]}
+            >
+              {showKeyHints ? (
+                <Text style={styles.hotbarKey}>{hintKeyLabel}</Text>
+              ) : null}
               <Text
                 style={[
                   styles.hotbarCount,
                   wayfinderHintsRemaining > 0 ? { color: '#6ee7b7' } : null,
                 ]}
               >
-                {wayfinderHintsRemaining}
+                x{wayfinderHintsRemaining}
               </Text>
             </View>
             <Text
               numberOfLines={1}
               style={[
                 styles.hotbarName,
+                compact ? styles.hotbarNameCompact : null,
                 wayfinderHintsRemaining > 0 ? { color: '#34d399' } : null,
               ]}
             >
@@ -384,7 +504,9 @@ export const ToastAndSubtitleOverlay = memo(function ToastAndSubtitleOverlay({
   toasts = [],
   subtitle = null,
   topOffset = 72,
-  bottomOffset = 80,
+  subtitleTopOffset = 94,
+  subtitleRightOffset = 20,
+  subtitleMaxWidth = 228,
 }) {
   const hasToasts = Array.isArray(toasts) && toasts.length > 0;
   if (!hasToasts && !subtitle) return null;
@@ -418,11 +540,20 @@ export const ToastAndSubtitleOverlay = memo(function ToastAndSubtitleOverlay({
       {subtitle ? (
         <View
           pointerEvents="none"
-          style={[styles.subtitleContainer, { bottom: bottomOffset }]}
+          style={[
+            styles.subtitleContainer,
+            {
+              top: subtitleTopOffset,
+              right: subtitleRightOffset,
+              maxWidth: subtitleMaxWidth,
+            },
+          ]}
           testID="gameplay-audio-subtitle"
         >
           <View style={styles.subtitleBox}>
-            <Text style={styles.subtitleText}>{subtitle}</Text>
+            <Text numberOfLines={3} style={styles.subtitleText}>
+              {subtitle}
+            </Text>
           </View>
         </View>
       ) : null}
@@ -454,7 +585,7 @@ export const LevelCompleteModal = memo(function LevelCompleteModal({
       ? [
           {
             label: `Keycards (${summary.keysCollected ?? 0}/${summary.totalKeys ?? 0})`,
-            value: `+${formatNumber(summary.keyBonus)}`,
+            value: `+${formatNumber(summary.keycardBonus ?? summary.keyBonus)}`,
           },
         ]
       : []),
@@ -704,24 +835,34 @@ const styles = StyleSheet.create({
   hotbarPanel: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 6,
-    paddingVertical: 5,
+    gap: 4,
+    paddingHorizontal: 5,
+    paddingVertical: 4,
     borderRadius: RADII.sm,
     backgroundColor: 'rgba(10, 15, 24, 0.84)',
     borderWidth: 1,
     borderColor: COLORS.borderStone,
   },
+  hotbarPanelCompact: {
+    gap: 3,
+    paddingHorizontal: 4,
+    paddingVertical: 3,
+  },
   hotbarSlot: {
-    minWidth: 50,
-    paddingHorizontal: 6,
-    paddingVertical: 4,
+    minWidth: 44,
+    paddingHorizontal: 5,
+    paddingVertical: 3.5,
     borderRadius: RADII.xs,
     backgroundColor: 'rgba(17, 25, 39, 0.9)',
     borderWidth: 1,
     borderColor: COLORS.borderActive,
     alignItems: 'center',
-    gap: 2,
+    gap: 1.5,
+  },
+  hotbarSlotCompact: {
+    minWidth: 38,
+    paddingHorizontal: 3.5,
+    paddingVertical: 3,
   },
   hotbarSlotEmpty: {
     borderColor: 'rgba(74, 98, 133, 0.42)',
@@ -742,6 +883,9 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     gap: 4,
+  },
+  hotbarSlotHeaderCentered: {
+    justifyContent: 'center',
   },
   hotbarKey: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
@@ -764,6 +908,10 @@ const styles = StyleSheet.create({
     letterSpacing: 0.4,
     color: COLORS.textSecondary,
     includeFontPadding: false,
+  },
+  hotbarNameCompact: {
+    fontSize: 8.2,
+    letterSpacing: 0.2,
   },
   toastStack: {
     position: 'absolute',
@@ -799,16 +947,14 @@ const styles = StyleSheet.create({
   },
   subtitleContainer: {
     position: 'absolute',
-    left: 0,
-    right: 0,
     zIndex: 23,
-    alignItems: 'center',
+    alignItems: 'flex-end',
   },
   subtitleBox: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
     borderRadius: RADII.xs,
-    backgroundColor: 'rgba(5, 7, 11, 0.86)',
+    backgroundColor: 'rgba(5, 7, 11, 0.88)',
     borderWidth: 1,
     borderColor: COLORS.borderStone,
   },
@@ -816,6 +962,8 @@ const styles = StyleSheet.create({
     fontFamily: FONT_FAMILIES.body.medium,
     fontWeight: FONT_WEIGHTS.medium,
     fontSize: 11,
+    lineHeight: 15,
+    textAlign: 'right',
     color: COLORS.textPrimary,
     includeFontPadding: false,
   },

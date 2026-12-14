@@ -32,6 +32,12 @@ export function resolveTextureQualityPreset(qualityPreset = DEFAULT_RENDER_QUALI
   return normalizeQualityPreset(qualityPreset);
 }
 
+export function shouldUseSurfaceDetailMaps(
+  qualityPreset = DEFAULT_RENDER_QUALITY_PRESET
+) {
+  return resolveTextureQualityPreset(qualityPreset) !== 'performance';
+}
+
 export function getTexturePresetSpec(qualityPreset = DEFAULT_RENDER_QUALITY_PRESET) {
   const presetId = resolveTextureQualityPreset(qualityPreset);
   const preset = RENDER_QUALITY_PRESETS[presetId];
@@ -942,23 +948,27 @@ export function getMazeSurfaceTextureSet(options = {}) {
   };
 }
 
-function syncMaterialSurfaceBundle(mat, bundle, includeRoughness = true) {
+export function syncMaterialSurfaceBundle(
+  mat,
+  bundle,
+  includeRoughness = true,
+  includeDetailMaps = true
+) {
   if (!mat || !bundle) return;
   let changed = false;
   if (mat.map !== bundle.map) {
     mat.map = bundle.map;
     changed = true;
   }
-  if (
-    includeRoughness &&
-    bundle.roughnessMap &&
-    mat.roughnessMap !== bundle.roughnessMap
-  ) {
-    mat.roughnessMap = bundle.roughnessMap;
+  const targetRoughnessMap =
+    includeDetailMaps && includeRoughness ? bundle.roughnessMap || null : null;
+  if (mat.roughnessMap !== targetRoughnessMap) {
+    mat.roughnessMap = targetRoughnessMap;
     changed = true;
   }
-  if (bundle.bumpMap && mat.bumpMap !== bundle.bumpMap) {
-    mat.bumpMap = bundle.bumpMap;
+  const targetBumpMap = includeDetailMaps ? bundle.bumpMap || null : null;
+  if (mat.bumpMap !== targetBumpMap) {
+    mat.bumpMap = targetBumpMap;
     changed = true;
   }
   if (changed) {
@@ -977,14 +987,15 @@ export function syncMazeGroupSurfaceTextures(
   if (!mazeGroup) return null;
   const preset = resolveTextureQualityPreset(qualityPreset);
   const surfaceSet = getMazeSurfaceTextureSet({ qualityPreset: preset });
+  const useDetailMaps = shouldUseSurfaceDetailMaps(preset);
   const ud = mazeGroup.userData || {};
 
-  syncMaterialSurfaceBundle(ud.floorMat, surfaceSet.floor, true);
-  syncMaterialSurfaceBundle(ud.wallMat, surfaceSet.wall, true);
-  syncMaterialSurfaceBundle(ud.capMat, surfaceSet.cap, false);
-  syncMaterialSurfaceBundle(ud.ceilingMat, surfaceSet.ceiling, true);
-  syncMaterialSurfaceBundle(ud.beamMat, surfaceSet.ceiling, true);
-  syncMaterialSurfaceBundle(ud.pillarMat, surfaceSet.ceiling, true);
+  syncMaterialSurfaceBundle(ud.floorMat, surfaceSet.floor, true, useDetailMaps);
+  syncMaterialSurfaceBundle(ud.wallMat, surfaceSet.wall, true, useDetailMaps);
+  syncMaterialSurfaceBundle(ud.capMat, surfaceSet.cap, false, useDetailMaps);
+  syncMaterialSurfaceBundle(ud.ceilingMat, surfaceSet.ceiling, true, useDetailMaps);
+  syncMaterialSurfaceBundle(ud.beamMat, surfaceSet.ceiling, true, useDetailMaps);
+  syncMaterialSurfaceBundle(ud.pillarMat, surfaceSet.ceiling, true, useDetailMaps);
 
   return surfaceSet;
 }

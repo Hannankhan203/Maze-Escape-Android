@@ -5,6 +5,7 @@ import { isSharedResource } from './sharedResources';
 import {
   applyFloorGeometrySurfaceDetails,
   getMazeSurfaceTextureSet,
+  shouldUseSurfaceDetailMaps,
 } from './mazeSurfaceTextures';
 import { buildMazeCeiling } from './buildMazeCeiling';
 import {
@@ -111,6 +112,7 @@ export function buildMazeMeshes(
   root.name = 'maze-geometry-root';
 
   const surfaceSet = getMazeSurfaceTextureSet({ qualityPreset });
+  const useDetailMaps = shouldUseSurfaceDetailMaps(qualityPreset);
   const chunkLayout = externalChunkLayout || createMazeChunkLayout(maze);
 
   const floorWidth = cols * CELL_SIZE;
@@ -124,8 +126,8 @@ export function buildMazeMeshes(
   const floorMat = new THREE.MeshStandardMaterial({
     color: MAZE_MESH_PALETTE.floor,
     map: surfaceSet.floor.map,
-    roughnessMap: surfaceSet.floor.roughnessMap,
-    bumpMap: surfaceSet.floor.bumpMap,
+    roughnessMap: useDetailMaps ? surfaceSet.floor.roughnessMap : null,
+    bumpMap: useDetailMaps ? surfaceSet.floor.bumpMap : null,
     bumpScale: 0.048,
     roughness: 0.96,
     metalness: 0.015,
@@ -292,8 +294,8 @@ export function buildMazeMeshes(
     wallMat = new THREE.MeshStandardMaterial({
       color: MAZE_MESH_PALETTE.wallBody,
       map: surfaceSet.wall.map,
-      roughnessMap: surfaceSet.wall.roughnessMap,
-      bumpMap: surfaceSet.wall.bumpMap,
+      roughnessMap: useDetailMaps ? surfaceSet.wall.roughnessMap : null,
+      bumpMap: useDetailMaps ? surfaceSet.wall.bumpMap : null,
       bumpScale: 0.056,
       roughness: 0.95,
       metalness: 0.015,
@@ -303,7 +305,7 @@ export function buildMazeMeshes(
     capMat = new THREE.MeshStandardMaterial({
       color: MAZE_MESH_PALETTE.wallBevel,
       map: surfaceSet.cap.map,
-      bumpMap: surfaceSet.cap.bumpMap,
+      bumpMap: useDetailMaps ? surfaceSet.cap.bumpMap : null,
       bumpScale: 0.032,
       roughness: 0.88,
       metalness: 0.03,

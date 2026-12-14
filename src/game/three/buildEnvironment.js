@@ -8,6 +8,8 @@ import {
 import {
   getMazeSurfaceTextureSet,
   resolveTextureQualityPreset,
+  shouldUseSurfaceDetailMaps,
+  syncMaterialSurfaceBundle,
 } from './mazeSurfaceTextures';
 import {
   buildUndergroundBackdrop,
@@ -205,11 +207,12 @@ export function buildEnvironment(
     ENVIRONMENT_DEFAULTS.plinthThickness,
     plinthDepth
   );
+  const useDetailMaps = shouldUseSurfaceDetailMaps(preset);
   const plinthMat = new THREE.MeshStandardMaterial({
     color: ENVIRONMENT_DEFAULTS.plinthColorHex,
     map: resolvedSurfaceSet.floor.map,
-    roughnessMap: resolvedSurfaceSet.floor.roughnessMap,
-    bumpMap: resolvedSurfaceSet.floor.bumpMap,
+    roughnessMap: useDetailMaps ? resolvedSurfaceSet.floor.roughnessMap : null,
+    bumpMap: useDetailMaps ? resolvedSurfaceSet.floor.bumpMap : null,
     bumpScale: 0.035,
     roughness: 0.96,
     metalness: 0.02,
@@ -339,20 +342,12 @@ export function applyEnvironmentConfig(envRoot, scene, renderConfig) {
   // Plinth concrete texture sync
   const surfaceSet = getMazeSurfaceTextureSet({ qualityPreset: preset });
   if (ud.plinthMat && surfaceSet?.floor) {
-    let changed = false;
-    if (ud.plinthMat.map !== surfaceSet.floor.map) {
-      ud.plinthMat.map = surfaceSet.floor.map;
-      changed = true;
-    }
-    if (ud.plinthMat.roughnessMap !== surfaceSet.floor.roughnessMap) {
-      ud.plinthMat.roughnessMap = surfaceSet.floor.roughnessMap;
-      changed = true;
-    }
-    if (ud.plinthMat.bumpMap !== surfaceSet.floor.bumpMap) {
-      ud.plinthMat.bumpMap = surfaceSet.floor.bumpMap;
-      changed = true;
-    }
-    if (changed) ud.plinthMat.needsUpdate = true;
+    syncMaterialSurfaceBundle(
+      ud.plinthMat,
+      surfaceSet.floor,
+      true,
+      shouldUseSurfaceDetailMaps(preset)
+    );
   }
 
   // Dust motes strictly gated by preset & particlesEnabled (0 on performance)

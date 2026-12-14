@@ -71,24 +71,10 @@ const CRT_TINT_END = { x: 1, y: 0.5 };
 const BG_FADE_EASING = Easing.bezier(0.4, 0, 0.2, 1);
 
 /**
- * Lightweight static horizontal scanline overlay translating the original
- * CRT monitor treatment (.lv-start-transition__crt-overlay) natively with
- * zero per-frame JS work.
+ * Lightweight static CRT tint overlay translating the original
+ * .lv-start-transition__crt-overlay with zero per-line View allocations.
  */
-const ScanlineOverlay = React.memo(function ScanlineOverlay({ height }) {
-  const lineCount = useMemo(() => {
-    const safeHeight = Math.max(240, Math.ceil(height || 400));
-    return Math.min(180, Math.ceil(safeHeight / 4));
-  }, [height]);
-
-  const lines = useMemo(() => {
-    const items = [];
-    for (let i = 0; i < lineCount; i += 1) {
-      items.push(i);
-    }
-    return items;
-  }, [lineCount]);
-
+const ScanlineOverlay = React.memo(function ScanlineOverlay() {
   return (
     <View pointerEvents="none" style={styles.crtOverlay}>
       <LinearGradient
@@ -97,11 +83,6 @@ const ScanlineOverlay = React.memo(function ScanlineOverlay({ height }) {
         end={CRT_TINT_END}
         style={StyleSheet.absoluteFill}
       />
-      <View style={styles.scanlineTrack}>
-        {lines.map((idx) => (
-          <View key={idx} style={styles.scanlineBand} />
-        ))}
-      </View>
     </View>
   );
 });
@@ -159,6 +140,8 @@ function StartTransitionOverlay({
   const phaseOpacity = useRef(new Animated.Value(1)).current;
 
   const isReadyRef = useRef(resolvedReady);
+  const isMinElapsedRef = useRef(false);
+  const beginExitIfReadyRef = useRef(null);
   const isMountedRef = useRef(true);
   const completionStartedRef = useRef(false);
   const completionEmittedRef = useRef(false);
@@ -168,6 +151,9 @@ function StartTransitionOverlay({
 
   useEffect(() => {
     isReadyRef.current = resolvedReady;
+    if (resolvedReady && isMinElapsedRef.current) {
+      beginExitIfReadyRef.current?.();
+    }
   }, [resolvedReady]);
 
   useEffect(() => {
@@ -261,10 +247,10 @@ function StartTransitionOverlay({
     const activeAnimations = [];
     const phaseTimers = [];
     let minTimerId = null;
-    let readyCheckIntervalId = null;
     let safetyTimerId = null;
     let exitFallbackTimerId = null;
-    let isMinElapsed = resolvedMinMs === 0;
+    isMinElapsedRef.current = resolvedMinMs === 0;
+    beginExitIfReadyRef.current = null;
 
     const stopAllVisualAnimations = () => {
       for (let i = 0; i < activeAnimations.length; i += 1) {
@@ -285,10 +271,6 @@ function StartTransitionOverlay({
       if (minTimerId !== null) {
         clearTimeout(minTimerId);
         minTimerId = null;
-      }
-      if (readyCheckIntervalId !== null) {
-        clearInterval(readyCheckIntervalId);
-        readyCheckIntervalId = null;
       }
       if (safetyTimerId !== null) {
         clearTimeout(safetyTimerId);
@@ -567,24 +549,23 @@ function StartTransitionOverlay({
       phaseTimers.push(timer);
     }
 
-    // 5. Minimum sequence duration gate + readiness check + 10-second watchdog
-    if (isMinElapsed && isReadyRef.current) {
+    beginExitIfReadyRef.current = () => {
+      if (isMinElapsedRef.current && isReadyRef.current) {
+        beginExitAndComplete(false);
+      }
+    };
+
+    // 5. Minimum sequence duration gate + immediate readiness listener + 10-second watchdog
+    if (isMinElapsedRef.current && isReadyRef.current) {
       beginExitAndComplete(false);
     } else {
       minTimerId = setTimeout(() => {
         minTimerId = null;
-        isMinElapsed = true;
+        isMinElapsedRef.current = true;
         if (isReadyRef.current) {
           beginExitAndComplete(false);
         }
       }, resolvedMinMs);
-
-      const pollMs = Math.min(100, Math.max(20, Math.floor(resolvedMinMs / 4) || 20));
-      readyCheckIntervalId = setInterval(() => {
-        if (isMinElapsed && isReadyRef.current) {
-          beginExitAndComplete(false);
-        }
-      }, pollMs);
 
       safetyTimerId = setTimeout(() => {
         safetyTimerId = null;
@@ -593,6 +574,8 @@ function StartTransitionOverlay({
     }
 
     return () => {
+      isMinElapsedRef.current = false;
+      beginExitIfReadyRef.current = null;
       clearAllTimers();
       stopAllVisualAnimations();
     };
@@ -703,8 +686,8 @@ function StartTransitionOverlay({
         style={[styles.flickerLayer, { opacity: flickerOpacity }]}
       />
 
-      {/* Layer 3: Subtle CRT Scanline & RGB Subpixel Overlay */}
-      <ScanlineOverlay height={height} />
+      {/* Layer 3: Subtle CRT RGB Subpixel Overlay */}
+      <ScanlineOverlay />
 
       {/* Layer 4: Centered Elevator Descent Cabin */}
       <Animated.View
@@ -867,21 +850,6 @@ const styles = StyleSheet.create({
     left: 0,
     zIndex: 3,
     overflow: 'hidden',
-  },
-  scanlineTrack: {
-    position: 'absolute',
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-    justifyContent: 'flex-start',
-  },
-  scanlineBand: {
-    width: '100%',
-    height: 1.5,
-    marginBottom: 2.5,
-    backgroundColor: COLORS.transitionScanline,
-    opacity: 0.65,
   },
   content: {
     position: 'relative',

@@ -9,6 +9,8 @@ import {
 import {
   getMazeSurfaceTextureSet,
   resolveTextureQualityPreset,
+  shouldUseSurfaceDetailMaps,
+  syncMaterialSurfaceBundle,
 } from './mazeSurfaceTextures';
 import { DEFAULT_RENDER_QUALITY_PRESET } from './renderConfig';
 import {
@@ -404,11 +406,12 @@ export function buildUndergroundBackdrop(
   }
   apronUv.needsUpdate = true;
 
+  const useDetailMaps = shouldUseSurfaceDetailMaps(preset);
   const apronMat = new THREE.MeshStandardMaterial({
     color: BACKDROP_PALETTE.apron,
     map: resolvedSurfaceSet.floor.map,
-    roughnessMap: resolvedSurfaceSet.floor.roughnessMap,
-    bumpMap: resolvedSurfaceSet.floor.bumpMap,
+    roughnessMap: useDetailMaps ? resolvedSurfaceSet.floor.roughnessMap : null,
+    bumpMap: useDetailMaps ? resolvedSurfaceSet.floor.bumpMap : null,
     bumpScale: 0.03,
     roughness: 0.96,
     metalness: 0.02,
@@ -430,8 +433,8 @@ export function buildUndergroundBackdrop(
   const pierMat = new THREE.MeshStandardMaterial({
     color: BACKDROP_PALETTE.pierConcrete,
     map: resolvedSurfaceSet.wall.map,
-    roughnessMap: resolvedSurfaceSet.wall.roughnessMap,
-    bumpMap: resolvedSurfaceSet.wall.bumpMap,
+    roughnessMap: useDetailMaps ? resolvedSurfaceSet.wall.roughnessMap : null,
+    bumpMap: useDetailMaps ? resolvedSurfaceSet.wall.bumpMap : null,
     bumpScale: 0.04,
     roughness: 0.94,
     metalness: 0.03,
@@ -523,8 +526,8 @@ export function buildUndergroundBackdrop(
   const vaultMat = new THREE.MeshStandardMaterial({
     color: BACKDROP_PALETTE.vaultDeck,
     map: resolvedSurfaceSet.ceiling.map,
-    roughnessMap: resolvedSurfaceSet.ceiling.roughnessMap,
-    bumpMap: resolvedSurfaceSet.ceiling.bumpMap,
+    roughnessMap: useDetailMaps ? resolvedSurfaceSet.ceiling.roughnessMap : null,
+    bumpMap: useDetailMaps ? resolvedSurfaceSet.ceiling.bumpMap : null,
     bumpScale: 0.035,
     roughness: 0.95,
     metalness: 0.02,
@@ -902,27 +905,11 @@ export function syncUndergroundBackdropQuality(
   }
 
   const surfaceSet = getMazeSurfaceTextureSet({ qualityPreset: preset });
-  const syncConcrete = (mat, bundle) => {
-    if (!mat || !bundle) return;
-    let changed = false;
-    if (mat.map !== bundle.map) {
-      mat.map = bundle.map;
-      changed = true;
-    }
-    if (mat.roughnessMap !== bundle.roughnessMap) {
-      mat.roughnessMap = bundle.roughnessMap;
-      changed = true;
-    }
-    if (mat.bumpMap !== bundle.bumpMap) {
-      mat.bumpMap = bundle.bumpMap;
-      changed = true;
-    }
-    if (changed) mat.needsUpdate = true;
-  };
+  const useDetailMaps = shouldUseSurfaceDetailMaps(preset);
 
-  syncConcrete(ud.apronMat, surfaceSet.floor);
-  syncConcrete(ud.pierMat, surfaceSet.wall);
-  syncConcrete(ud.vaultMat, surfaceSet.ceiling);
+  syncMaterialSurfaceBundle(ud.apronMat, surfaceSet.floor, true, useDetailMaps);
+  syncMaterialSurfaceBundle(ud.pierMat, surfaceSet.wall, true, useDetailMaps);
+  syncMaterialSurfaceBundle(ud.vaultMat, surfaceSet.ceiling, true, useDetailMaps);
   ud.activeDetail = preset;
 }
 

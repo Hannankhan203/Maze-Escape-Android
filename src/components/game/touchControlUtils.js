@@ -372,11 +372,35 @@ export function createTouchControlRouter(callbacks = {}) {
   let enabled = true;
   let touchMovementEnabled = true;
 
+  const buttonTouches = new Map();
+
   const bounds = {
     joystick: null,
     sprint: null,
     look: null,
+    actionButtons: [],
   };
+
+  function findActionButtonById(buttonId) {
+    for (let i = 0; i < bounds.actionButtons.length; i += 1) {
+      const btn = bounds.actionButtons[i];
+      if (btn && btn.id === buttonId) {
+        return btn;
+      }
+    }
+    return null;
+  }
+
+  function findHitActionButton(x, y) {
+    for (let i = bounds.actionButtons.length - 1; i >= 0; i -= 1) {
+      const btn = bounds.actionButtons[i];
+      if (!btn || !btn.id) continue;
+      if (isPointInRect(x, y, btn, btn.padding ?? 6)) {
+        return btn;
+      }
+    }
+    return null;
+  }
 
   function clearJoystick() {
     if (joystickTouchId !== null) {
@@ -399,6 +423,16 @@ export function createTouchControlRouter(callbacks = {}) {
     }
   }
 
+  function clearAllButtons() {
+    if (buttonTouches.size === 0) return;
+    const activeEntries = Array.from(buttonTouches.entries());
+    buttonTouches.clear();
+    for (let i = 0; i < activeEntries.length; i += 1) {
+      const buttonId = activeEntries[i][1];
+      callbacks.onActionButtonPressCancel?.(buttonId);
+    }
+  }
+
   function resetAll() {
     const hadJoystick = joystickTouchId !== null;
     const hadSprint = sprintTouchId !== null;
@@ -407,6 +441,7 @@ export function createTouchControlRouter(callbacks = {}) {
     joystickTouchId = null;
     sprintTouchId = null;
     lookTouchId = null;
+    clearAllButtons();
 
     if (hadJoystick) {
       callbacks.onJoystickReset?.();
@@ -448,6 +483,11 @@ export function createTouchControlRouter(callbacks = {}) {
     if (Object.prototype.hasOwnProperty.call(partialBounds, 'look')) {
       bounds.look = partialBounds.look || null;
     }
+    if (Object.prototype.hasOwnProperty.call(partialBounds, 'actionButtons')) {
+      bounds.actionButtons = Array.isArray(partialBounds.actionButtons)
+        ? partialBounds.actionButtons.filter(Boolean)
+        : [];
+    }
   }
 
   function handleTouchesStart(changedTouches = [], originOffset = null) {
@@ -465,7 +505,8 @@ export function createTouchControlRouter(callbacks = {}) {
       if (
         identifier === joystickTouchId ||
         identifier === sprintTouchId ||
-        identifier === lookTouchId
+        identifier === lookTouchId ||
+        buttonTouches.has(identifier)
       ) {
         continue;
       }
@@ -487,6 +528,15 @@ export function createTouchControlRouter(callbacks = {}) {
       ) {
         joystickTouchId = identifier;
         callbacks.onJoystickStart?.(point);
+        continue;
+      }
+
+      const hitButton = findHitActionButton(x, y);
+      if (hitButton) {
+        buttonTouches.set(identifier, hitButton.id);
+        if (!hitButton.disabled) {
+          callbacks.onActionButtonPressIn?.(hitButton.id, point);
+        }
         continue;
       }
 
@@ -553,7 +603,7 @@ export function createTouchControlRouter(callbacks = {}) {
     }
 
     // Reconcile active ownership against `allTouches` when provided so a dropped
-    // pointer-up on another finger cannot leave sprint, joystick, or look stuck.
+    // pointer-up on another finger cannot leave sprint, joystick, look, or HUD buttons stuck.
     if (Array.isArray(allTouches)) {
       if (
         joystickTouchId !== null &&
@@ -573,13 +623,22 @@ export function createTouchControlRouter(callbacks = {}) {
       ) {
         clearLook();
       }
+      if (buttonTouches.size > 0) {
+        for (const [id, buttonId] of buttonTouches.entries()) {
+          if (!findTouchByIdentifier(allTouches, id)) {
+            buttonTouches.delete(id);
+            callbacks.onActionButtonPressCancel?.(buttonId);
+          }
+        }
+      }
     }
   }
 
-  function handleTouchesEnd(changedTouches = [], allTouches = null) {
+  function handleTouchesEnd(changedTouches = [], allTouches = null, originOffset = null) {
     if (Array.isArray(changedTouches)) {
       for (let i = 0; i < changedTouches.length; i += 1) {
-        const id = changedTouches[i]?.identifier;
+        const rawTouch = changedTouches[i];
+        const id = rawTouch?.identifier;
         if (id === null || id === undefined) continue;
 
         if (id === joystickTouchId) {
@@ -590,6 +649,23 @@ export function createTouchControlRouter(callbacks = {}) {
         }
         if (id === lookTouchId) {
           clearLook();
+        }
+        if (buttonTouches.has(id)) {
+          const buttonId = buttonTouches.get(id);
+          buttonTouches.delete(id);
+          const btn = findActionButtonById(buttonId);
+          if (!btn?.disabled) {
+            callbacks.onActionButtonPressOut?.(buttonId);
+          }
+
+          const point = extractTouchPoint(rawTouch, originOffset);
+          const releaseSlop = (btn?.padding ?? 6) + 18;
+          const releasedInside =
+            btn &&
+            (point ? isPointInRect(point.x, point.y, btn, releaseSlop) : true);
+          if (enabled && btn && !btn.disabled && releasedInside) {
+            callbacks.onActionButtonPress?.(buttonId, point);
+          }
         }
       }
     }
@@ -614,6 +690,14 @@ export function createTouchControlRouter(callbacks = {}) {
       ) {
         clearLook();
       }
+      if (buttonTouches.size > 0) {
+        for (const [id, buttonId] of buttonTouches.entries()) {
+          if (!findTouchByIdentifier(allTouches, id)) {
+            buttonTouches.delete(id);
+            callbacks.onActionButtonPressCancel?.(buttonId);
+          }
+        }
+      }
     }
   }
 
@@ -626,7 +710,46 @@ export function createTouchControlRouter(callbacks = {}) {
       resetAll();
       return;
     }
-    handleTouchesEnd(changedTouches, allTouches);
+
+    for (let i = 0; i < changedTouches.length; i += 1) {
+      const id = changedTouches[i]?.identifier;
+      if (id === null || id === undefined) continue;
+      if (id === joystickTouchId) clearJoystick();
+      if (id === sprintTouchId) clearSprint();
+      if (id === lookTouchId) clearLook();
+      if (buttonTouches.has(id)) {
+        const buttonId = buttonTouches.get(id);
+        buttonTouches.delete(id);
+        callbacks.onActionButtonPressCancel?.(buttonId);
+      }
+    }
+
+    if (Array.isArray(allTouches)) {
+      if (
+        joystickTouchId !== null &&
+        !findTouchByIdentifier(allTouches, joystickTouchId)
+      ) {
+        clearJoystick();
+      }
+      if (
+        sprintTouchId !== null &&
+        !findTouchByIdentifier(allTouches, sprintTouchId)
+      ) {
+        clearSprint();
+      }
+      if (
+        lookTouchId !== null &&
+        !findTouchByIdentifier(allTouches, lookTouchId)
+      ) {
+        clearLook();
+      }
+      for (const [id, buttonId] of buttonTouches.entries()) {
+        if (!findTouchByIdentifier(allTouches, id)) {
+          buttonTouches.delete(id);
+          callbacks.onActionButtonPressCancel?.(buttonId);
+        }
+      }
+    }
   }
 
   function getActiveIds() {
@@ -634,6 +757,7 @@ export function createTouchControlRouter(callbacks = {}) {
       joystickTouchId,
       sprintTouchId,
       lookTouchId,
+      buttonTouchIds: Array.from(buttonTouches.entries()),
     };
   }
 

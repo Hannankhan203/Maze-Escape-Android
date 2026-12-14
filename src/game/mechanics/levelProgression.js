@@ -2,8 +2,9 @@
  * Pure level-based maze & collectible progression helpers for THE ABYSS Android.
  *
  * Ported from `reference/web-collectibles/source/src/game/mechanics/levelProgression.js`
- * with full deterministic level sizing, braid factor, and 4-of-8 optional
- * collectible selection + area-scaled collectible quantity allocation.
+ * with exact parity for deterministic level sizing, braiding factor,
+ * 4-permanent + 4-of-8-optional collectible category selection, and tiered
+ * capacity-capped collectible quantity allocation.
  */
 
 import { createRng, hashSeed, shuffleWithRng } from '../../utils/rng';
@@ -39,121 +40,80 @@ export const DEFAULT_MAZE_PROGRESSION_CONFIG = Object.freeze({
   braidPrecision: 10000,
 });
 
+/**
+ * Level-aware and maze-size-aware quantity ranges for all 12 collectible categories.
+ * Exact parity with `reference/web-collectibles/source/src/game/mechanics/levelProgression.js`.
+ */
 export const DEFAULT_COLLECTIBLE_QUANTITY_SETTINGS = Object.freeze({
-  [COLLECTIBLE_TYPES.SOUL_SHARDS]: Object.freeze({
-    base: 6,
-    growth: 4.5,
-    min: 5,
-    max: 32,
-  }),
-  [COLLECTIBLE_TYPES.HEALTH_CAPSULE]: Object.freeze({
-    base: 2,
-    growth: 2.0,
-    min: 2,
-    max: 11,
-  }),
-  [KEYCARD_COLLECTIBLE_TYPE]: Object.freeze({
-    base: 2,
-    growth: 1.5,
-    min: 2,
-    max: 6,
-  }),
-  [COLLECTIBLE_TYPES.ECHO_REVEAL]: Object.freeze({
-    base: 2,
-    growth: 1.5,
-    min: 2,
-    max: 8,
-  }),
-  [COLLECTIBLE_TYPES.ENERGY_CELL]: Object.freeze({
-    base: 2,
-    growth: 1.6,
-    min: 2,
-    max: 8,
-  }),
-  [COLLECTIBLE_TYPES.SPECTRAL_COMPASS]: Object.freeze({
-    base: 2,
-    growth: 1.2,
-    min: 2,
-    max: 6,
-  }),
-  [COLLECTIBLE_TYPES.PHANTOM_VEIL]: Object.freeze({
-    base: 2,
-    growth: 1.2,
-    min: 2,
-    max: 6,
-  }),
-  [COLLECTIBLE_TYPES.WARDING_CHARM]: Object.freeze({
-    base: 2,
-    growth: 1.1,
-    min: 2,
-    max: 6,
-  }),
-  [COLLECTIBLE_TYPES.TIME_FRAGMENT]: Object.freeze({
-    base: 2,
-    growth: 1.1,
-    min: 2,
-    max: 6,
-  }),
-  [COLLECTIBLE_TYPES.WATCHERS_EYE]: Object.freeze({
-    base: 2,
-    growth: 1.2,
-    min: 2,
-    max: 6,
-  }),
-  [COLLECTIBLE_TYPES.ECHO_PULSE]: Object.freeze({
-    base: 2,
-    growth: 1.2,
-    min: 2,
-    max: 6,
-  }),
-  [COLLECTIBLE_TYPES.SPIRIT_LANTERN]: Object.freeze({
-    base: 2,
-    growth: 1.2,
-    min: 2,
-    max: 6,
-  }),
+  [COLLECTIBLE_TYPES.SOUL_SHARDS]: Object.freeze([
+    Object.freeze({ minLevel: 1, maxLevel: 5, min: 6, max: 10 }),
+    Object.freeze({ minLevel: 6, maxLevel: 10, min: 8, max: 14 }),
+    Object.freeze({ minLevel: 11, maxLevel: 20, min: 10, max: 16 }),
+    Object.freeze({ minLevel: 21, maxLevel: Infinity, min: 12, max: 22 }),
+  ]),
+  [COLLECTIBLE_TYPES.HEALTH_CAPSULE]: Object.freeze([
+    Object.freeze({ minLevel: 1, maxLevel: 10, min: 1, max: 2 }),
+    Object.freeze({ minLevel: 11, maxLevel: 25, min: 2, max: 3 }),
+    Object.freeze({ minLevel: 26, maxLevel: Infinity, min: 2, max: 4 }),
+  ]),
+  [KEYCARD_COLLECTIBLE_TYPE]: Object.freeze([
+    Object.freeze({ minLevel: 1, maxLevel: 4, min: 2, max: 2 }),
+    Object.freeze({ minLevel: 5, maxLevel: 9, min: 2, max: 3 }),
+    Object.freeze({ minLevel: 10, maxLevel: 14, min: 3, max: 3 }),
+    Object.freeze({ minLevel: 15, maxLevel: 19, min: 3, max: 4 }),
+    Object.freeze({ minLevel: 20, maxLevel: 24, min: 4, max: 4 }),
+    Object.freeze({ minLevel: 25, maxLevel: 49, min: 4, max: 5 }),
+    Object.freeze({ minLevel: 50, maxLevel: Infinity, min: 5, max: 6 }),
+  ]),
+  [COLLECTIBLE_TYPES.ECHO_REVEAL]: Object.freeze([
+    Object.freeze({ minLevel: 1, maxLevel: 10, min: 1, max: 2 }),
+    Object.freeze({ minLevel: 11, maxLevel: Infinity, min: 1, max: 3 }),
+  ]),
+  [COLLECTIBLE_TYPES.ENERGY_CELL]: Object.freeze([
+    Object.freeze({ minLevel: 1, maxLevel: 10, min: 1, max: 2 }),
+    Object.freeze({ minLevel: 11, maxLevel: Infinity, min: 1, max: 3 }),
+  ]),
+  [COLLECTIBLE_TYPES.SPECTRAL_COMPASS]: Object.freeze([
+    Object.freeze({ minLevel: 1, maxLevel: 15, min: 1, max: 2 }),
+    Object.freeze({ minLevel: 16, maxLevel: Infinity, min: 1, max: 3 }),
+  ]),
+  [COLLECTIBLE_TYPES.PHANTOM_VEIL]: Object.freeze([
+    Object.freeze({ minLevel: 1, maxLevel: 10, min: 1, max: 2 }),
+    Object.freeze({ minLevel: 11, maxLevel: Infinity, min: 2, max: 3 }),
+  ]),
+  [COLLECTIBLE_TYPES.WARDING_CHARM]: Object.freeze([
+    Object.freeze({ minLevel: 1, maxLevel: 12, min: 1, max: 2 }),
+    Object.freeze({ minLevel: 13, maxLevel: Infinity, min: 1, max: 3 }),
+  ]),
+  [COLLECTIBLE_TYPES.TIME_FRAGMENT]: Object.freeze([
+    Object.freeze({ minLevel: 1, maxLevel: 12, min: 1, max: 2 }),
+    Object.freeze({ minLevel: 13, maxLevel: Infinity, min: 1, max: 3 }),
+  ]),
+  [COLLECTIBLE_TYPES.WATCHERS_EYE]: Object.freeze([
+    Object.freeze({ minLevel: 1, maxLevel: 12, min: 1, max: 2 }),
+    Object.freeze({ minLevel: 13, maxLevel: Infinity, min: 1, max: 3 }),
+  ]),
+  [COLLECTIBLE_TYPES.ECHO_PULSE]: Object.freeze([
+    Object.freeze({ minLevel: 1, maxLevel: 12, min: 1, max: 2 }),
+    Object.freeze({ minLevel: 13, maxLevel: Infinity, min: 1, max: 3 }),
+  ]),
+  [COLLECTIBLE_TYPES.SPIRIT_LANTERN]: Object.freeze([
+    Object.freeze({ minLevel: 1, maxLevel: 15, min: 1, max: 2 }),
+    Object.freeze({ minLevel: 16, maxLevel: Infinity, min: 1, max: 3 }),
+  ]),
 });
 
 export const DEFAULT_COLLECTIBLE_PROGRESSION_CONFIG = Object.freeze({
-  optionalPickCount: OPTIONAL_COLLECTIBLE_PICK_COUNT,
-  soulShardsBase:
-    DEFAULT_COLLECTIBLE_QUANTITY_SETTINGS[COLLECTIBLE_TYPES.SOUL_SHARDS].base,
-  soulShardsGrowth:
-    DEFAULT_COLLECTIBLE_QUANTITY_SETTINGS[COLLECTIBLE_TYPES.SOUL_SHARDS].growth,
-  soulShardsMin:
-    DEFAULT_COLLECTIBLE_QUANTITY_SETTINGS[COLLECTIBLE_TYPES.SOUL_SHARDS].min,
-  soulShardsMax:
-    DEFAULT_COLLECTIBLE_QUANTITY_SETTINGS[COLLECTIBLE_TYPES.SOUL_SHARDS].max,
-  healthCapsuleBase:
-    DEFAULT_COLLECTIBLE_QUANTITY_SETTINGS[COLLECTIBLE_TYPES.HEALTH_CAPSULE]
-      .base,
-  healthCapsuleGrowth:
-    DEFAULT_COLLECTIBLE_QUANTITY_SETTINGS[COLLECTIBLE_TYPES.HEALTH_CAPSULE]
-      .growth,
-  healthCapsuleMin:
-    DEFAULT_COLLECTIBLE_QUANTITY_SETTINGS[COLLECTIBLE_TYPES.HEALTH_CAPSULE].min,
-  healthCapsuleMax:
-    DEFAULT_COLLECTIBLE_QUANTITY_SETTINGS[COLLECTIBLE_TYPES.HEALTH_CAPSULE].max,
-  keycardBase: DEFAULT_COLLECTIBLE_QUANTITY_SETTINGS[KEYCARD_COLLECTIBLE_TYPE].base,
-  keycardGrowth:
-    DEFAULT_COLLECTIBLE_QUANTITY_SETTINGS[KEYCARD_COLLECTIBLE_TYPE].growth,
-  keycardMin: DEFAULT_COLLECTIBLE_QUANTITY_SETTINGS[KEYCARD_COLLECTIBLE_TYPE].min,
-  keycardMax: DEFAULT_COLLECTIBLE_QUANTITY_SETTINGS[KEYCARD_COLLECTIBLE_TYPE].max,
-  echoRevealBase:
-    DEFAULT_COLLECTIBLE_QUANTITY_SETTINGS[COLLECTIBLE_TYPES.ECHO_REVEAL].base,
-  echoRevealGrowth:
-    DEFAULT_COLLECTIBLE_QUANTITY_SETTINGS[COLLECTIBLE_TYPES.ECHO_REVEAL].growth,
-  echoRevealMin:
-    DEFAULT_COLLECTIBLE_QUANTITY_SETTINGS[COLLECTIBLE_TYPES.ECHO_REVEAL].min,
-  echoRevealMax:
-    DEFAULT_COLLECTIBLE_QUANTITY_SETTINGS[COLLECTIBLE_TYPES.ECHO_REVEAL].max,
-  optionalDefaultBase: 2,
-  optionalDefaultGrowth: 1.2,
-  optionalDefaultMin: 2,
-  optionalDefaultMax: 6,
-  areaExponent: 0.72,
-  maxAreaScale: 7.5,
-  quantityVariance: 0.14,
+  permanentCategories: PERMANENT_COLLECTIBLE_CATEGORIES,
+  optionalCategories: OPTIONAL_COLLECTIBLE_CATEGORIES,
+  optionalSelectionCount: OPTIONAL_COLLECTIBLE_PICK_COUNT,
+  forcedOptionalCategories: null,
+  quantitySettings: DEFAULT_COLLECTIBLE_QUANTITY_SETTINGS,
+  perCategoryQuantities: null,
+  maxTotalCollectibleItems: 64,
+  maxWalkableOccupancyRatio: 0.44,
+  maxKeycards: 8,
+  maxKeycardWalkableRatio: 0.25,
 });
 
 export function resolveMazeProgressionConfig(overrides = {}) {
@@ -232,93 +192,106 @@ export function resolveMazeProgressionConfig(overrides = {}) {
 }
 
 export function resolveCollectibleProgressionConfig(overrides = {}) {
-  const base = DEFAULT_COLLECTIBLE_PROGRESSION_CONFIG;
-  if (!overrides || typeof overrides !== 'object') {
-    return base;
-  }
+  const src = overrides && typeof overrides === 'object' ? overrides : {};
+  const allowEmpty = Boolean(src.allowEmpty);
 
-  const pickInt = (key, fallback, minVal = 0, maxVal = 50) => {
-    const num = Number(overrides[key]);
-    if (!Number.isFinite(num)) return fallback;
-    return Math.max(minVal, Math.min(maxVal, Math.floor(num)));
-  };
-  const pickFloat = (key, fallback, minVal = 0, maxVal = 20) => {
-    const num = Number(overrides[key]);
-    if (!Number.isFinite(num)) return fallback;
-    return Math.max(minVal, Math.min(maxVal, num));
-  };
+  const rawPermanent =
+    Array.isArray(src.permanentCategories) &&
+    (allowEmpty || src.permanentCategories.length > 0)
+      ? src.permanentCategories
+      : DEFAULT_COLLECTIBLE_PROGRESSION_CONFIG.permanentCategories;
+  const permanentCategories = Array.from(
+    new Set(
+      rawPermanent.filter((c) => typeof c === 'string' && c.trim().length > 0)
+    )
+  );
+  const permanentSet = new Set(permanentCategories);
+
+  const rawOptional =
+    Array.isArray(src.optionalCategories) &&
+    (allowEmpty || src.optionalCategories.length > 0)
+      ? src.optionalCategories
+      : DEFAULT_COLLECTIBLE_PROGRESSION_CONFIG.optionalCategories;
+  const optionalCategories = Array.from(
+    new Set(
+      rawOptional.filter(
+        (c) => typeof c === 'string' && c.trim().length > 0 && !permanentSet.has(c)
+      )
+    )
+  );
+
+  const requestedCount = Number.isFinite(src.optionalSelectionCount)
+    ? Math.floor(src.optionalSelectionCount)
+    : Number.isFinite(src.optionalPickCount)
+      ? Math.floor(src.optionalPickCount)
+      : DEFAULT_COLLECTIBLE_PROGRESSION_CONFIG.optionalSelectionCount;
+  const optionalSelectionCount = Math.max(
+    0,
+    Math.min(optionalCategories.length, requestedCount)
+  );
+
+  const optionalSet = new Set(optionalCategories);
+  const forcedOptionalCategories = Array.isArray(src.forcedOptionalCategories)
+    ? Array.from(
+        new Set(
+          src.forcedOptionalCategories.filter(
+            (c) => typeof c === 'string' && optionalSet.has(c)
+          )
+        )
+      )
+    : null;
+
+  const quantitySettings =
+    src.quantitySettings && typeof src.quantitySettings === 'object'
+      ? { ...DEFAULT_COLLECTIBLE_QUANTITY_SETTINGS, ...src.quantitySettings }
+      : DEFAULT_COLLECTIBLE_QUANTITY_SETTINGS;
+
+  const perCategoryQuantities =
+    src.perCategoryQuantities &&
+    (typeof src.perCategoryQuantities === 'object' ||
+      typeof src.perCategoryQuantities === 'function')
+      ? src.perCategoryQuantities
+      : null;
+
+  const maxTotalCollectibleItems =
+    Number.isFinite(src.maxTotalCollectibleItems) &&
+    src.maxTotalCollectibleItems >= 1
+      ? Math.floor(src.maxTotalCollectibleItems)
+      : DEFAULT_COLLECTIBLE_PROGRESSION_CONFIG.maxTotalCollectibleItems;
+
+  const maxWalkableOccupancyRatio =
+    typeof src.maxWalkableOccupancyRatio === 'number' &&
+    Number.isFinite(src.maxWalkableOccupancyRatio) &&
+    src.maxWalkableOccupancyRatio > 0 &&
+    src.maxWalkableOccupancyRatio <= 1
+      ? src.maxWalkableOccupancyRatio
+      : DEFAULT_COLLECTIBLE_PROGRESSION_CONFIG.maxWalkableOccupancyRatio;
+
+  const maxKeycards =
+    Number.isFinite(src.maxKeycards) && src.maxKeycards >= 1
+      ? Math.floor(src.maxKeycards)
+      : DEFAULT_COLLECTIBLE_PROGRESSION_CONFIG.maxKeycards;
+
+  const maxKeycardWalkableRatio =
+    typeof src.maxKeycardWalkableRatio === 'number' &&
+    Number.isFinite(src.maxKeycardWalkableRatio) &&
+    src.maxKeycardWalkableRatio > 0 &&
+    src.maxKeycardWalkableRatio <= 1
+      ? src.maxKeycardWalkableRatio
+      : DEFAULT_COLLECTIBLE_PROGRESSION_CONFIG.maxKeycardWalkableRatio;
 
   return {
-    ...base,
-    optionalPickCount: pickInt(
-      'optionalPickCount',
-      base.optionalPickCount,
-      0,
-      OPTIONAL_COLLECTIBLE_CATEGORIES.length
-    ),
-    soulShardsBase: pickFloat('soulShardsBase', base.soulShardsBase, 1, 20),
-    soulShardsGrowth: pickFloat(
-      'soulShardsGrowth',
-      base.soulShardsGrowth,
-      0,
-      20
-    ),
-    soulShardsMin: pickInt('soulShardsMin', base.soulShardsMin, 1, 30),
-    soulShardsMax: pickInt('soulShardsMax', base.soulShardsMax, 1, 60),
-    healthCapsuleBase: pickFloat(
-      'healthCapsuleBase',
-      base.healthCapsuleBase,
-      1,
-      15
-    ),
-    healthCapsuleGrowth: pickFloat(
-      'healthCapsuleGrowth',
-      base.healthCapsuleGrowth,
-      0,
-      15
-    ),
-    healthCapsuleMin: pickInt('healthCapsuleMin', base.healthCapsuleMin, 1, 20),
-    healthCapsuleMax: pickInt('healthCapsuleMax', base.healthCapsuleMax, 1, 40),
-    keycardBase: pickFloat('keycardBase', base.keycardBase, 1, 10),
-    keycardGrowth: pickFloat('keycardGrowth', base.keycardGrowth, 0, 10),
-    keycardMin: pickInt('keycardMin', base.keycardMin, 1, 12),
-    keycardMax: pickInt('keycardMax', base.keycardMax, 1, 16),
-    echoRevealBase: pickFloat('echoRevealBase', base.echoRevealBase, 1, 12),
-    echoRevealGrowth: pickFloat(
-      'echoRevealGrowth',
-      base.echoRevealGrowth,
-      0,
-      12
-    ),
-    echoRevealMin: pickInt('echoRevealMin', base.echoRevealMin, 1, 12),
-    echoRevealMax: pickInt('echoRevealMax', base.echoRevealMax, 1, 24),
-    optionalDefaultBase: pickFloat(
-      'optionalDefaultBase',
-      base.optionalDefaultBase,
-      1,
-      10
-    ),
-    optionalDefaultGrowth: pickFloat(
-      'optionalDefaultGrowth',
-      base.optionalDefaultGrowth,
-      0,
-      10
-    ),
-    optionalDefaultMin: pickInt(
-      'optionalDefaultMin',
-      base.optionalDefaultMin,
-      1,
-      12
-    ),
-    optionalDefaultMax: pickInt(
-      'optionalDefaultMax',
-      base.optionalDefaultMax,
-      1,
-      24
-    ),
-    areaExponent: pickFloat('areaExponent', base.areaExponent, 0.25, 1.5),
-    maxAreaScale: pickFloat('maxAreaScale', base.maxAreaScale, 1, 20),
-    quantityVariance: pickFloat('quantityVariance', base.quantityVariance, 0, 0.5),
+    allowEmpty,
+    permanentCategories,
+    optionalCategories,
+    optionalSelectionCount,
+    forcedOptionalCategories,
+    quantitySettings,
+    perCategoryQuantities,
+    maxTotalCollectibleItems,
+    maxWalkableOccupancyRatio,
+    maxKeycards,
+    maxKeycardWalkableRatio,
   };
 }
 
@@ -417,200 +390,378 @@ export function calculateBraidFactorForLevel(
   });
 }
 
-function getCollectibleCategoryBounds(type, cfg) {
-  if (type === COLLECTIBLE_TYPES.SOUL_SHARDS) {
-    return {
-      base: cfg.soulShardsBase,
-      growth: cfg.soulShardsGrowth,
-      min: cfg.soulShardsMin,
-      max: cfg.soulShardsMax,
-    };
+function estimateMazeWalkableCells(rows, cols, explicitWalkableCount = null) {
+  if (Number.isFinite(explicitWalkableCount) && explicitWalkableCount > 0) {
+    return Math.floor(explicitWalkableCount);
   }
-  if (type === COLLECTIBLE_TYPES.HEALTH_CAPSULE) {
-    return {
-      base: cfg.healthCapsuleBase,
-      growth: cfg.healthCapsuleGrowth,
-      min: cfg.healthCapsuleMin,
-      max: cfg.healthCapsuleMax,
-    };
-  }
-  if (type === KEYCARD_COLLECTIBLE_TYPE) {
-    return {
-      base: cfg.keycardBase,
-      growth: cfg.keycardGrowth,
-      min: cfg.keycardMin,
-      max: cfg.keycardMax,
-    };
-  }
-  if (type === COLLECTIBLE_TYPES.ECHO_REVEAL) {
-    return {
-      base: cfg.echoRevealBase,
-      growth: cfg.echoRevealGrowth,
-      min: cfg.echoRevealMin,
-      max: cfg.echoRevealMax,
-    };
-  }
-  const preset = DEFAULT_COLLECTIBLE_QUANTITY_SETTINGS[type];
-  if (preset) {
-    return {
-      base: preset.base,
-      growth: preset.growth,
-      min: preset.min,
-      max: preset.max,
-    };
-  }
-  return {
-    base: cfg.optionalDefaultBase,
-    growth: cfg.optionalDefaultGrowth,
-    min: cfg.optionalDefaultMin,
-    max: cfg.optionalDefaultMax,
-  };
+  const safeRows =
+    Number.isFinite(rows) && rows >= 3 ? rows : DEFAULT_BASE_MAZE_DIMENSION;
+  const safeCols =
+    Number.isFinite(cols) && cols >= 3 ? cols : DEFAULT_BASE_MAZE_DIMENSION;
+  return Math.max(1, Math.floor(((safeRows - 1) * (safeCols - 1)) / 2));
 }
 
-function computeScaledMazeAreaRatio(
-  dimensions,
-  cfg = DEFAULT_COLLECTIBLE_PROGRESSION_CONFIG,
-  mazeCfg = DEFAULT_MAZE_PROGRESSION_CONFIG
-) {
-  const rows = Number.isInteger(dimensions?.rows)
-    ? dimensions.rows
-    : mazeCfg.baseDimension;
-  const cols = Number.isInteger(dimensions?.cols)
-    ? dimensions.cols
-    : mazeCfg.baseDimension;
-  const baseArea = mazeCfg.baseDimension * mazeCfg.baseDimension;
-  const rawAreaRatio = (rows * cols) / Math.max(1, baseArea);
-  return Math.min(
-    cfg.maxAreaScale,
-    Math.max(1, Math.pow(Math.max(1, rawAreaRatio), cfg.areaExponent))
-  );
+function resolveSeedAndLevel(params = {}) {
+  const safeParams = params && typeof params === 'object' ? params : {};
+  const normLevel = normalizeLevel(safeParams.level ?? DEFAULT_INITIAL_LEVEL);
+  const normBaseSeed =
+    safeParams.baseSeed !== undefined &&
+    safeParams.baseSeed !== null &&
+    safeParams.baseSeed !== ''
+      ? normalizeBaseSeed(safeParams.baseSeed)
+      : INITIAL_BASE_SEED;
+  const hasExplicitSeed =
+    safeParams.seed !== undefined &&
+    safeParams.seed !== null &&
+    safeParams.seed !== '';
+  const resolvedSeed = hasExplicitSeed
+    ? safeParams.seed
+    : getLevelSeed(normLevel, normBaseSeed);
+
+  return { safeParams, normLevel, normBaseSeed, resolvedSeed };
 }
 
 /**
- * Deterministically selects the active collectible categories for a level:
- *   - All 4 permanent categories (`soul_shards`, `health_capsule`, `resonance_keycard`, `echo_reveal`)
- *   - 4 unique optional categories sampled without replacement from the 8 optional pool
+ * Stage 1: Deterministically selects collectible categories for a level using an
+ * isolated collectible-selection PRNG stream.
+ *
+ * Always includes all 4 permanent categories (`soul_shards`, `health_capsule`,
+ * `resonance_keycard`, `echo_reveal`) and randomly selects 4 of 8 optional
+ * categories without replacement. No unlock schedules are applied.
  */
-export function selectCollectibleCategoriesForLevel({
-  level = DEFAULT_INITIAL_LEVEL,
-  seed = INITIAL_BASE_SEED,
-  progressionConfig = DEFAULT_COLLECTIBLE_PROGRESSION_CONFIG,
-} = {}) {
-  const normLevel = normalizeLevel(level);
-  const cfg = resolveCollectibleProgressionConfig(progressionConfig);
-  const pickCount = Math.max(
-    0,
-    Math.min(OPTIONAL_COLLECTIBLE_CATEGORIES.length, cfg.optionalPickCount)
+export function selectCollectibleCategoriesForLevel(params = {}) {
+  const { safeParams, normLevel, resolvedSeed } = resolveSeedAndLevel(params);
+  const cfg = resolveCollectibleProgressionConfig(
+    safeParams.collectibleConfig ?? safeParams.progressionConfig
   );
-  const selectionSeed = `collectible-selection:level:${normLevel}:seed:${String(seed)}`;
-  const rng = createRng(selectionSeed);
 
-  const shuffledOptional = shuffleWithRng(
-    [...OPTIONAL_COLLECTIBLE_CATEGORIES],
-    rng
+  const selectionSeed = `collectible-selection:level:${normLevel}:seed:${resolvedSeed}`;
+  const selectionRng = createRng(selectionSeed);
+  const shuffledOptionals = shuffleWithRng(cfg.optionalCategories, selectionRng);
+
+  let selectedOptionalCategories;
+  if (
+    cfg.forcedOptionalCategories &&
+    cfg.forcedOptionalCategories.length > 0
+  ) {
+    const forced = cfg.forcedOptionalCategories.slice(
+      0,
+      cfg.optionalSelectionCount
+    );
+    const forcedSet = new Set(forced);
+    const remainder = shuffledOptionals.filter((c) => !forcedSet.has(c));
+    selectedOptionalCategories = [...forced, ...remainder].slice(
+      0,
+      cfg.optionalSelectionCount
+    );
+  } else {
+    selectedOptionalCategories = shuffledOptionals.slice(
+      0,
+      cfg.optionalSelectionCount
+    );
+  }
+
+  const selectedOptionalSet = new Set(selectedOptionalCategories);
+  const unselectedOptionalCategories = cfg.optionalCategories.filter(
+    (c) => !selectedOptionalSet.has(c)
   );
-  const selectedOptional = shuffledOptional.slice(0, pickCount);
-  const permanentCategories = [...PERMANENT_COLLECTIBLE_CATEGORIES];
-  const activeCategories = [...permanentCategories, ...selectedOptional];
+
+  const selectedCategories = [
+    ...cfg.permanentCategories,
+    ...selectedOptionalCategories,
+  ];
+  const selectedItemCategories = selectedCategories.filter(
+    (c) => c !== KEYCARD_COLLECTIBLE_TYPE
+  );
 
   return {
     level: normLevel,
+    seed: resolvedSeed,
     selectionSeed,
-    permanentCategories,
-    optionalPool: [...OPTIONAL_COLLECTIBLE_CATEGORIES],
-    selectedOptional,
-    activeCategories,
+    permanentCategories: [...cfg.permanentCategories],
+    optionalCategoriesPool: [...cfg.optionalCategories],
+    selectedOptionalCategories,
+    unselectedOptionalCategories,
+    selectedCategories,
+    selectedItemCategories,
+    keycardSelected: cfg.permanentCategories.includes(KEYCARD_COLLECTIBLE_TYPE),
+    totalAvailableCategories:
+      cfg.permanentCategories.length + cfg.optionalCategories.length,
+    activeCategoryCount: selectedCategories.length,
   };
 }
 
+function normalizeQuantityRange(rawRange, fallbackMin = 1, fallbackMax = 2) {
+  if (Number.isFinite(rawRange)) {
+    const val = Math.max(0, Math.floor(rawRange));
+    return { min: val, max: val };
+  }
+  if (rawRange && typeof rawRange === 'object') {
+    const min = Number.isFinite(rawRange.min)
+      ? Math.max(0, Math.floor(rawRange.min))
+      : fallbackMin;
+    const rawMax = Number.isFinite(rawRange.max)
+      ? Math.max(min, Math.floor(rawRange.max))
+      : Math.max(min, fallbackMax);
+    return { min, max: rawMax };
+  }
+  return { min: fallbackMin, max: Math.max(fallbackMin, fallbackMax) };
+}
+
+function getEffectiveScaleLevel(normLevel, rows, cols) {
+  if (!Number.isFinite(rows) || !Number.isFinite(cols)) {
+    return normLevel;
+  }
+  const area = rows * cols;
+  if (area <= DEFAULT_BASE_MAZE_DIMENSION * DEFAULT_BASE_MAZE_DIMENSION) {
+    return Math.min(normLevel, 5);
+  }
+  if (area <= 289) return Math.min(normLevel, 10);
+  if (area <= 625) return Math.min(normLevel, 20);
+  return normLevel;
+}
+
+function resolveCategoryRangeForLevel(category, effectiveLevel, cfg, context) {
+  if (cfg.perCategoryQuantities) {
+    const rawOverride =
+      typeof cfg.perCategoryQuantities === 'function'
+        ? cfg.perCategoryQuantities(category, context)
+        : cfg.perCategoryQuantities[category];
+    if (rawOverride !== undefined && rawOverride !== null) {
+      return normalizeQuantityRange(rawOverride, 1, 2);
+    }
+  }
+
+  const schedule = cfg.quantitySettings?.[category];
+  if (Array.isArray(schedule) && schedule.length > 0) {
+    for (let i = 0; i < schedule.length; i += 1) {
+      const tier = schedule[i];
+      if (!tier) continue;
+      const minL = Number.isFinite(tier.minLevel) ? tier.minLevel : 1;
+      const maxL =
+        tier.maxLevel === Infinity || Number.isFinite(tier.maxLevel)
+          ? tier.maxLevel
+          : Infinity;
+      if (effectiveLevel >= minL && effectiveLevel <= maxL) {
+        return normalizeQuantityRange(tier, 1, 2);
+      }
+    }
+    return normalizeQuantityRange(schedule[schedule.length - 1], 1, 2);
+  }
+
+  if (schedule && typeof schedule === 'object') {
+    return normalizeQuantityRange(schedule, 1, 2);
+  }
+
+  return category === COLLECTIBLE_TYPES.SOUL_SHARDS
+    ? { min: 6, max: 10 }
+    : { min: 1, max: 2 };
+}
+
 /**
- * Computes deterministic, area-scaled collectible spawn quantities for each
- * active category on the given level.
+ * Stage 2: Deterministically allocates level-aware & maze-size-aware quantities
+ * for each selected category using an isolated collectible-allocation PRNG stream.
  */
-export function allocateCollectibleQuantitiesForLevel({
-  level = DEFAULT_INITIAL_LEVEL,
-  seed = INITIAL_BASE_SEED,
-  dimensions = null,
-  activeCategories = null,
-  objectivesEnabled = true,
-  progressionConfig = DEFAULT_MAZE_PROGRESSION_CONFIG,
-  collectibleConfig = DEFAULT_COLLECTIBLE_PROGRESSION_CONFIG,
-} = {}) {
-  const normLevel = normalizeLevel(level);
-  const mazeCfg = resolveMazeProgressionConfig(progressionConfig);
-  const colCfg = resolveCollectibleProgressionConfig(collectibleConfig);
-  const dims =
-    dimensions && dimensions.rows && dimensions.cols
-      ? dimensions
-      : calculateMazeDimensionsForLevel(normLevel, mazeCfg);
-
-  const selection =
-    Array.isArray(activeCategories) && activeCategories.length > 0
-      ? {
-          level: normLevel,
-          selectionSeed: `collectible-selection:level:${normLevel}:seed:${String(seed)}`,
-          permanentCategories: [...PERMANENT_COLLECTIBLE_CATEGORIES],
-          optionalPool: [...OPTIONAL_COLLECTIBLE_CATEGORIES],
-          selectedOptional: activeCategories.filter((c) =>
-            OPTIONAL_COLLECTIBLE_CATEGORIES.includes(c)
-          ),
-          activeCategories: [...activeCategories],
-        }
-      : selectCollectibleCategoriesForLevel({
-          level: normLevel,
-          seed,
-          progressionConfig: colCfg,
-        });
-
-  const areaScale = computeScaledMazeAreaRatio(dims, colCfg, mazeCfg);
-  const levelProgress = Math.max(0, areaScale - 1);
-  const rng = createRng(
-    `collectible-allocation:level:${normLevel}:seed:${String(seed)}`
+export function allocateCollectibleQuantitiesForLevel(params = {}) {
+  const { safeParams, normLevel, resolvedSeed } = resolveSeedAndLevel(params);
+  const cfg = resolveCollectibleProgressionConfig(
+    safeParams.collectibleConfig ?? safeParams.progressionConfig
   );
 
-  const byCategory = {};
-  for (let i = 0; i < selection.activeCategories.length; i += 1) {
-    const category = selection.activeCategories[i];
-    if (category === KEYCARD_COLLECTIBLE_TYPE && !objectivesEnabled) {
-      byCategory[category] = 0;
+  const rows = safeParams.rows ?? safeParams.dimensions?.rows;
+  const cols = safeParams.cols ?? safeParams.dimensions?.cols;
+
+  const selection =
+    safeParams.selection &&
+    Array.isArray(safeParams.selection.selectedCategories) &&
+    Array.isArray(safeParams.selection.selectedItemCategories)
+      ? safeParams.selection
+      : selectCollectibleCategoriesForLevel({
+          level: normLevel,
+          baseSeed: safeParams.baseSeed,
+          seed: resolvedSeed,
+          collectibleConfig: cfg,
+        });
+
+  const allocationSeed = `collectible-allocation:level:${normLevel}:seed:${resolvedSeed}`;
+  const allocationRng = createRng(allocationSeed);
+
+  const effectiveLevel = getEffectiveScaleLevel(normLevel, rows, cols);
+
+  const categoryQuantities = {};
+  const categoryRanges = {};
+  const itemQuantities = {};
+  let keycardCount = 0;
+
+  for (let i = 0; i < selection.selectedCategories.length; i += 1) {
+    const category = selection.selectedCategories[i];
+    const range = resolveCategoryRangeForLevel(category, effectiveLevel, cfg, {
+      level: normLevel,
+      effectiveLevel,
+      seed: resolvedSeed,
+      rows,
+      cols,
+      walkableCount: safeParams.walkableCount,
+    });
+    categoryRanges[category] = range;
+
+    const rolled =
+      range.max <= range.min
+        ? range.min
+        : range.min + Math.floor(allocationRng() * (range.max - range.min + 1));
+
+    if (
+      category === KEYCARD_COLLECTIBLE_TYPE &&
+      safeParams.objectivesEnabled === false
+    ) {
+      categoryQuantities[category] = 0;
+      keycardCount = 0;
       continue;
     }
 
-    const bounds = getCollectibleCategoryBounds(category, colCfg);
-    const variance =
-      colCfg.quantityVariance > 0
-        ? 1 + (rng() * 2 - 1) * colCfg.quantityVariance
-        : 1;
-    const rawCount =
-      (bounds.base + levelProgress * bounds.growth) * variance;
-    const clamped = Math.max(
-      bounds.min,
-      Math.min(bounds.max, Math.round(rawCount))
-    );
-    byCategory[category] = clamped;
+    categoryQuantities[category] = rolled;
+    if (category === KEYCARD_COLLECTIBLE_TYPE) {
+      keycardCount = rolled;
+    } else {
+      itemQuantities[category] = rolled;
+    }
   }
 
-  let totalNonKeycardItems = 0;
-  let totalAllCollectibles = 0;
-  for (let i = 0; i < selection.activeCategories.length; i += 1) {
-    const category = selection.activeCategories[i];
-    const count = byCategory[category] || 0;
-    totalAllCollectibles += count;
-    if (category !== KEYCARD_COLLECTIBLE_TYPE) {
-      totalNonKeycardItems += count;
+  const estimatedWalkable = estimateMazeWalkableCells(
+    rows,
+    cols,
+    safeParams.walkableCount
+  );
+  const keycardPreCapCount = keycardCount;
+  const hasExplicitKeycardOverride = Boolean(
+    cfg.perCategoryQuantities &&
+      (typeof cfg.perCategoryQuantities === 'function'
+        ? cfg.perCategoryQuantities(KEYCARD_COLLECTIBLE_TYPE, {
+            level: normLevel,
+            effectiveLevel,
+            seed: resolvedSeed,
+            rows,
+            cols,
+            walkableCount: safeParams.walkableCount,
+          }) !== undefined
+        : cfg.perCategoryQuantities[KEYCARD_COLLECTIBLE_TYPE] !== undefined &&
+          cfg.perCategoryQuantities[KEYCARD_COLLECTIBLE_TYPE] !== null)
+  );
+  const keycardCapacityCap = Math.max(
+    estimatedWalkable >= 4 ? 1 : 0,
+    Math.min(
+      cfg.maxKeycards,
+      Math.floor(estimatedWalkable * cfg.maxKeycardWalkableRatio)
+    )
+  );
+  let wasKeycardCapacityCapped = false;
+  if (
+    safeParams.objectivesEnabled !== false &&
+    !hasExplicitKeycardOverride &&
+    selection.keycardSelected &&
+    keycardCount > keycardCapacityCap
+  ) {
+    keycardCount = keycardCapacityCap;
+    categoryQuantities[KEYCARD_COLLECTIBLE_TYPE] = keycardCount;
+    wasKeycardCapacityCapped = true;
+  }
+
+  if (
+    safeParams.objectivesEnabled !== false &&
+    hasExplicitKeycardOverride &&
+    selection.keycardSelected &&
+    keycardCount > Math.max(0, estimatedWalkable - 2)
+  ) {
+    keycardCount = Math.max(0, estimatedWalkable - 2);
+    categoryQuantities[KEYCARD_COLLECTIBLE_TYPE] = keycardCount;
+    wasKeycardCapacityCapped = true;
+  }
+
+  const occupancyCap =
+    cfg.allowEmpty && selection.selectedItemCategories.length === 0
+      ? 0
+      : Math.max(
+          selection.selectedItemCategories.length,
+          Math.floor(estimatedWalkable * cfg.maxWalkableOccupancyRatio)
+        );
+  const totalItemCap = Math.min(cfg.maxTotalCollectibleItems, occupancyCap);
+
+  let preCapItemTotal = 0;
+  for (let i = 0; i < selection.selectedItemCategories.length; i += 1) {
+    preCapItemTotal += itemQuantities[selection.selectedItemCategories[i]] || 0;
+  }
+
+  let plannedItemTotal = preCapItemTotal;
+  let wasCapacityCapped = false;
+
+  if (plannedItemTotal > totalItemCap) {
+    wasCapacityCapped = true;
+    const shardType = COLLECTIBLE_TYPES.SOUL_SHARDS;
+    const shardMinFloor = Math.min(
+      itemQuantities[shardType] || 0,
+      Math.max(1, Math.min(6, Math.floor(totalItemCap * 0.35)))
+    );
+
+    while (
+      plannedItemTotal > totalItemCap &&
+      (itemQuantities[shardType] || 0) > shardMinFloor
+    ) {
+      itemQuantities[shardType] -= 1;
+      categoryQuantities[shardType] = itemQuantities[shardType];
+      plannedItemTotal -= 1;
+    }
+
+    const nonShardTypes = selection.selectedItemCategories.filter(
+      (c) => c !== shardType
+    );
+    let guard = plannedItemTotal;
+    while (plannedItemTotal > totalItemCap && guard > 0) {
+      let trimmed = false;
+      for (
+        let i = nonShardTypes.length - 1;
+        i >= 0 && plannedItemTotal > totalItemCap;
+        i -= 1
+      ) {
+        const type = nonShardTypes[i];
+        if ((itemQuantities[type] || 0) > 1) {
+          itemQuantities[type] -= 1;
+          categoryQuantities[type] = itemQuantities[type];
+          plannedItemTotal -= 1;
+          trimmed = true;
+        }
+      }
+      if (!trimmed && (itemQuantities[shardType] || 0) > 1) {
+        itemQuantities[shardType] -= 1;
+        categoryQuantities[shardType] = itemQuantities[shardType];
+        plannedItemTotal -= 1;
+        trimmed = true;
+      }
+      if (!trimmed) break;
+      guard -= 1;
     }
   }
 
   return {
     level: normLevel,
-    dimensions: dims,
-    areaScale: Math.round(areaScale * 1000) / 1000,
-    objectivesEnabled: Boolean(objectivesEnabled),
-    selection,
-    byCategory,
-    keycardCount: byCategory[KEYCARD_COLLECTIBLE_TYPE] || 0,
-    totalNonKeycardItems,
-    totalAllCollectibles,
+    effectiveLevel,
+    seed: resolvedSeed,
+    allocationSeed,
+    selectedCategories: [...selection.selectedCategories],
+    selectedItemCategories: [...selection.selectedItemCategories],
+    selectedOptionalCategories: [...selection.selectedOptionalCategories],
+    unselectedOptionalCategories: [...selection.unselectedOptionalCategories],
+    categoryRanges,
+    categoryQuantities,
+    itemQuantities,
+    keycardCount,
+    keycardPreCapCount,
+    keycardCapacityCap,
+    wasKeycardCapacityCapped,
+    totalTargetItems: plannedItemTotal,
+    totalTargetCollectibles: plannedItemTotal + keycardCount,
+    totalItemCap,
+    preCapItemTotal,
+    wasCapacityCapped,
   };
 }
 
@@ -637,16 +788,25 @@ export function getLevelConfig(
   );
 
   const collectibleConfigOverrides =
-    progressionConfig?.collectibles &&
-    typeof progressionConfig.collectibles === 'object'
-      ? progressionConfig.collectibles
-      : progressionConfig;
-  const collectibles = allocateCollectibleQuantitiesForLevel({
+    progressionConfig?.collectibles ??
+    progressionConfig?.collectibleConfig ??
+    progressionConfig?.collectibleProgression ??
+    undefined;
+
+  const collectibleSelection = selectCollectibleCategoriesForLevel({
     level: normalizedLevel,
+    baseSeed: normalizedBase,
     seed,
-    dimensions,
+    collectibleConfig: collectibleConfigOverrides,
+  });
+  const collectibleAllocation = allocateCollectibleQuantitiesForLevel({
+    level: normalizedLevel,
+    baseSeed: normalizedBase,
+    seed,
+    rows: dimensions.rows,
+    cols: dimensions.cols,
+    selection: collectibleSelection,
     objectivesEnabled: progressionConfig?.objectivesEnabled !== false,
-    progressionConfig: resolvedConfig,
     collectibleConfig: collectibleConfigOverrides,
   });
 
@@ -660,7 +820,17 @@ export function getLevelConfig(
     dimensions,
     braidFactor,
     maxDimension: resolvedConfig.maxDimension,
-    mazeAreaScale: collectibles.areaScale,
-    collectibles,
+    collectibleSelection,
+    collectibleAllocation,
+    collectibles: collectibleAllocation,
+    keycardAllocation: {
+      category: KEYCARD_COLLECTIBLE_TYPE,
+      allocatedCount: collectibleAllocation.keycardCount,
+      preCapCount: collectibleAllocation.keycardPreCapCount,
+      capacityCap: collectibleAllocation.keycardCapacityCap,
+      wasCapacityCapped: collectibleAllocation.wasKeycardCapacityCapped,
+      range:
+        collectibleAllocation.categoryRanges[KEYCARD_COLLECTIBLE_TYPE] || null,
+    },
   };
 }

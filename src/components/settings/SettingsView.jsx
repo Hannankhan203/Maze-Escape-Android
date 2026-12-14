@@ -424,10 +424,11 @@ function SettingsViewInner({
 
           <SettingsToggleRow
             title="Audio Subtitles"
-            description="Saved accessibility preference to show captions for nearby horror cues in gameplay."
+            description="Displays on-screen captions for collectible, keycard, ability, and facility audio cues during gameplay."
             value={audio.subtitles}
             onValueChange={(val) => updateSetting('audio', 'subtitles', val)}
-            scopeTag="Gameplay Pending"
+            scopeTag="Live"
+            scopeActive
             testID="setting-audio-subtitles"
           />
         </View>
@@ -478,12 +479,13 @@ function SettingsViewInner({
 
           <SettingsToggleRow
             title="Touch Haptics"
-            description="Saved preference for tactile feedback cues (not active in this Expo Go build)."
+            description="Triggers tactile feedback for collectible pickups, keycards, gate unlocks, and ability activations on mobile devices."
             value={controls.touchHaptics}
             onValueChange={(val) =>
               updateSetting('controls', 'touchHaptics', val)
             }
-            scopeTag="Gameplay Pending"
+            scopeTag="Live"
+            scopeActive
             testID="setting-controls-haptics"
           />
 
