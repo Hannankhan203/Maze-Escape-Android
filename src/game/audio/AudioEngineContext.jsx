@@ -8,6 +8,11 @@ import {
 } from './StartScreenAmbienceController';
 import { PauseMenuAmbienceController } from './PauseMenuAmbienceController';
 import { FlashlightSfxController } from './FlashlightSfxController';
+import {
+  CollectibleSfxController,
+  getCollectibleSfxCueForItem,
+  getCollectibleSfxSubtitle,
+} from './CollectibleSfxController';
 import { AudioEngineContext } from './useAudioEngine';
 
 const DEFAULT_SETTINGS = Object.freeze({
@@ -88,6 +93,7 @@ export function AudioEngineProvider({
   const controllerRef = useRef(null);
   const pauseControllerRef = useRef(null);
   const flashlightSfxRef = useRef(null);
+  const collectibleSfxRef = useRef(null);
   const audioSettingsRef = useRef(normalizedInitial);
   const isMountedRef = useRef(true);
   const isAppBackgroundedRef = useRef(
@@ -148,6 +154,24 @@ export function AudioEngineProvider({
     return flashlightSfxRef.current;
   }, []);
 
+  const getCollectibleSfxController = useCallback(() => {
+    if (!collectibleSfxRef.current) {
+      const sfxCtrl = new CollectibleSfxController({
+        master: audioSettingsRef.current.master,
+        effects: audioSettingsRef.current.effects,
+        muted: audioSettingsRef.current.muted,
+      });
+      if (
+        isAppBackgroundedRef.current ||
+        (AppState.currentState || 'active') !== 'active'
+      ) {
+        sfxCtrl.handleAppBackground();
+      }
+      collectibleSfxRef.current = sfxCtrl;
+    }
+    return collectibleSfxRef.current;
+  }, []);
+
   // React to SettingsContext audio changes (local hydration, cloud hydration, user edits, sign-out)
   useEffect(() => {
     if (!settingsContext?.audio) {
@@ -183,6 +207,13 @@ export function AudioEngineProvider({
         muted: nextMix.muted,
       });
     }
+    if (collectibleSfxRef.current) {
+      collectibleSfxRef.current.setVolumeSettings({
+        master: nextMix.master,
+        effects: nextMix.effects,
+        muted: nextMix.muted,
+      });
+    }
   }, [settingsContext?.audio]);
 
   // Android foreground/background AppState lifecycle management
@@ -195,6 +226,7 @@ export function AudioEngineProvider({
       controller.pauseForBackground();
       pauseControllerRef.current?.handleAppBackground();
       flashlightSfxRef.current?.handleAppBackground();
+      collectibleSfxRef.current?.handleAppBackground();
       if (isMountedRef.current) {
         setIsPauseAmbiencePlaying(false);
       }
@@ -206,6 +238,7 @@ export function AudioEngineProvider({
         controller.pauseForBackground();
         pauseControllerRef.current?.handleAppBackground();
         flashlightSfxRef.current?.handleAppBackground();
+        collectibleSfxRef.current?.handleAppBackground();
         if (isMountedRef.current) {
           setIsPauseAmbiencePlaying(false);
         }
@@ -214,6 +247,7 @@ export function AudioEngineProvider({
         controller.resumeFromForeground().catch(() => {});
         pauseControllerRef.current?.handleAppForeground();
         flashlightSfxRef.current?.handleAppForeground();
+        collectibleSfxRef.current?.handleAppForeground();
         if (isMountedRef.current) {
           setIsPauseAmbiencePlaying(
             Boolean(pauseControllerRef.current?.isRunning())
@@ -246,6 +280,10 @@ export function AudioEngineProvider({
       if (flashlightSfxRef.current) {
         flashlightSfxRef.current.dispose();
         flashlightSfxRef.current = null;
+      }
+      if (collectibleSfxRef.current) {
+        collectibleSfxRef.current.dispose();
+        collectibleSfxRef.current = null;
       }
     };
   }, []);
@@ -338,6 +376,13 @@ export function AudioEngineProvider({
           muted: nextMix.muted,
         });
       }
+      if (collectibleSfxRef.current) {
+        collectibleSfxRef.current.setVolumeSettings({
+          master: nextMix.master,
+          effects: nextMix.effects,
+          muted: nextMix.muted,
+        });
+      }
       setAudioSettings(nextMix);
 
       if (
@@ -374,6 +419,25 @@ export function AudioEngineProvider({
     [getFlashlightSfxController]
   );
 
+  const playCollectibleSfx = useCallback(
+    (itemOrCueKey, options = {}) => {
+      const sfxCtrl = getCollectibleSfxController();
+      sfxCtrl.setVolumeSettings({
+        master: audioSettingsRef.current.master,
+        effects: audioSettingsRef.current.effects,
+        muted: audioSettingsRef.current.muted,
+      });
+      const played = sfxCtrl.playCue(itemOrCueKey, options);
+      const cueKey = getCollectibleSfxCueForItem(itemOrCueKey);
+      return {
+        played,
+        cueKey,
+        subtitle: getCollectibleSfxSubtitle(cueKey),
+      };
+    },
+    [getCollectibleSfxController]
+  );
+
   const contextValue = useMemo(
     () => ({
       isAvailable,
@@ -388,6 +452,7 @@ export function AudioEngineProvider({
       fadeOutForGameTransition,
       updateAudioSettings,
       playFlashlightToggleCue,
+      playCollectibleSfx,
     }),
     [
       isAvailable,
@@ -402,6 +467,7 @@ export function AudioEngineProvider({
       fadeOutForGameTransition,
       updateAudioSettings,
       playFlashlightToggleCue,
+      playCollectibleSfx,
     ]
   );
 

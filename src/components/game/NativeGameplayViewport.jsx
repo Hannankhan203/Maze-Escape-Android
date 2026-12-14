@@ -77,6 +77,13 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     onSpecialCameraStateChange = null,
     onCameraModeChange = null,
     onMinimapFrame = null,
+    initialGameplayState = null,
+    onCollectiblePickup = null,
+    onKeycardPickup = null,
+    onPickupRejected = null,
+    onExitReached = null,
+    onLockedExitAttempt = null,
+    onPlayerCellChange = null,
     onReady = null,
     onMovementBridgeReady = null,
     onContextLost = null,
@@ -144,6 +151,13 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   const onSpecialCameraStateChangeRef = useRef(onSpecialCameraStateChange);
   const onCameraModeChangeRef = useRef(onCameraModeChange);
   const onMinimapFrameRef = useRef(onMinimapFrame);
+  const initialGameplayStateRef = useRef(initialGameplayState);
+  const onCollectiblePickupRef = useRef(onCollectiblePickup);
+  const onKeycardPickupRef = useRef(onKeycardPickup);
+  const onPickupRejectedRef = useRef(onPickupRejected);
+  const onExitReachedRef = useRef(onExitReached);
+  const onLockedExitAttemptRef = useRef(onLockedExitAttempt);
+  const onPlayerCellChangeRef = useRef(onPlayerCellChange);
   const lookRegionBoundsRef = useRef(null);
   const gestureRef = useRef({
     activeTouchId: null,
@@ -168,6 +182,13 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   onSpecialCameraStateChangeRef.current = onSpecialCameraStateChange;
   onCameraModeChangeRef.current = onCameraModeChange;
   onMinimapFrameRef.current = onMinimapFrame;
+  initialGameplayStateRef.current = initialGameplayState;
+  onCollectiblePickupRef.current = onCollectiblePickup;
+  onKeycardPickupRef.current = onKeycardPickup;
+  onPickupRejectedRef.current = onPickupRejected;
+  onExitReachedRef.current = onExitReached;
+  onLockedExitAttemptRef.current = onLockedExitAttempt;
+  onPlayerCellChangeRef.current = onPlayerCellChange;
 
   const effectivePaused = Boolean(isPaused || !isAppActive);
   const interactionBlocked = Boolean(effectivePaused || isInteractionDisabled);
@@ -468,6 +489,31 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     return true;
   }, []);
 
+  const syncGameplayState = useCallback((nextState, options = {}) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      activeSession.syncGameplayState(nextState, options);
+      return true;
+    }
+    return false;
+  }, []);
+
+  const syncFlareAmmo = useCallback((payload = {}) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.syncFlareAmmo(payload);
+    }
+    return null;
+  }, []);
+
+  const triggerEchoPulse = useCallback((options = {}) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.triggerEchoPulse(options);
+    }
+    return null;
+  }, []);
+
   const beginLookTouch = useCallback((identifier, x, y) => {
     const session = sessionRef.current;
     if (
@@ -605,6 +651,9 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       cancelLookTouch: endLookTouch,
       resetCameraGesture,
       getLookRegionBounds,
+      syncGameplayState,
+      syncFlareAmmo,
+      triggerEchoPulse,
       movementInputRef: activeMovementInputRef,
     }),
     [
@@ -644,6 +693,9 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       endLookTouch,
       resetCameraGesture,
       getLookRegionBounds,
+      syncGameplayState,
+      syncFlareAmmo,
+      triggerEchoPulse,
       activeMovementInputRef,
     ]
   );
@@ -1018,6 +1070,55 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
             }
             if (typeof onMinimapFrameRef.current === 'function') {
               onMinimapFrameRef.current(minimapFrame);
+            }
+          },
+          initialGameplayState: initialGameplayStateRef.current,
+          onCollectiblePickup: (entry, contact) => {
+            if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
+              return;
+            }
+            if (typeof onCollectiblePickupRef.current === 'function') {
+              onCollectiblePickupRef.current(entry, contact);
+            }
+          },
+          onKeycardPickup: (entry, contact) => {
+            if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
+              return;
+            }
+            if (typeof onKeycardPickupRef.current === 'function') {
+              onKeycardPickupRef.current(entry, contact);
+            }
+          },
+          onPickupRejected: (payload) => {
+            if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
+              return;
+            }
+            if (typeof onPickupRejectedRef.current === 'function') {
+              onPickupRejectedRef.current(payload);
+            }
+          },
+          onExitReached: (cell) => {
+            if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
+              return;
+            }
+            if (typeof onExitReachedRef.current === 'function') {
+              onExitReachedRef.current(cell);
+            }
+          },
+          onLockedExitAttempt: (cell) => {
+            if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
+              return;
+            }
+            if (typeof onLockedExitAttemptRef.current === 'function') {
+              onLockedExitAttemptRef.current(cell);
+            }
+          },
+          onPlayerCellChange: (cell) => {
+            if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
+              return;
+            }
+            if (typeof onPlayerCellChangeRef.current === 'function') {
+              onPlayerCellChangeRef.current(cell);
             }
           },
           onFirstFrame: () => {

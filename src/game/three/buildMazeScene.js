@@ -7,6 +7,7 @@ import {
   buildEnvironment,
   disposeEnvironment,
   stepEnvironmentAtmosphere,
+  stepSpiritLanternLighting,
 } from './buildEnvironment';
 import {
   buildCeilingVents,
@@ -25,8 +26,11 @@ import {
   disposeElevatorScenery,
   pruneUnusedElevatorSceneryPools,
   resolveElevatorShaftCutouts,
+  setElevatorExitLockedState,
   syncElevatorSceneryQuality,
 } from './buildElevatorScenery';
+import { CollectibleManager } from './CollectibleManager';
+import { applyHighContrastToScene } from './highContrastOutlines';
 import {
   buildPlayer,
   disposePlayer,
@@ -266,6 +270,14 @@ function yieldToEventLoop() {
 }
 
 function disposePartialSceneSubsystems(parts, scene) {
+  if (parts.collectibleManager) {
+    try {
+      parts.collectibleManager.dispose();
+    } catch {
+      // Ignore partial teardown errors.
+    }
+    parts.collectibleManager = null;
+  }
   if (parts.playerGroup) {
     try {
       disposePlayer(parts.playerGroup);
@@ -337,6 +349,13 @@ function createMazeSceneController({
   let disposed = false;
   let activeQualityPreset =
     activeConfig.presetId || DEFAULT_RENDER_QUALITY_PRESET;
+  const initialMaze = mazeSceneData?.maze ?? null;
+  let currentExitLocked = Boolean(
+    initialMaze &&
+      initialMaze.objectivesEnabled !== false &&
+      Array.isArray(initialMaze.keycards) &&
+      initialMaze.keycards.length > 0
+  );
 
   const playerAnimator = parts.playerGroup
     ? new PlayerAnimator(parts.playerGroup, {
@@ -700,6 +719,21 @@ function createMazeSceneController({
       flarePointLight.visible = false;
     }
 
+    if (parts.elevatorSceneryGroup) {
+      setElevatorExitLockedState(parts.elevatorSceneryGroup, currentExitLocked, {
+        highContrast: activeConfig.highContrast,
+      });
+    }
+
+    applyHighContrastToScene({
+      maze: activeMaze,
+      mazeGroup: parts.mazeGroup,
+      elevatorSceneryGroup: parts.elevatorSceneryGroup,
+      collectibleManager: parts.collectibleManager,
+      isExitLocked: currentExitLocked,
+      enabled: activeConfig.highContrast,
+    });
+
     if (activeRenderer) {
       syncMazeSurfaceTextureAnisotropy(activeRenderer);
     }
@@ -714,6 +748,7 @@ function createMazeSceneController({
     elevatorSceneryGroup: parts.elevatorSceneryGroup,
     ceilingVentsGroup: parts.ceilingVentsGroup,
     ceilingLightsGroup: parts.ceilingLightsGroup,
+    collectibleManager: parts.collectibleManager,
     playerGroup: parts.playerGroup,
     flashlightRig,
     spotlight,
@@ -733,6 +768,45 @@ function createMazeSceneController({
         projectilePool[i].group.visible = false;
       }
       flarePointLight.visible = false;
+    },
+    syncCollectibleState(state = {}) {
+      if (disposed) return;
+      const targetMaze = state.maze || activeMaze;
+      if (parts.collectibleManager && targetMaze) {
+        parts.collectibleManager.syncState({
+          maze: targetMaze,
+          items: state.items !== undefined ? state.items : undefined,
+          keycards: state.keycards !== undefined ? state.keycards : undefined,
+          echoPath: state.echoPath !== undefined ? state.echoPath : [],
+          spawnBursts: state.spawnBursts !== false,
+          isReset: Boolean(state.isReset),
+        });
+      }
+      if (typeof state.isExitLocked === 'boolean') {
+        currentExitLocked = state.isExitLocked;
+        if (parts.elevatorSceneryGroup) {
+          setElevatorExitLockedState(
+            parts.elevatorSceneryGroup,
+            currentExitLocked,
+            { highContrast: activeConfig.highContrast }
+          );
+        }
+      }
+    },
+    setExitLockedState(locked) {
+      if (disposed) return;
+      currentExitLocked = Boolean(locked);
+      if (parts.elevatorSceneryGroup) {
+        setElevatorExitLockedState(
+          parts.elevatorSceneryGroup,
+          currentExitLocked,
+          { highContrast: activeConfig.highContrast }
+        );
+      }
+    },
+    spawnEchoPulse(worldPos, pulseOptions = {}) {
+      if (disposed || !parts.collectibleManager) return null;
+      return parts.collectibleManager.spawnEchoPulse(worldPos, pulseOptions);
     },
     playerAnimator,
     mazeSceneData,
@@ -774,6 +848,16 @@ function createMazeSceneController({
 
       stepFlareProjectiles(dt);
 
+      if (parts.collectibleManager && !frameOptions.collectiblesSteppedExternally) {
+        parts.collectibleManager.update(
+          dt,
+          frameOptions.playerPosition || null,
+          frameOptions.activeEffects || null,
+          null,
+          { evaluatePickups: false }
+        );
+      }
+
       if (parts.ceilingLightsGroup) {
         stepCeilingLights(parts.ceilingLightsGroup, elapsedSec, {
           focusWorldPos,
@@ -789,6 +873,12 @@ function createMazeSceneController({
           reducedMotion,
           paused: false,
           qualityPreset,
+        });
+        stepSpiritLanternLighting(parts.environmentGroup, scene, {
+          active: Boolean(frameOptions.spiritLanternActive),
+          playerPosition: frameOptions.playerPosition,
+          dt,
+          reducedMotion,
         });
       }
     },
@@ -909,6 +999,7 @@ export function buildMazeScene(
     elevatorSceneryGroup: null,
     ceilingVentsGroup: null,
     ceilingLightsGroup: null,
+    collectibleManager: null,
     playerGroup: null,
   };
 
@@ -974,7 +1065,24 @@ export function buildMazeScene(
       }
     }
 
-    // 6. Stationary Procedural Third-Person Player Character at maze.start
+    // 6. Collectible Items, Resonance Keycards, Echo Reveal Markers & Particle Bursts
+    if (maze) {
+      parts.collectibleManager = new CollectibleManager(null);
+      parts.collectibleManager.setHighContrastEnabled(activeConfig.highContrast);
+      if (parts.collectibleManager.rootGroup) {
+        root.add(parts.collectibleManager.rootGroup);
+      }
+      parts.collectibleManager.syncState({
+        maze,
+        items: maze.collectibles?.items || [],
+        keycards: maze.objectivesEnabled === false ? [] : maze.keycards || [],
+        echoPath: [],
+        spawnBursts: false,
+        isReset: true,
+      });
+    }
+
+    // 7. Stationary Procedural Third-Person Player Character at maze.start
     if (maze && startCell) {
       parts.playerGroup = buildPlayer({
         maze,
@@ -1035,6 +1143,7 @@ export async function buildMazeSceneAsync(
     elevatorSceneryGroup: null,
     ceilingVentsGroup: null,
     ceilingLightsGroup: null,
+    collectibleManager: null,
     playerGroup: null,
   };
 
@@ -1136,7 +1245,25 @@ export async function buildMazeSceneAsync(
       }
     }
 
-    // 6. Warm player procedural texture families one at a time, then build player geometry
+    // 6. Collectible Items, Resonance Keycards, Echo Reveal Markers & Particle Bursts
+    if (maze) {
+      if (!(await checkpoint())) return null;
+      parts.collectibleManager = new CollectibleManager(null);
+      parts.collectibleManager.setHighContrastEnabled(activeConfig.highContrast);
+      if (parts.collectibleManager.rootGroup) {
+        root.add(parts.collectibleManager.rootGroup);
+      }
+      parts.collectibleManager.syncState({
+        maze,
+        items: maze.collectibles?.items || [],
+        keycards: maze.objectivesEnabled === false ? [] : maze.keycards || [],
+        echoPath: [],
+        spawnBursts: false,
+        isReset: true,
+      });
+    }
+
+    // 7. Warm player procedural texture families one at a time, then build player geometry
     if (maze && startCell) {
       for (let i = 0; i < PLAYER_TEXTURE_KEYS.length; i += 1) {
         if (!(await checkpoint())) return null;

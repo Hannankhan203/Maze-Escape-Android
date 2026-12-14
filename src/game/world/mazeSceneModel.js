@@ -47,6 +47,15 @@ export function createMazeSceneData(options = {}) {
           ...(safeOptions.progressionConfig !== undefined
             ? { progressionConfig: safeOptions.progressionConfig }
             : {}),
+          ...(safeOptions.objectivesEnabled !== undefined
+            ? { objectivesEnabled: safeOptions.objectivesEnabled }
+            : {}),
+          ...(safeOptions.collectibleConfig !== undefined
+            ? { collectibleConfig: safeOptions.collectibleConfig }
+            : {}),
+          ...(safeOptions.flareAmmoConfig !== undefined
+            ? { flareAmmoConfig: safeOptions.flareAmmoConfig }
+            : {}),
         });
 
   const bounds = getMazeWorldBounds(maze);
@@ -73,6 +82,13 @@ export function createMazeSceneData(options = {}) {
         : 0,
       parMoves: maze.parMoves,
       isValid: maze.isValid,
+      objectivesEnabled: maze.objectivesEnabled !== false,
+      requiredKeys: Array.isArray(maze.keycards)
+        ? maze.keycards.length
+        : Number(maze.requiredKeys) || 0,
+      collectibleCount: Array.isArray(maze.collectibles?.items)
+        ? maze.collectibles.items.length
+        : 0,
     }),
     world: Object.freeze({
       cellSize: CELL_SIZE,

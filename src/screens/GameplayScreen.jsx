@@ -1,4 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from 'react';
 import {
   AppState,
   BackHandler,
@@ -12,6 +19,12 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import CenterCrosshair from '../components/game/CenterCrosshair';
 import { resolveCrosshairVisibility } from '../components/game/centerCrosshairState';
+import {
+  AbilityHotbar,
+  CollectiblesVitalsHud,
+  LevelCompleteModal,
+  ToastAndSubtitleOverlay,
+} from '../components/game/CollectiblesHudOverlay';
 import FlashlightIndicator from '../components/game/FlashlightIndicator';
 import Minimap3D from '../components/game/Minimap3D';
 import NativeGameplayViewport from '../components/game/NativeGameplayViewport';
@@ -36,8 +49,14 @@ import {
   buildLiveGameplaySaveState,
   buildPersistenceSnapshotFromRestoredState,
   createAndroidRestorationAdapters,
-  createInitialAndroidSessionProgress,
 } from '../game/engine/androidCloudSaveAdapters';
+import {
+  createAdvanceLevelAction,
+  createInitialGameState,
+  createReplayLevelAction,
+  createRestoreCloudSaveAction,
+  gameReducer,
+} from '../game/engine/gameReducer';
 import {
   createSavedBaseline,
   hasUnsavedSessionProgress,
@@ -50,6 +69,7 @@ import {
   normalizeCameraMode,
   resolveRenderConfig,
 } from '../game/three/renderConfig';
+import { COLLECTIBLE_TYPES } from '../game/mechanics/collectiblesConfig';
 import {
   FLARE_FEEDBACK_TYPES,
   MAX_FLARE_AMMO,
@@ -64,6 +84,7 @@ import {
   buildFlashlightHudSnapshot,
 } from '../game/mechanics/flashlightConfig';
 import { createRunTimer } from '../game/mechanics/runTimer';
+import { DEFAULT_MAX_WAYFINDER_HINTS } from '../game/mechanics/wayfinder';
 import { buildStaminaHudSnapshot } from '../game/three/staminaHudUtils';
 import { createMazeSceneData } from '../game/world/mazeSceneModel';
 import {
@@ -73,6 +94,13 @@ import {
   RADII,
   SPACING,
 } from '../theme/tokens';
+import {
+  triggerAbilityHaptic,
+  triggerGateUnlockHaptic,
+  triggerKeycardHaptic,
+  triggerPickupHaptic,
+  triggerRejectedHaptic,
+} from '../utils/haptics';
 import { normalizeBindingKeyToken } from '../utils/persistence';
 
 const SPRINT_BUTTON_SIZE = 58;
@@ -111,6 +139,38 @@ function buildInitialWeaponHud(sourceState = null) {
   };
 }
 
+function createInitialSessionProgressState(mazeSceneData, restoredSavePayload = null) {
+  const maze = mazeSceneData?.maze || null;
+  const meta = mazeSceneData?.metadata || {};
+  const restoredGs = restoredSavePayload?.gameState || null;
+  const baseState = createInitialGameState({
+    maze,
+    level: restoredGs?.currentLevel ?? meta.level ?? maze?.level ?? 1,
+    seed: restoredGs?.seed ?? meta.seed ?? maze?.seed,
+    baseSeed: restoredGs?.baseSeed ?? meta.baseSeed ?? maze?.baseSeed,
+    objectivesEnabled:
+      restoredGs?.objectivesEnabled !== undefined
+        ? restoredGs.objectivesEnabled !== false
+        : meta.objectivesEnabled !== undefined
+          ? meta.objectivesEnabled !== false
+          : maze?.objectivesEnabled !== false,
+    maxHealth: restoredGs?.maxHealth ?? 100,
+    health: restoredGs?.health,
+    maxBattery: restoredGs?.maxBattery ?? 100,
+    battery: restoredGs?.battery,
+    maxFlareAmmo: restoredGs?.maxFlareAmmo,
+    flareAmmo: restoredGs?.flareAmmo,
+    chamberLoaded: restoredGs?.chamberLoaded,
+    isSandbox: Boolean(maze?.isSandbox || meta?.isSandbox),
+    sandboxConfig: maze?.sandboxConfig ?? meta?.sandboxConfig ?? null,
+  });
+
+  if (restoredGs) {
+    return gameReducer(baseState, createRestoreCloudSaveAction(restoredGs));
+  }
+  return baseState;
+}
+
 /**
  * Full-screen landscape gameplay viewport host for THE ABYSS Android.
  *
@@ -146,6 +206,7 @@ export default function GameplayScreen({
     startPauseAmbience,
     stopPauseAmbience,
     playFlashlightToggleCue,
+    playCollectibleSfx,
   } = useAudioEngine();
 
   const persistedCameraMode = normalizeCameraMode(
@@ -154,16 +215,13 @@ export default function GameplayScreen({
   );
   const [cameraMode, setCameraMode] = useState(() => persistedCameraMode);
   const cameraModeRef = useRef(cameraMode);
-  cameraModeRef.current = cameraMode;
   const persistedCameraModeRef = useRef(persistedCameraMode);
   const prevPersistedCameraModeRef = useRef(persistedCameraMode);
-  persistedCameraModeRef.current = persistedCameraMode;
   const updateSettingFnRef = useRef(settingsContext?.updateSetting || null);
-  updateSettingFnRef.current = settingsContext?.updateSetting || null;
 
   const [isPauseMenuOpen, setIsPauseMenuOpen] = useState(false);
   const isPauseMenuOpenRef = useRef(isPauseMenuOpen);
-  isPauseMenuOpenRef.current = isPauseMenuOpen;
+  const [pauseSnapshot, setPauseSnapshot] = useState(null);
   const [isSprintPressed, setIsSprintPressed] = useState(false);
   const [staminaHud, setStaminaHud] = useState(() => buildStaminaHudSnapshot());
   const [flashlightHud, setFlashlightHud] = useState(() =>
@@ -213,33 +271,38 @@ export default function GameplayScreen({
         : null
   );
 
-  const [sessionProgress, setSessionProgress] = useState(() => {
-    if (restoredSavePayload?.gameState) {
-      return {
-        ...createInitialAndroidSessionProgress(sessionMazeSceneData),
-        ...restoredSavePayload.gameState,
-      };
-    }
-    return createInitialAndroidSessionProgress(sessionMazeSceneData);
-  });
+  const [sessionProgress, dispatchProgress] = useReducer(
+    gameReducer,
+    undefined,
+    () =>
+      createInitialSessionProgressState(
+        sessionMazeSceneData,
+        restoredSavePayload
+      )
+  );
+  const [wayfinderHintsRemaining, setWayfinderHintsRemaining] = useState(
+    DEFAULT_MAX_WAYFINDER_HINTS
+  );
+  const [toasts, setToasts] = useState(EMPTY_ARRAY);
+  const [audioSubtitle, setAudioSubtitle] = useState(null);
 
   const [savedBaseline, setSavedBaseline] = useState(() =>
     restoredSavePayload?.gameState
       ? createSavedBaseline({
-          gameState: restoredSavePayload.gameState,
+          gameState: sessionProgress,
           elapsedMs: restoredSavePayload.playtimeMs || 0,
         })
       : null
   );
 
-  const runTimerRef = useRef(null);
-  if (!runTimerRef.current) {
+  const [runTimer] = useState(() => {
     const timer = createRunTimer();
     if (restoredSavePayload?.playtimeMs) {
       timer.reset(restoredSavePayload.playtimeMs);
     }
-    runTimerRef.current = timer;
-  }
+    return timer;
+  });
+  const runTimerRef = useRef(runTimer);
 
   const activeMazeSceneData = sessionMazeSceneData;
 
@@ -295,6 +358,18 @@ export default function GameplayScreen({
   const joystickLayoutRef = useRef(null);
   const sprintLayoutRef = useRef(null);
   const weaponFeedbackTimerRef = useRef(null);
+  const toastIdRef = useRef(0);
+  const toastTimersRef = useRef(new Map());
+  const subtitleTimerRef = useRef(null);
+  const sessionProgressRef = useRef(sessionProgress);
+  const getSaveSnapshotRef = useRef(null);
+  const lastSyncedWeaponAmmoRef = useRef({
+    flareAmmo: weaponHud.flareAmmo,
+    maxFlareAmmo: weaponHud.maxFlareAmmo,
+    chamberLoaded: weaponHud.chamberLoaded,
+  });
+  const hasWonRef = useRef(Boolean(sessionProgress?.hasWon));
+  const isGameOverRef = useRef(Boolean(sessionProgress?.isGameOver));
 
   const movementInputRef = useRef({ ...NEUTRAL_MOVEMENT_INPUT });
   const joystickVectorRef = useRef({ forward: 0, strafe: 0 });
@@ -661,16 +736,119 @@ export default function GameplayScreen({
     setWeaponFeedbackMessage(null);
   }, []);
 
+  const clearNotifications = useCallback(() => {
+    if (toastTimersRef.current.size > 0) {
+      for (const timerId of toastTimersRef.current.values()) {
+        clearTimeout(timerId);
+      }
+      toastTimersRef.current.clear();
+    }
+    if (subtitleTimerRef.current) {
+      clearTimeout(subtitleTimerRef.current);
+      subtitleTimerRef.current = null;
+    }
+    setToasts(EMPTY_ARRAY);
+    setAudioSubtitle(null);
+  }, []);
+
+  const pushToast = useCallback((message, tone = 'info', durationMs = 2400) => {
+    if (!message || typeof message !== 'string') return;
+    const id = (toastIdRef.current += 1);
+    setToasts((prev) => [...prev.slice(-1), { id, message, tone }]);
+    const timerId = setTimeout(() => {
+      toastTimersRef.current.delete(id);
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+    }, durationMs);
+    toastTimersRef.current.set(id, timerId);
+  }, []);
+
+  const showAudioSubtitle = useCallback((subtitle) => {
+    if (!subtitle || typeof subtitle !== 'string') return;
+    if (subtitleTimerRef.current) {
+      clearTimeout(subtitleTimerRef.current);
+      subtitleTimerRef.current = null;
+    }
+    setAudioSubtitle(subtitle);
+    subtitleTimerRef.current = setTimeout(() => {
+      subtitleTimerRef.current = null;
+      setAudioSubtitle(null);
+    }, 4500);
+  }, []);
+
+  const touchHapticsEnabled = settingsContext?.controls?.touchHaptics ?? true;
+  const subtitlesEnabled = Boolean(settingsContext?.audio?.subtitles);
+
+  const playCueWithSubtitle = useCallback(
+    (itemOrCueKey) => {
+      if (!playCollectibleSfx) return;
+      const result = playCollectibleSfx(itemOrCueKey);
+      if (subtitlesEnabled && result?.subtitle) {
+        showAudioSubtitle(result.subtitle);
+      }
+    },
+    [playCollectibleSfx, showAudioSubtitle, subtitlesEnabled]
+  );
+
+  const emitProgressEventFeedback = useCallback(
+    (event) => {
+      if (!event) return;
+      if (event.type === 'item_collected') {
+        playCueWithSubtitle(event.item?.type);
+        triggerPickupHaptic(touchHapticsEnabled);
+        if (event.message) {
+          pushToast(event.message, 'success', 2400);
+        }
+      } else if (event.type === 'item_pickup_rejected') {
+        playCueWithSubtitle('rejected');
+        triggerRejectedHaptic(touchHapticsEnabled);
+        if (event.message) {
+          pushToast(event.message, 'warning', 2100);
+        }
+      } else if (event.type === 'keycard_collected') {
+        playCueWithSubtitle('keycard');
+        triggerKeycardHaptic(touchHapticsEnabled);
+        if (event.message) {
+          pushToast(event.message, 'info', 2600);
+        }
+      } else if (event.type === 'gate_unlocked') {
+        playCueWithSubtitle('gate_unlock');
+        triggerGateUnlockHaptic(touchHapticsEnabled);
+        if (event.message) {
+          pushToast(event.message, 'success', 3200);
+        }
+      } else if (event.type === 'ability_activated') {
+        playCueWithSubtitle(event.abilityType);
+        triggerAbilityHaptic(touchHapticsEnabled);
+        if (event.message) {
+          pushToast(event.message, 'info', 2400);
+        }
+      } else if (event.type === 'exit') {
+        playCueWithSubtitle('gate_unlock');
+        triggerGateUnlockHaptic(touchHapticsEnabled);
+      }
+    },
+    [playCueWithSubtitle, pushToast, touchHapticsEnabled]
+  );
+
   const handleOpenPause = useCallback(() => {
-    if (isTransitioning || isPauseMenuOpenRef.current) return;
+    if (
+      isTransitioning ||
+      isPauseMenuOpenRef.current ||
+      hasWonRef.current ||
+      isGameOverRef.current
+    ) {
+      return;
+    }
     touchRouter.resetAll();
     resetAllControlInputs();
     viewportBridgeRef.current?.setWeaponAiming?.(false);
     clearWeaponFeedback();
+    setPauseSnapshot(getSaveSnapshotRef.current?.() || null);
     setIsPauseMenuOpen(true);
   }, [clearWeaponFeedback, isTransitioning, resetAllControlInputs, touchRouter]);
 
   const handleResume = useCallback(() => {
+    setPauseSnapshot(null);
     setIsPauseMenuOpen(false);
   }, []);
 
@@ -679,31 +857,109 @@ export default function GameplayScreen({
     resetAllControlInputs();
     viewportBridgeRef.current?.setWeaponAiming?.(false);
     clearWeaponFeedback();
+    clearNotifications();
 
-    const meta = activeMazeSceneData?.metadata || {};
-    const restartedMazeData = createMazeSceneData({
-      level: meta.level ?? initialLevel,
-      seed: meta.seed,
-      baseSeed: meta.baseSeed,
-    });
+    const current = sessionProgressRef.current;
+    const replayAction = createReplayLevelAction(current);
+    const nextProgress = gameReducer(current, replayAction);
+    sessionProgressRef.current = nextProgress;
+    dispatchProgress(replayAction);
 
-    setSessionMazeSceneData(restartedMazeData);
+    const nextInitialWeapon = buildInitialWeaponHud(nextProgress);
+    lastSyncedWeaponAmmoRef.current = {
+      flareAmmo: nextInitialWeapon.flareAmmo,
+      maxFlareAmmo: nextInitialWeapon.maxFlareAmmo,
+      chamberLoaded: nextInitialWeapon.chamberLoaded,
+    };
+
     setInitialPersistenceSnapshot(null);
-    setSessionProgress(createInitialAndroidSessionProgress(restartedMazeData));
     setSavedBaseline(null);
     runTimerRef.current?.reset(0);
     setSpecialCameraState(null);
     setStaminaHud(buildStaminaHudSnapshot());
     setFlashlightHud(buildFlashlightHudSnapshot());
     prevFlashlightActiveRef.current = false;
-    setWeaponHud(buildInitialWeaponHud());
+    setWeaponHud(nextInitialWeapon);
+    setWayfinderHintsRemaining(DEFAULT_MAX_WAYFINDER_HINTS);
     setViewportSessionKey((prev) => prev + 1);
     setRunId((prev) => prev + 1);
+    setPauseSnapshot(null);
     setIsPauseMenuOpen(false);
   }, [
-    activeMazeSceneData,
+    clearNotifications,
     clearWeaponFeedback,
-    initialLevel,
+    resetAllControlInputs,
+    touchRouter,
+  ]);
+
+  const handleAdvanceLevel = useCallback(() => {
+    const current = sessionProgressRef.current;
+    if (isSandbox || !current?.hasWon) {
+      return;
+    }
+
+    touchRouter.resetAll();
+    resetAllControlInputs();
+    viewportBridgeRef.current?.setWeaponAiming?.(false);
+    clearWeaponFeedback();
+    clearNotifications();
+
+    const advanceAction = createAdvanceLevelAction(current, {
+      requireVictory: true,
+    });
+    const nextProgress = gameReducer(current, advanceAction);
+    if (nextProgress === current || !nextProgress?.maze) {
+      return;
+    }
+
+    const nextMazeSceneData = createMazeSceneData({ maze: nextProgress.maze });
+    const nextPersistence = {
+      player: null,
+      weapon: {
+        equippedSlot: WEAPON_SLOTS.EMPTY_HANDS,
+        flareAmmo: nextProgress.flareAmmo,
+        maxFlareAmmo: nextProgress.maxFlareAmmo,
+        chamberLoaded: nextProgress.chamberLoaded,
+      },
+      flashlight: {
+        active: false,
+        battery: nextProgress.battery,
+        maxBattery: nextProgress.maxBattery,
+      },
+    };
+    const nextInitialWeapon = buildInitialWeaponHud(nextProgress);
+    lastSyncedWeaponAmmoRef.current = {
+      flareAmmo: nextInitialWeapon.flareAmmo,
+      maxFlareAmmo: nextInitialWeapon.maxFlareAmmo,
+      chamberLoaded: nextInitialWeapon.chamberLoaded,
+    };
+    sessionProgressRef.current = nextProgress;
+
+    setSessionMazeSceneData(nextMazeSceneData);
+    setInitialPersistenceSnapshot(nextPersistence);
+    dispatchProgress(advanceAction);
+    setSavedBaseline(null);
+    runTimerRef.current?.reset(0);
+    setSpecialCameraState(null);
+    setStaminaHud(buildStaminaHudSnapshot());
+    setFlashlightHud(
+      buildFlashlightHudSnapshot({
+        active: false,
+        battery: nextProgress.battery,
+        maxBattery: nextProgress.maxBattery,
+      })
+    );
+    prevFlashlightActiveRef.current = false;
+    setWeaponHud(nextInitialWeapon);
+    setWayfinderHintsRemaining(DEFAULT_MAX_WAYFINDER_HINTS);
+    setViewportSessionKey((prev) => prev + 1);
+    setRunId((prev) => prev + 1);
+    setPauseSnapshot(null);
+    setIsPauseMenuOpen(false);
+  }, [
+    clearNotifications,
+    clearWeaponFeedback,
+    isSandbox,
     resetAllControlInputs,
     touchRouter,
   ]);
@@ -718,24 +974,34 @@ export default function GameplayScreen({
       resetAllControlInputs();
       viewportBridgeRef.current?.setWeaponAiming?.(false);
       clearWeaponFeedback();
+      clearNotifications();
 
       const nextMazeSceneData = createMazeSceneData({
         maze: restoredData.gameState.maze,
       });
       const nextPersistence =
         buildPersistenceSnapshotFromRestoredState(restoredData);
-      const nextProgress = {
-        ...createInitialAndroidSessionProgress(nextMazeSceneData),
-        ...restoredData.gameState,
-      };
+      const restoreAction = createRestoreCloudSaveAction(restoredData.gameState);
+      const baseForRestore = createInitialSessionProgressState(
+        nextMazeSceneData,
+        null
+      );
+      const nextProgress = gameReducer(baseForRestore, restoreAction);
       const restoredElapsedMs = Math.max(
         0,
         Math.round(Number(restoredData.playtimeMs) || 0)
       );
+      const nextInitialWeapon = buildInitialWeaponHud(nextProgress);
+      lastSyncedWeaponAmmoRef.current = {
+        flareAmmo: nextInitialWeapon.flareAmmo,
+        maxFlareAmmo: nextInitialWeapon.maxFlareAmmo,
+        chamberLoaded: nextInitialWeapon.chamberLoaded,
+      };
+      sessionProgressRef.current = nextProgress;
 
       setSessionMazeSceneData(nextMazeSceneData);
       setInitialPersistenceSnapshot(nextPersistence);
-      setSessionProgress(nextProgress);
+      dispatchProgress(restoreAction);
       setSavedBaseline(
         createSavedBaseline({
           gameState: nextProgress,
@@ -753,13 +1019,15 @@ export default function GameplayScreen({
         })
       );
       prevFlashlightActiveRef.current = false;
-      setWeaponHud(buildInitialWeaponHud(nextProgress));
+      setWeaponHud(nextInitialWeapon);
+      setWayfinderHintsRemaining(DEFAULT_MAX_WAYFINDER_HINTS);
       setViewportSessionKey((prev) => prev + 1);
       setRunId((prev) => prev + 1);
+      setPauseSnapshot(null);
       setIsPauseMenuOpen(false);
       return nextProgress;
     },
-    [clearWeaponFeedback, resetAllControlInputs, touchRouter]
+    [clearNotifications, clearWeaponFeedback, resetAllControlInputs, touchRouter]
   );
 
   const restorationAdapters = useMemo(
@@ -828,6 +1096,7 @@ export default function GameplayScreen({
     viewportBridgeRef.current?.setWeaponAiming?.(false);
     clearWeaponFeedback();
     stopPauseAmbience();
+    setPauseSnapshot(null);
     setIsPauseMenuOpen(false);
     if (typeof onExitToMenu === 'function') {
       onExitToMenu();
@@ -876,6 +1145,25 @@ export default function GameplayScreen({
       return;
     }
     setWeaponHud(nextWeaponSnapshot);
+
+    const prev = lastSyncedWeaponAmmoRef.current;
+    if (
+      prev.flareAmmo !== nextWeaponSnapshot.flareAmmo ||
+      prev.maxFlareAmmo !== nextWeaponSnapshot.maxFlareAmmo ||
+      prev.chamberLoaded !== nextWeaponSnapshot.chamberLoaded
+    ) {
+      lastSyncedWeaponAmmoRef.current = {
+        flareAmmo: nextWeaponSnapshot.flareAmmo,
+        maxFlareAmmo: nextWeaponSnapshot.maxFlareAmmo,
+        chamberLoaded: nextWeaponSnapshot.chamberLoaded,
+      };
+      dispatchProgress({
+        type: 'SYNC_FLARE_AMMO',
+        flareAmmo: nextWeaponSnapshot.flareAmmo,
+        maxFlareAmmo: nextWeaponSnapshot.maxFlareAmmo,
+        chamberLoaded: nextWeaponSnapshot.chamberLoaded,
+      });
+    }
   }, []);
 
   const handleSpecialCameraStateChange = useCallback((nextSpecialState) => {
@@ -899,6 +1187,112 @@ export default function GameplayScreen({
 
   const handleMinimapFrame = useCallback((frameData) => {
     minimapRef.current?.syncFrame?.(frameData);
+  }, []);
+
+  const handleCollectiblePickup = useCallback(
+    (entry, contact) => {
+      if (!entry || hasWonRef.current || isGameOverRef.current) return;
+      const action = {
+        type: 'COLLECT_ITEM',
+        itemId: entry.id,
+        row: entry.row,
+        col: entry.col,
+        battery: contact?.prevBattery,
+        maxBattery: contact?.maxBattery,
+        flareAmmo: contact?.prevFlareAmmo,
+        maxFlareAmmo: contact?.maxFlareAmmo,
+      };
+      const current = sessionProgressRef.current;
+      const nextProgress = gameReducer(current, action);
+      dispatchProgress(action);
+      if (nextProgress !== current) {
+        sessionProgressRef.current = nextProgress;
+        emitProgressEventFeedback(nextProgress.lastEvent);
+      }
+    },
+    [emitProgressEventFeedback]
+  );
+
+  const handleKeycardPickup = useCallback(
+    (entry) => {
+      if (!entry || hasWonRef.current || isGameOverRef.current) return;
+      const action = {
+        type: 'COLLECT_KEYCARD',
+        keycardId: entry.id,
+        row: entry.row,
+        col: entry.col,
+      };
+      const current = sessionProgressRef.current;
+      const nextProgress = gameReducer(current, action);
+      dispatchProgress(action);
+      if (nextProgress !== current) {
+        sessionProgressRef.current = nextProgress;
+        emitProgressEventFeedback(nextProgress.lastEvent);
+      }
+    },
+    [emitProgressEventFeedback]
+  );
+
+  const handlePickupRejected = useCallback(
+    (payload) => {
+      if (!payload || hasWonRef.current || isGameOverRef.current) return;
+      playCueWithSubtitle('rejected');
+      triggerRejectedHaptic(touchHapticsEnabled);
+      if (payload.reason === 'health_full') {
+        pushToast('Health Full — Health Capsule Left', 'warning', 2000);
+      } else if (payload.reason === 'battery_full') {
+        pushToast('Battery Full — Energy Cell Left', 'warning', 2000);
+      } else if (payload.reason === 'flare_ammo_full') {
+        pushToast('Flare Ammo Full — Flares Left', 'warning', 2000);
+      }
+    },
+    [playCueWithSubtitle, pushToast, touchHapticsEnabled]
+  );
+
+  const handleLockedExitAttempt = useCallback(() => {
+    if (hasWonRef.current || isGameOverRef.current) return;
+    const current = sessionProgressRef.current;
+    const totalKeys = Math.max(0, Number(current?.totalKeys) || 0);
+    const keysCollected = Math.max(0, Number(current?.keysCollected) || 0);
+    const remaining = Math.max(1, totalKeys - keysCollected);
+    playCueWithSubtitle('locked_exit');
+    triggerRejectedHaptic(touchHapticsEnabled);
+    pushToast(
+      `Exit Gate Locked — Collect ${remaining} more Resonance Keycard${remaining === 1 ? '' : 's'}`,
+      'warning',
+      2600
+    );
+  }, [playCueWithSubtitle, pushToast, touchHapticsEnabled]);
+
+  const handleExitReached = useCallback(() => {
+    if (hasWonRef.current || isGameOverRef.current) return;
+    const elapsedMs = runTimerRef.current
+      ? runTimerRef.current.getElapsedMs()
+      : 0;
+    const action = {
+      type: 'COMPLETE_EXIT_EXTRACTION',
+      completionTimeMs: elapsedMs,
+    };
+    const current = sessionProgressRef.current;
+    const nextProgress = gameReducer(current, action);
+    dispatchProgress(action);
+    if (nextProgress !== current) {
+      sessionProgressRef.current = nextProgress;
+      emitProgressEventFeedback(nextProgress.lastEvent);
+    }
+  }, [emitProgressEventFeedback]);
+
+  const handlePlayerCellChange = useCallback((cell) => {
+    if (!cell || !Number.isInteger(cell.row) || !Number.isInteger(cell.col)) {
+      return;
+    }
+    if (hasWonRef.current || isGameOverRef.current) return;
+    dispatchProgress({
+      type: 'SYNC_PLAYER_CELL',
+      row: cell.row,
+      col: cell.col,
+      skipCollectibles: true,
+    });
   }, []);
 
   const handleWeaponFeedback = useCallback((feedback) => {
@@ -1008,6 +1402,7 @@ export default function GameplayScreen({
           }
         }
         if (!isTransitioning) {
+          setPauseSnapshot(getSaveSnapshotRef.current?.() || null);
           setIsPauseMenuOpen((prev) => (prev ? prev : true));
         }
       }
@@ -1021,14 +1416,26 @@ export default function GameplayScreen({
     };
   }, [flushCloudSync, isTransitioning, resetAllControlInputs, touchRouter]);
 
+  const isGameOver = Boolean(sessionProgress?.isGameOver);
+  const hasWon = Boolean(sessionProgress?.hasWon);
   const isViewportPaused = Boolean(
-    !isTransitioning && (isPauseMenuOpen || isExternalOverlayOpen)
+    !isTransitioning &&
+      (isPauseMenuOpen || isExternalOverlayOpen || hasWon || isGameOver)
   );
   const isPauseScreenVisible = Boolean(
-    isPauseMenuOpen && !isTransitioning && !isExternalOverlayOpen
+    isPauseMenuOpen &&
+      !isTransitioning &&
+      !isExternalOverlayOpen &&
+      !hasWon &&
+      !isGameOver
   );
   const controlsBlocked = Boolean(
-    isViewportPaused || isTransitioning || isExternalOverlayOpen || !isAppActive
+    isViewportPaused ||
+      isTransitioning ||
+      isExternalOverlayOpen ||
+      !isAppActive ||
+      hasWon ||
+      isGameOver
   );
   const isTorchBlocked = Boolean(
     controlsBlocked || specialCameraState?.isArrivalActive
@@ -1037,10 +1444,12 @@ export default function GameplayScreen({
     showTouchControls &&
       !isTransitioning &&
       !isPauseMenuOpen &&
-      !isExternalOverlayOpen
+      !isExternalOverlayOpen &&
+      !hasWon &&
+      !isGameOver
   );
 
-  // Freeze drift-free run timer whenever paused, transitioning, or backgrounded.
+  // Freeze drift-free run timer whenever paused, transitioning, won, or backgrounded.
   useEffect(() => {
     const timer = runTimerRef.current;
     if (!timer) return;
@@ -1149,16 +1558,85 @@ export default function GameplayScreen({
         clearTimeout(weaponFeedbackTimerRef.current);
         weaponFeedbackTimerRef.current = null;
       }
+      clearNotifications();
       touchRouter.resetAll();
       resetAllControlInputs();
     },
-    [resetAllControlInputs, touchRouter]
+    [clearNotifications, resetAllControlInputs, touchRouter]
   );
+
+  // Keep imperative refs synchronized outside of React render
+  useEffect(() => {
+    cameraModeRef.current = cameraMode;
+    persistedCameraModeRef.current = persistedCameraMode;
+    updateSettingFnRef.current = settingsContext?.updateSetting || null;
+    isPauseMenuOpenRef.current = isPauseMenuOpen;
+    hasWonRef.current = Boolean(sessionProgress?.hasWon);
+    isGameOverRef.current = Boolean(sessionProgress?.isGameOver);
+    sessionProgressRef.current = sessionProgress;
+    getSaveSnapshotRef.current = getSaveSnapshot;
+  });
+
+  // Synchronize collectible, keycard, Echo path, exit lock, and Spirit Lantern state to 3D session
+  useEffect(() => {
+    viewportBridgeRef.current?.syncGameplayState?.(
+      {
+        maze: activeMazeSceneData?.maze,
+        items: sessionProgress.items,
+        keycards: sessionProgress.keycards,
+        echoPath: sessionProgress.echoPath,
+        isExitLocked: Boolean(sessionProgress.isExitLocked),
+        objectivesEnabled: sessionProgress.objectivesEnabled !== false,
+        health: sessionProgress.health,
+        maxHealth: sessionProgress.maxHealth,
+        activeEffects: sessionProgress.activeEffects,
+      },
+      { spawnBursts: true }
+    );
+  }, [
+    activeMazeSceneData?.maze,
+    sessionProgress.items,
+    sessionProgress.keycards,
+    sessionProgress.echoPath,
+    sessionProgress.isExitLocked,
+    sessionProgress.objectivesEnabled,
+    sessionProgress.health,
+    sessionProgress.maxHealth,
+    sessionProgress.activeEffects,
+  ]);
+
+  // 100ms ability & effect timer countdown loop
+  const hasActiveAbilityTimer = Boolean(
+    (sessionProgress?.activeEffects?.echoRevealRemainingMs || 0) > 0 ||
+      (sessionProgress?.activeEffects?.phantomVeilRemainingMs || 0) > 0 ||
+      (sessionProgress?.activeEffects?.spectralCompassRemainingMs || 0) > 0 ||
+      (sessionProgress?.activeEffects?.timeFragmentRemainingMs || 0) > 0 ||
+      (sessionProgress?.activeEffects?.watchersEyeRemainingMs || 0) > 0 ||
+      (sessionProgress?.activeEffects?.spiritLanternRemainingMs || 0) > 0
+  );
+
+  useEffect(() => {
+    if (controlsBlocked || !hasActiveAbilityTimer) {
+      return undefined;
+    }
+    let lastTickMs = Date.now();
+    const intervalId = setInterval(() => {
+      const nowMs = Date.now();
+      const deltaMs = Math.max(0, Math.min(250, nowMs - lastTickMs));
+      lastTickMs = nowMs;
+      if (deltaMs > 0) {
+        dispatchProgress({ type: 'TICK_ABILITIES', deltaMs });
+      }
+    }, 100);
+    return () => clearInterval(intervalId);
+  }, [controlsBlocked, hasActiveAbilityTimer]);
 
   const isStaminaHudVisible = Boolean(
     !isTransitioning &&
       !isPauseMenuOpen &&
       !isExternalOverlayOpen &&
+      !hasWon &&
+      !isGameOver &&
       isAppActive
   );
 
@@ -1305,14 +1783,76 @@ export default function GameplayScreen({
   );
   const wayfinderKeyBinding =
     settingsContext?.controls?.keyBindings?.wayfinder || 'h';
-  const isGameOver = Boolean(sessionProgress?.isGameOver);
-  const hasWon = Boolean(sessionProgress?.hasWon);
   const isWayfinderKeyBlocked = Boolean(
     controlsBlocked ||
       !wayfinderEnabled ||
       isGameOver ||
       hasWon ||
       showTouchControls
+  );
+
+  const handleTriggerWayfinderHint = useCallback(() => {
+    if (controlsBlocked || !wayfinderEnabled || hasWon || isGameOver) {
+      return null;
+    }
+    const hint = minimapRef.current?.triggerHint?.() || null;
+    const wfState = minimapRef.current?.getWayfinderState?.();
+    if (wfState && typeof wfState.remainingHints === 'number') {
+      setWayfinderHintsRemaining(wfState.remainingHints);
+    }
+    if (hint) {
+      triggerPickupHaptic(touchHapticsEnabled);
+    }
+    return hint;
+  }, [
+    controlsBlocked,
+    hasWon,
+    isGameOver,
+    touchHapticsEnabled,
+    wayfinderEnabled,
+  ]);
+
+  const handleActivateAbility = useCallback(
+    (abilityType) => {
+      const current = sessionProgressRef.current;
+      if (!current || controlsBlocked || current.hasWon || current.isGameOver) {
+        return;
+      }
+      const available = current.inventory?.[abilityType] || 0;
+      if (available <= 0) return;
+
+      const activeEffects = current.activeEffects || {};
+      if (
+        abilityType === COLLECTIBLE_TYPES.PHANTOM_VEIL &&
+        (activeEffects.phantomVeilRemainingMs || 0) > 0
+      ) {
+        return;
+      }
+      if (
+        abilityType === COLLECTIBLE_TYPES.TIME_FRAGMENT &&
+        (activeEffects.timeFragmentRemainingMs || 0) > 0
+      ) {
+        return;
+      }
+      if (
+        abilityType === COLLECTIBLE_TYPES.WATCHERS_EYE &&
+        (activeEffects.watchersEyeRemainingMs || 0) > 0
+      ) {
+        return;
+      }
+
+      const action = { type: 'ACTIVATE_ABILITY', abilityType };
+      const nextProgress = gameReducer(current, action);
+      dispatchProgress(action);
+      if (nextProgress !== current) {
+        sessionProgressRef.current = nextProgress;
+        if (abilityType === COLLECTIBLE_TYPES.ECHO_PULSE) {
+          viewportBridgeRef.current?.triggerEchoPulse?.();
+        }
+        emitProgressEventFeedback(nextProgress.lastEvent);
+      }
+    },
+    [controlsBlocked, emitProgressEventFeedback]
   );
 
   useEffect(() => {
@@ -1367,7 +1907,7 @@ export default function GameplayScreen({
         typeof event.code === 'string' &&
         event.code === expectedCode;
       if (keyMatch || codeMatch) {
-        minimapRef.current?.triggerHint?.();
+        handleTriggerWayfinderHint();
       }
     };
 
@@ -1375,7 +1915,94 @@ export default function GameplayScreen({
     return () => {
       window.removeEventListener('keydown', handleWayfinderKeyDown);
     };
-  }, [isWayfinderKeyBlocked, wayfinderKeyBinding]);
+  }, [handleTriggerWayfinderHint, isWayfinderKeyBlocked, wayfinderKeyBinding]);
+
+  const abilityKeyBindings = settingsContext?.controls?.keyBindings;
+
+  useEffect(() => {
+    if (
+      Platform.OS !== 'web' ||
+      typeof window === 'undefined' ||
+      controlsBlocked ||
+      hasWon ||
+      isGameOver
+    ) {
+      return undefined;
+    }
+
+    const bindings = [
+      {
+        type: COLLECTIBLE_TYPES.PHANTOM_VEIL,
+        token: normalizeBindingKeyToken(abilityKeyBindings?.phantomVeil) || 'q',
+      },
+      {
+        type: COLLECTIBLE_TYPES.TIME_FRAGMENT,
+        token: normalizeBindingKeyToken(abilityKeyBindings?.timeFragment) || 't',
+      },
+      {
+        type: COLLECTIBLE_TYPES.WATCHERS_EYE,
+        token: normalizeBindingKeyToken(abilityKeyBindings?.watchersEye) || 'f',
+      },
+      {
+        type: COLLECTIBLE_TYPES.ECHO_PULSE,
+        token: normalizeBindingKeyToken(abilityKeyBindings?.echoPulse) || 'e',
+      },
+    ];
+
+    const handleAbilityKeyDown = (event) => {
+      if (
+        !event ||
+        event.defaultPrevented ||
+        event.repeat ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey
+      ) {
+        return;
+      }
+      const target = event.target;
+      if (target && typeof target.tagName === 'string') {
+        const tag = target.tagName.toUpperCase();
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          target.isContentEditable
+        ) {
+          return;
+        }
+      }
+      const normalizedEventKey =
+        typeof event.key === 'string'
+          ? normalizeBindingKeyToken(event.key)
+          : '';
+      for (let i = 0; i < bindings.length; i += 1) {
+        const { type, token } = bindings[i];
+        const expectedCode =
+          token.length === 1 && token >= 'a' && token <= 'z'
+            ? `Key${token.toUpperCase()}`
+            : null;
+        if (
+          (normalizedEventKey && normalizedEventKey === token) ||
+          (expectedCode && event.code === expectedCode)
+        ) {
+          handleActivateAbility(type);
+          break;
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleAbilityKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleAbilityKeyDown);
+    };
+  }, [
+    abilityKeyBindings,
+    controlsBlocked,
+    handleActivateAbility,
+    hasWon,
+    isGameOver,
+  ]);
 
   const handleToggleFlareGun = useCallback(() => {
     if (controlsBlocked) return;
@@ -1476,6 +2103,43 @@ export default function GameplayScreen({
       ? Math.max(54, windowHeight - minimapBottomOffset - topHudClearance - 24)
       : null;
 
+  const initialGameplayStateForViewport = useMemo(
+    () => ({
+      items: sessionProgress.items,
+      keycards: sessionProgress.keycards,
+      echoPath: sessionProgress.echoPath,
+      isExitLocked: Boolean(sessionProgress.isExitLocked),
+      objectivesEnabled: sessionProgress.objectivesEnabled !== false,
+      health: sessionProgress.health,
+      maxHealth: sessionProgress.maxHealth,
+      activeEffects: sessionProgress.activeEffects,
+      flareAmmo: sessionProgress.flareAmmo,
+      maxFlareAmmo: sessionProgress.maxFlareAmmo,
+    }),
+    [
+      sessionProgress.items,
+      sessionProgress.keycards,
+      sessionProgress.echoPath,
+      sessionProgress.isExitLocked,
+      sessionProgress.objectivesEnabled,
+      sessionProgress.health,
+      sessionProgress.maxHealth,
+      sessionProgress.activeEffects,
+      sessionProgress.flareAmmo,
+      sessionProgress.maxFlareAmmo,
+    ]
+  );
+
+  const isCompactVitalsLayout = windowWidth > 0 && windowWidth < 680;
+  const isGameplayHudVisible = Boolean(
+    !isTransitioning &&
+      !isPauseMenuOpen &&
+      !isExternalOverlayOpen &&
+      !hasWon &&
+      !isGameOver &&
+      isAppActive
+  );
+
   return (
     <View
       style={styles.root}
@@ -1507,6 +2171,7 @@ export default function GameplayScreen({
           renderConfig={renderConfig}
           mazeSceneData={activeMazeSceneData}
           initialPersistenceSnapshot={initialPersistenceSnapshot}
+          initialGameplayState={initialGameplayStateForViewport}
           isPaused={isViewportPaused}
           isInteractionDisabled={isTransitioning}
           externalTouchCoordinator
@@ -1518,6 +2183,12 @@ export default function GameplayScreen({
           onSpecialCameraStateChange={handleSpecialCameraStateChange}
           onCameraModeChange={handleViewportCameraModeChange}
           onMinimapFrame={handleMinimapFrame}
+          onCollectiblePickup={handleCollectiblePickup}
+          onKeycardPickup={handleKeycardPickup}
+          onPickupRejected={handlePickupRejected}
+          onExitReached={handleExitReached}
+          onLockedExitAttempt={handleLockedExitAttempt}
+          onPlayerCellChange={handlePlayerCellChange}
           onReady={onViewportReady}
           onContextLost={handleViewportContextLost}
           onError={handleViewportError}
@@ -1744,6 +2415,27 @@ export default function GameplayScreen({
         </View>
       ) : null}
 
+      <CollectiblesVitalsHud
+        visible={isGameplayHudVisible}
+        topOffset={topInset}
+        isCompact={isCompactVitalsLayout}
+        currentLevel={
+          sessionProgress?.currentLevel ??
+          activeMazeSceneData?.metadata?.level ??
+          initialLevel
+        }
+        health={sessionProgress?.health ?? 100}
+        maxHealth={sessionProgress?.maxHealth ?? 100}
+        keysCollected={sessionProgress?.keysCollected ?? 0}
+        totalKeys={sessionProgress?.totalKeys ?? 0}
+        isExitLocked={Boolean(sessionProgress?.isExitLocked)}
+        objectivesEnabled={sessionProgress?.objectivesEnabled !== false}
+        shardsCollected={sessionProgress?.shardsCollected ?? 0}
+        totalShards={sessionProgress?.totalShards ?? 0}
+        cumulativeScore={sessionProgress?.cumulativeScore ?? 0}
+        activeEffects={sessionProgress?.activeEffects}
+      />
+
       {isHidingLeakAlertVisible ? (
         <View
           pointerEvents="none"
@@ -1758,6 +2450,13 @@ export default function GameplayScreen({
           </View>
         </View>
       ) : null}
+
+      <ToastAndSubtitleOverlay
+        toasts={toasts}
+        subtitle={audioSubtitle}
+        topOffset={topInset + (isCompactVitalsLayout ? 104 : 56)}
+        bottomOffset={bottomInset + 64}
+      />
 
       {activeMinimapMaze ? (
         <View
@@ -2028,10 +2727,35 @@ export default function GameplayScreen({
         </View>
       ) : null}
 
+      <AbilityHotbar
+        visible={isGameplayHudVisible}
+        bottomOffset={bottomInset + 10}
+        inventory={sessionProgress?.inventory}
+        activeEffects={sessionProgress?.activeEffects}
+        controlsBlocked={controlsBlocked}
+        wayfinderEnabled={wayfinderEnabled}
+        wayfinderHintsRemaining={wayfinderHintsRemaining}
+        keyBindings={abilityKeyBindings}
+        onActivateAbility={handleActivateAbility}
+        onTriggerWayfinderHint={handleTriggerWayfinderHint}
+      />
+
+      <LevelCompleteModal
+        visible={Boolean(hasWon && !isTransitioning && !isExternalOverlayOpen)}
+        summary={sessionProgress?.lastLevelScoreSummary}
+        currentLevel={sessionProgress?.currentLevel ?? initialLevel}
+        cumulativeScore={sessionProgress?.cumulativeScore ?? 0}
+        isSandbox={isSandbox}
+        objectivesEnabled={sessionProgress?.objectivesEnabled !== false}
+        onAdvanceLevel={handleAdvanceLevel}
+        onReplayLevel={handleRestart}
+        onMainMenu={handleExitToMenu}
+      />
+
       {(() => {
-        const pauseSnapshot = isPauseScreenVisible ? getSaveSnapshot() : null;
-        const pauseGameState = pauseSnapshot?.gameState || sessionProgress;
-        const pauseElapsedMs = pauseSnapshot?.playtimeMs ?? 0;
+        const activePauseSnapshot = isPauseScreenVisible ? pauseSnapshot : null;
+        const pauseGameState = activePauseSnapshot?.gameState || sessionProgress;
+        const pauseElapsedMs = activePauseSnapshot?.playtimeMs ?? 0;
         const unsavedProgress = isPauseScreenVisible
           ? hasUnsavedSessionProgress({
               isPlaying: true,

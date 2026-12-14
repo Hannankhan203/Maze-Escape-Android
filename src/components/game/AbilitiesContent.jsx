@@ -6,6 +6,7 @@ import {
   COLLECTIBLE_TYPES,
 } from '../../game/mechanics/collectiblesConfig';
 import { MAX_FLARE_AMMO } from '../../game/mechanics/flareGunConfig';
+import { getShardBonusValue } from '../../game/mechanics/scoring';
 import { COLORS, FONT_FAMILIES, RADII, SPACING } from '../../theme/tokens';
 
 const ABILITY_DISPLAY_ORDER = Object.freeze([
@@ -263,7 +264,7 @@ export default function AbilitiesContent({
               {`${safeShardsCollected} / ${safeTotalShards}`}
             </Text>
           </View>
-          <Text style={styles.summaryHint}>+250 Score Each</Text>
+          <Text style={styles.summaryHint}>{`+${getShardBonusValue()} Score Each`}</Text>
         </View>
       </View>
 
@@ -290,8 +291,7 @@ export default function AbilitiesContent({
                   0,
                   Math.floor(Number(safeEffects.wardingCharmsCount) || 0)
                 );
-                const maxStacks = def.maxStacks || 2;
-                statusLabel = `Equipped: ${count}/${maxStacks}`;
+                statusLabel = `Equipped: ${count}`;
                 if (count > 0) isHighlighted = true;
               } else if (type === COLLECTIBLE_TYPES.SOUL_SHARDS) {
                 statusLabel = `Collected: ${safeShardsCollected}/${safeTotalShards}`;

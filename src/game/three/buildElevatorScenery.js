@@ -22,6 +22,7 @@ import {
   registerSharedPoolClearer,
   registerTextureAnisotropySyncer,
 } from './sharedResources';
+import { syncExitGateOutlineColor } from './highContrastOutlines';
 
 /**
  * Static architectural elevator and vertical shaft scenery for THE ABYSS Android.
@@ -55,6 +56,8 @@ export const ELEVATOR_SCENERY_PALETTE = Object.freeze({
   exitSteel: 0x42546a,
   exitTrim: 0x5c7694,
   exitStatusGlow: 0x76d6ff,
+  exitLockedGlow: 0xf43f5e,
+  exitUnlockedGlow: 0x34d399,
   startDeadLamp: 0x261d1c,
   shaftConcrete: 0x223044,
   shaftCrownVoid: 0x030508,
@@ -904,6 +907,7 @@ export function buildElevatorScenery(
     shaftCutouts = null,
     startPreferredForward = null,
     surfaceSet = null,
+    isExitLocked = undefined,
   } = {}
 ) {
   if (!maze || !Array.isArray(maze.grid)) return null;
@@ -1029,6 +1033,7 @@ export function buildElevatorScenery(
 
   root.userData = {
     isElevatorScenery: true,
+    isExitLocked: Boolean(isExitLocked),
     cutouts,
     layouts,
     detailMeshes,
@@ -1043,7 +1048,39 @@ export function buildElevatorScenery(
   };
 
   syncElevatorSceneryQuality(root, preset);
+  if (typeof isExitLocked === 'boolean') {
+    setElevatorExitLockedState(root, isExitLocked);
+  }
   return root;
+}
+
+/**
+ * Updates the exit elevator status strip and optional high-contrast gate outline
+ * to reflect Resonance Keycard lock state (rose when locked, emerald when unlocked).
+ */
+export function setElevatorExitLockedState(
+  sceneryGroup,
+  isLocked,
+  { highContrast = false } = {}
+) {
+  if (!sceneryGroup || !sceneryGroup.userData?.isElevatorScenery) return;
+  const ud = sceneryGroup.userData;
+  const resolvedLocked = typeof isLocked === 'boolean' ? isLocked : null;
+  ud.isExitLocked = Boolean(resolvedLocked);
+
+  if (ud.exitGlowAccentMat?.color) {
+    if (resolvedLocked === true) {
+      ud.exitGlowAccentMat.color.setHex(ELEVATOR_SCENERY_PALETTE.exitLockedGlow);
+    } else if (resolvedLocked === false) {
+      ud.exitGlowAccentMat.color.setHex(ELEVATOR_SCENERY_PALETTE.exitUnlockedGlow);
+    } else {
+      ud.exitGlowAccentMat.color.setHex(ELEVATOR_SCENERY_PALETTE.exitStatusGlow);
+    }
+  }
+
+  if (highContrast && resolvedLocked !== null) {
+    syncExitGateOutlineColor(sceneryGroup, resolvedLocked);
+  }
 }
 
 /**

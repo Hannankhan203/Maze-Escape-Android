@@ -60,9 +60,11 @@ import {
 import { createExpoWebGLRenderer } from './glRendererAdapter';
 import { buildMazeScene, buildMazeSceneAsync } from './buildMazeScene';
 import {
+  DEFAULT_PLAYER_MODEL_CONFIG,
   FP_EMBODIED_BODY_REAR_OFFSET,
   PLAYER_PRESENTATION_MODES,
 } from './buildPlayer';
+import { COLLECTIBLE_TYPES } from '../mechanics/collectiblesConfig';
 import {
   CAMERA_MODES,
   FRAME_LOOP_DEFAULTS,
@@ -186,6 +188,28 @@ export class NativeSceneSession {
         : null;
     this._onFirstFrame =
       typeof options.onFirstFrame === 'function' ? options.onFirstFrame : null;
+    this._onCollectiblePickup =
+      typeof options.onCollectiblePickup === 'function'
+        ? options.onCollectiblePickup
+        : null;
+    this._onKeycardPickup =
+      typeof options.onKeycardPickup === 'function'
+        ? options.onKeycardPickup
+        : null;
+    this._onPickupRejected =
+      typeof options.onPickupRejected === 'function'
+        ? options.onPickupRejected
+        : null;
+    this._onExitReached =
+      typeof options.onExitReached === 'function' ? options.onExitReached : null;
+    this._onLockedExitAttempt =
+      typeof options.onLockedExitAttempt === 'function'
+        ? options.onLockedExitAttempt
+        : null;
+    this._onPlayerCellChange =
+      typeof options.onPlayerCellChange === 'function'
+        ? options.onPlayerCellChange
+        : null;
     this._onContextLost =
       typeof options.onContextLost === 'function' ? options.onContextLost : null;
     this._onError =
@@ -240,13 +264,42 @@ export class NativeSceneSession {
     this._lastPublishedStamina = null;
     this._lastStaminaPublishMs = 0;
 
-    // Reusable zero-allocation minimap frame payload
+    // Reusable zero-allocation minimap frame payload & collectible/exit tracking
     this._minimapFrameScratch = {
       playerGridCell: { row: 1, col: 1 },
       playerWorldPos: { x: 0, y: 0, z: 0 },
       yaw: 0,
       enemies: null,
       hazards: null,
+    };
+    this._prevPlayerPosScratch = { x: 0, y: 0, z: 0 };
+    this._currPlayerPosScratch = { x: 0, y: 0, z: 0 };
+    this._lastEmittedCellKey = null;
+    this._lastRejectedNotifyById = new Map();
+    this._pendingPickupAtById = new Map();
+    this._lastLockedExitAttemptMs = 0;
+    const initMaze = this.mazeSceneData?.maze ?? null;
+    this._gameplayState = {
+      health: Number.isFinite(options.initialGameplayState?.health)
+        ? options.initialGameplayState.health
+        : 100,
+      maxHealth: Number.isFinite(options.initialGameplayState?.maxHealth)
+        ? options.initialGameplayState.maxHealth
+        : 100,
+      objectivesEnabled:
+        typeof options.initialGameplayState?.objectivesEnabled === 'boolean'
+          ? options.initialGameplayState.objectivesEnabled
+          : initMaze?.objectivesEnabled !== false,
+      isExitLocked:
+        typeof options.initialGameplayState?.isExitLocked === 'boolean'
+          ? options.initialGameplayState.isExitLocked
+          : Boolean(
+              initMaze &&
+                initMaze.objectivesEnabled !== false &&
+                Array.isArray(initMaze.keycards) &&
+                initMaze.keycards.length > 0
+            ),
+      activeEffects: options.initialGameplayState?.activeEffects || null,
     };
 
     // Authoritative Player Flashlight ("Character Torch") & battery state
@@ -537,6 +590,24 @@ export class NativeSceneSession {
 
     this._initialized = true;
     this._initializing = false;
+
+    const initialCell = this.playerController?.getCurrentCell?.();
+    this._lastEmittedCellKey = initialCell
+      ? `${initialCell.row},${initialCell.col}`
+      : null;
+
+    if (
+      this._initialGameplayStateToSync &&
+      typeof this._initialGameplayStateToSync === 'object'
+    ) {
+      this.syncGameplayState(this._initialGameplayStateToSync, {
+        spawnBursts: false,
+        isReset: true,
+      });
+      this._initialGameplayStateToSync = null;
+    } else if (this.mazeController) {
+      this.mazeController.setExitLockedState?.(this._gameplayState.isExitLocked);
+    }
 
     this._publishStaminaHud(true);
     this._publishFlashlightHud(true, 'init');
@@ -3358,9 +3429,295 @@ export class NativeSceneSession {
       this._lastPublishedFlashlight = copy;
       this._lastFlashlightPublishMs = nowMs;
       try {
-        this._onFlashlightChange(copy);
+    this._onFlashlightChange(copy);
       } catch {
         // Isolate HUD listener errors from frame loop.
+      }
+    }
+  }
+
+  // =========================================================================
+  // Collectibles, Progression Sync, Echo Pulse & Exit Gate Evaluation
+  // =========================================================================
+
+  syncFlareAmmo({ flareAmmo = undefined, maxFlareAmmo = undefined } = {}) {
+    if (this.isDisposed) return this.getWeaponState();
+    if (Number.isFinite(maxFlareAmmo)) {
+      this._maxFlareAmmo = resolveFlareAmmoCap(maxFlareAmmo);
+    }
+    if (Number.isFinite(flareAmmo)) {
+      this._flareAmmo = normalizeFlareAmmo(
+        flareAmmo,
+        this._maxFlareAmmo,
+        this._flareAmmo
+      );
+      if (this._flareAmmo <= 0) {
+        this._chamberLoaded = false;
+        if (this._isReloading) {
+          this._isReloading = false;
+          this._reloadElapsed = 0;
+          this._reloadCommitted = false;
+          if (this._weaponState === WEAPON_STATES.RELOADING) {
+            this._weaponState =
+              this._equippedSlot === WEAPON_SLOTS.FLARE_GUN
+                ? WEAPON_STATES.READY
+                : WEAPON_STATES.EMPTY_HANDS;
+          }
+        }
+      }
+    }
+    this._publishWeaponHud(true);
+    return this.getWeaponState();
+  }
+
+  syncGameplayState(nextState = {}, options = {}) {
+    if (this.isDisposed || !nextState || typeof nextState !== 'object') return;
+
+    if (options.isReset) {
+      this._pendingPickupAtById.clear();
+      this._lastRejectedNotifyById.clear();
+      this._lastLockedExitAttemptMs = 0;
+    } else {
+      if (Array.isArray(nextState.items)) {
+        const activeIds = new Set(nextState.items.map((it) => it?.id).filter(Boolean));
+        for (const id of this._pendingPickupAtById.keys()) {
+          if (!String(id).startsWith('keycard-') && !activeIds.has(id)) {
+            this._pendingPickupAtById.delete(id);
+          }
+        }
+      }
+      if (Array.isArray(nextState.keycards)) {
+        const activeKeys = new Set(
+          nextState.keycards.map((k) => k?.id).filter(Boolean)
+        );
+        for (const id of this._pendingPickupAtById.keys()) {
+          if (String(id).startsWith('keycard-') && !activeKeys.has(id)) {
+            this._pendingPickupAtById.delete(id);
+          }
+        }
+      }
+    }
+
+    if (Number.isFinite(nextState.health)) {
+      this._gameplayState.health = nextState.health;
+    }
+    if (Number.isFinite(nextState.maxHealth) && nextState.maxHealth > 0) {
+      this._gameplayState.maxHealth = nextState.maxHealth;
+    }
+    if (typeof nextState.objectivesEnabled === 'boolean') {
+      this._gameplayState.objectivesEnabled = nextState.objectivesEnabled;
+    }
+    if (typeof nextState.isExitLocked === 'boolean') {
+      this._gameplayState.isExitLocked = nextState.isExitLocked;
+    }
+    if (nextState.activeEffects !== undefined) {
+      this._gameplayState.activeEffects = nextState.activeEffects;
+    }
+
+    if (
+      Number.isFinite(nextState.flareAmmo) ||
+      Number.isFinite(nextState.maxFlareAmmo)
+    ) {
+      this.syncFlareAmmo({
+        flareAmmo: nextState.flareAmmo,
+        maxFlareAmmo: nextState.maxFlareAmmo,
+      });
+    }
+
+    if (!this._initialized || !this.mazeController) {
+      this._initialGameplayStateToSync = {
+        ...this._gameplayState,
+        items: nextState.items,
+        keycards: nextState.keycards,
+        echoPath: nextState.echoPath,
+        maze: nextState.maze,
+      };
+      return;
+    }
+
+    this.mazeController.syncCollectibleState?.({
+      maze: nextState.maze || this.mazeSceneData?.maze,
+      items: nextState.items,
+      keycards: nextState.keycards,
+      echoPath: nextState.echoPath,
+      isExitLocked: this._gameplayState.isExitLocked,
+      spawnBursts: options.spawnBursts !== false,
+      isReset: Boolean(options.isReset),
+    });
+  }
+
+  triggerEchoPulse(options = {}) {
+    if (this.isDisposed || !this._initialized || !this.mazeController) {
+      return null;
+    }
+    const pos = this.playerController?.getPosition?.(this._currPlayerPosScratch);
+    if (!pos) return null;
+    return this.mazeController.spawnEchoPulse?.(pos, options) || null;
+  }
+
+  _emitPickupRejected(entry, reason, nowMs) {
+    if (!this._onPickupRejected || !entry) return;
+    const key = entry.id || `${entry.type}-${reason}`;
+    const lastMs = this._lastRejectedNotifyById.get(key) || 0;
+    if (nowMs - lastMs < 1100) return;
+    this._lastRejectedNotifyById.set(key, nowMs);
+    try {
+      this._onPickupRejected({ reason, item: entry });
+    } catch {
+      // Isolate HUD listener errors from render loop.
+    }
+  }
+
+  _handleItemContact = (entry, contact) => {
+    if (!entry || this.isDisposed) return;
+    const nowMs = nowMilliseconds();
+    const pendingAt = this._pendingPickupAtById.get(entry.id) || 0;
+    if (nowMs - pendingAt < 350) return;
+
+    const prevBattery = this._battery;
+    const maxBattery = this._maxBattery;
+    const prevFlareAmmo = this._flareAmmo;
+    const maxFlareAmmo = this._maxFlareAmmo;
+
+    if (entry.type === COLLECTIBLE_TYPES.HEALTH_CAPSULE) {
+      const hp = this._gameplayState.health ?? 100;
+      const maxHp = this._gameplayState.maxHealth ?? 100;
+      if (hp >= maxHp - 1e-4) {
+        this._emitPickupRejected(entry, 'health_full', nowMs);
+        return;
+      }
+    } else if (entry.type === COLLECTIBLE_TYPES.ENERGY_CELL) {
+      if (this._battery >= this._maxBattery - 1e-4) {
+        this._emitPickupRejected(entry, 'battery_full', nowMs);
+        return;
+      }
+      const restorePct = Number.isFinite(entry.restorePercent)
+        ? entry.restorePercent
+        : 30;
+      const amount = Math.round((this._maxBattery * restorePct) / 100);
+      this.restoreBattery(amount, { reason: 'pickup' });
+    } else if (entry.type === COLLECTIBLE_TYPES.FLARE_AMMO) {
+      if (this._flareAmmo >= this._maxFlareAmmo) {
+        this._emitPickupRejected(entry, 'flare_ammo_full', nowMs);
+        return;
+      }
+      const reward = Number.isFinite(entry.ammoAmount) ? entry.ammoAmount : 2;
+      const gained = Math.max(0, Math.min(this._maxFlareAmmo - this._flareAmmo, reward));
+      this._flareAmmo += gained;
+      this._publishWeaponHud(true);
+    }
+
+    this._pendingPickupAtById.set(entry.id, nowMs);
+    if (this._onCollectiblePickup) {
+      const enrichedContact =
+        contact && typeof contact === 'object'
+          ? {
+              ...contact,
+              prevBattery,
+              maxBattery,
+              prevFlareAmmo,
+              maxFlareAmmo,
+            }
+          : {
+              prevBattery,
+              maxBattery,
+              prevFlareAmmo,
+              maxFlareAmmo,
+            };
+      try {
+        this._onCollectiblePickup(entry, enrichedContact);
+      } catch {
+        // Isolate gameplay listener errors from render loop.
+      }
+    }
+  };
+
+  _handleKeycardContact = (entry, contact) => {
+    if (!entry || this.isDisposed) return;
+    const nowMs = nowMilliseconds();
+    const pendingAt = this._pendingPickupAtById.get(entry.id) || 0;
+    if (nowMs - pendingAt < 350) return;
+    this._pendingPickupAtById.set(entry.id, nowMs);
+    if (this._onKeycardPickup) {
+      try {
+        this._onKeycardPickup(entry, contact);
+      } catch {
+        // Isolate gameplay listener errors from render loop.
+      }
+    }
+  };
+
+  _evaluateCollectiblesAndExit(dt, moveResult) {
+    const cm = this.mazeController?.collectibleManager;
+    const currPos =
+      moveResult?.position ||
+      this.playerController?.getPosition?.(this._currPlayerPosScratch) ||
+      null;
+    const canEvaluateGameplay = Boolean(
+      !this._paused && !this._isGameOver && !this._hasWon && currPos
+    );
+
+    if (cm && !cm.isDisposed) {
+      cm.update(
+        dt,
+        currPos,
+        this._gameplayState.activeEffects,
+        this._handleItemContact,
+        {
+          prevPlayerWorldPos: this._prevPlayerPosScratch,
+          onCollectKeycard: this._handleKeycardContact,
+          evaluatePickups: canEvaluateGameplay,
+          playerRadius: this.playerController?.config?.radius,
+          playerHeight: DEFAULT_PLAYER_MODEL_CONFIG.height,
+        }
+      );
+    }
+
+    const maze = this.mazeSceneData?.maze ?? null;
+    if (!maze || !currPos) return;
+
+    const cell = worldToGrid(currPos.x, currPos.z, maze);
+    if (!cell) return;
+
+    const cellKey = `${cell.row},${cell.col}`;
+    if (cellKey !== this._lastEmittedCellKey) {
+      this._lastEmittedCellKey = cellKey;
+      if (this._onPlayerCellChange) {
+        try {
+          this._onPlayerCellChange(cell);
+        } catch {
+          // Isolate listener errors.
+        }
+      }
+    }
+
+    if (
+      canEvaluateGameplay &&
+      maze.exit &&
+      cell.row === maze.exit.row &&
+      cell.col === maze.exit.col
+    ) {
+      if (
+        this._gameplayState.objectivesEnabled &&
+        this._gameplayState.isExitLocked
+      ) {
+        const nowMs = nowMilliseconds();
+        if (nowMs - this._lastLockedExitAttemptMs >= 1400) {
+          this._lastLockedExitAttemptMs = nowMs;
+          if (this._onLockedExitAttempt) {
+            try {
+              this._onLockedExitAttempt(cell);
+            } catch {
+              // Isolate listener errors.
+            }
+          }
+        }
+      } else if (this._onExitReached) {
+        try {
+          this._onExitReached(cell);
+        } catch {
+          // Isolate listener errors.
+        }
       }
     }
   }
@@ -3473,7 +3830,10 @@ export class NativeSceneSession {
     this._stepFlashlightAndBattery(dt);
     this._stepHidingExposure(dt);
 
-    // 2. Step movement via camera-relative horizontal basis (respecting special state movement locks)
+    // 2. Capture pre-move player position and step movement
+    if (this.playerController) {
+      this.playerController.getPosition(this._prevPlayerPosScratch);
+    }
     const input = this._readEffectiveMovementInput();
     const basis = this.cameraRig.getMovementBasis(this._movementBasisScratch);
     const moveResult = this.playerController.update(dt, input, basis, {
@@ -3490,7 +3850,9 @@ export class NativeSceneSession {
     // 4. Update FOV for ADS zoom without mutating base FOV
     this._syncCameraFov(false);
 
-    // 5. Step environment, lighting & flare projectiles
+    // 5. Step environment, Spirit Lantern lighting, flare projectiles & swept collectibles
+    const spiritLanternActive =
+      (this._gameplayState.activeEffects?.spiritLanternRemainingMs || 0) > 0;
     this.mazeController.update(dt, this._elapsedSec, {
       paused: false,
       reducedMotion: this._renderConfig.reducedMotion,
@@ -3498,7 +3860,10 @@ export class NativeSceneSession {
       qualityPreset: this._renderConfig.presetId,
       playerPosition: moveResult?.position,
       cameraPosition: this.camera.position,
+      spiritLanternActive,
+      collectiblesSteppedExternally: true,
     });
+    this._evaluateCollectiblesAndExit(dt, moveResult);
 
     // 6. Publish throttled HUD, special camera state, and imperative minimap telemetry
     this._publishStaminaHud(false);
@@ -3753,6 +4118,15 @@ export class NativeSceneSession {
     this._onCameraModeChange = null;
     this._onMinimapFrame = null;
     this._minimapFrameScratch = null;
+    this._lastRejectedNotifyById?.clear?.();
+    this._pendingPickupAtById?.clear?.();
+    this._onCollectiblePickup = null;
+    this._onKeycardPickup = null;
+    this._onPickupRejected = null;
+    this._onExitReached = null;
+    this._onLockedExitAttempt = null;
+    this._onPlayerCellChange = null;
+    this._initialGameplayStateToSync = null;
     this._onFirstFrame = null;
     this._onContextLost = null;
     this._onError = null;

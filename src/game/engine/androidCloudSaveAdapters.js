@@ -71,16 +71,33 @@ export function createInitialAndroidSessionProgress(mazeSceneData) {
   const startPos = maze?.start
     ? { row: maze.start.row, col: maze.start.col }
     : { row: 1, col: 1 };
+  const objectivesEnabled =
+    meta.objectivesEnabled !== undefined
+      ? Boolean(meta.objectivesEnabled)
+      : maze?.objectivesEnabled !== false;
+  const items = Array.isArray(maze?.collectibles?.items)
+    ? maze.collectibles.items
+    : [];
+  let totalShards = 0;
+  const remainingItemIds = [];
+  for (let i = 0; i < items.length; i += 1) {
+    const it = items[i];
+    if (it?.id) remainingItemIds.push(it.id);
+    if (it?.type === 'soul_shards') totalShards += 1;
+  }
+  const keycards =
+    objectivesEnabled && Array.isArray(maze?.keycards) ? maze.keycards : [];
+  const remainingKeycardIds = keycards.map((k) => k?.id).filter(Boolean);
 
   return {
     gameMode: GAME_MODES.STANDARD,
     isSandbox: false,
-    currentLevel: meta.level ?? 1,
+    currentLevel: meta.level ?? maze?.level ?? 1,
     levelsCompleted: 0,
-    highestLevelReached: meta.level ?? 1,
-    baseSeed: normalizeBaseSeed(meta.baseSeed ?? meta.seed ?? 1),
-    seed: normalizeSeed(meta.seed ?? meta.baseSeed ?? 1),
-    objectivesEnabled: false,
+    highestLevelReached: meta.level ?? maze?.level ?? 1,
+    baseSeed: normalizeBaseSeed(meta.baseSeed ?? maze?.baseSeed ?? meta.seed ?? 1),
+    seed: normalizeSeed(meta.seed ?? maze?.seed ?? meta.baseSeed ?? 1),
+    objectivesEnabled,
     playerPos: startPos,
     lastDirection: 'down',
     health: 100,
@@ -95,19 +112,21 @@ export function createInitialAndroidSessionProgress(mazeSceneData) {
     hitsTaken: 0,
     hasWon: false,
     isGameOver: false,
-    remainingItemIds: [],
-    totalItems: 0,
+    items,
+    remainingItemIds,
+    totalItems: items.length,
     itemsCollected: 0,
     shardsCollected: 0,
-    totalShards: 0,
+    totalShards,
     shardBonus: 0,
     nonShardCollectiblesCollected: 0,
-    totalNonShardCollectibles: 0,
+    totalNonShardCollectibles: Math.max(0, items.length - totalShards),
     collectibleBonus: 0,
-    remainingKeycardIds: [],
-    totalKeys: 0,
+    keycards,
+    remainingKeycardIds,
+    totalKeys: keycards.length,
     keysCollected: 0,
-    isExitLocked: false,
+    isExitLocked: Boolean(objectivesEnabled && keycards.length > 0),
     inventory: createInitialInventory(),
     activeEffects: createInitialActiveEffects(),
     levelBaseCumulativeScore: 0,
@@ -187,6 +206,20 @@ export function buildLiveGameplaySaveState({
     maxBattery
   );
 
+  const objectivesEnabled = base.objectivesEnabled !== false;
+  const remainingItemIds = Array.isArray(base.items)
+    ? base.items.map((item) => item?.id).filter(Boolean)
+    : Array.isArray(base.remainingItemIds)
+      ? base.remainingItemIds
+      : [];
+  const remainingKeycardIds = !objectivesEnabled
+    ? []
+    : Array.isArray(base.keycards)
+      ? base.keycards.map((kc) => kc?.id).filter(Boolean)
+      : Array.isArray(base.remainingKeycardIds)
+        ? base.remainingKeycardIds
+        : [];
+
   const safePlaytimeMs =
     Number.isFinite(playtimeMs) && playtimeMs >= 0 ? Math.round(playtimeMs) : 0;
 
@@ -196,7 +229,8 @@ export function buildLiveGameplaySaveState({
     isSandbox: false,
     baseSeed: normalizeBaseSeed(meta.baseSeed ?? base.baseSeed ?? 1),
     seed: normalizeSeed(meta.seed ?? base.seed ?? 1),
-    currentLevel: meta.level ?? base.currentLevel ?? 1,
+    currentLevel: base.currentLevel ?? meta.level ?? 1,
+    objectivesEnabled,
     playerPos,
     lastDirection,
     battery,
@@ -204,6 +238,8 @@ export function buildLiveGameplaySaveState({
     flareAmmo,
     maxFlareAmmo,
     chamberLoaded,
+    remainingItemIds,
+    remainingKeycardIds,
     playtimeMs: safePlaytimeMs,
     startPos: maze?.start
       ? { row: maze.start.row, col: maze.start.col }
@@ -270,11 +306,14 @@ export function createAndroidRestorationAdapters({
   onApplyRestoredSave = null,
 } = {}) {
   return {
-    generateMaze: ({ level, baseSeed, seed }) =>
+    generateMaze: ({ level, baseSeed, seed, objectivesEnabled }) =>
       generateMaze({
         level,
         baseSeed,
         seed,
+        ...(typeof objectivesEnabled === 'boolean'
+          ? { objectivesEnabled }
+          : {}),
       }),
     findShortestPath: (grid, start, goal) =>
       findShortestPath(grid, start, goal),

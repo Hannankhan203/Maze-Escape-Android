@@ -184,7 +184,15 @@ export function buildEnvironment(
   fillLight.position.set(-20, 14, -18);
   fillLight.castShadow = false;
 
-  lightingGroup.add(ambientLight, hemiLight, keyLight, fillLight);
+  // Permanent Spirit Lantern PointLight kept visible=true at intensity=0 when inactive
+  // to prevent mid-game WebGL shader recompilation stalls on mobile GPUs.
+  const spiritLanternLight = new THREE.PointLight(0xfde68a, 0, 42, 1.3);
+  spiritLanternLight.name = 'environment-spirit-lantern-light';
+  spiritLanternLight.castShadow = false;
+  spiritLanternLight.visible = true;
+  spiritLanternLight.position.set(0, 1.65, 0);
+
+  lightingGroup.add(ambientLight, hemiLight, keyLight, fillLight, spiritLanternLight);
   root.add(lightingGroup);
 
   // -------------------------------------------------------------------------
@@ -244,7 +252,13 @@ export function buildEnvironment(
       hemiLight,
       keyLight,
       fillLight,
+      spiritLanternLight,
     },
+    spiritLanternWeight: 0,
+    baseLightIntensities: null,
+    baseFogDensity:
+      config.environment?.fogDensity ?? ENVIRONMENT_DEFAULTS.fogDensity,
+    fogEnabled: Boolean(config.environment?.fogEnabled),
     plinthMesh,
     plinthMat,
     backdropGroup,
@@ -298,10 +312,23 @@ export function applyEnvironmentConfig(envRoot, scene, renderConfig) {
     : GLOBAL_LIGHTING_PROFILES.standard;
   const lightProfile = tierTable[preset] || tierTable.performance;
 
-  ud.lights.ambientLight.intensity = lightProfile.ambientIntensity;
-  ud.lights.hemiLight.intensity = lightProfile.hemiIntensity;
+  ud.baseLightIntensities = {
+    ambient: lightProfile.ambientIntensity,
+    hemi: lightProfile.hemiIntensity,
+    key: lightProfile.keyIntensity,
+    fill: lightProfile.fillIntensity,
+  };
+  ud.baseFogDensity = fogDensity;
+  ud.fogEnabled = Boolean(config.environment?.fogEnabled);
+
+  const w = Number.isFinite(ud.spiritLanternWeight) ? ud.spiritLanternWeight : 0;
+  ud.lights.ambientLight.intensity = lightProfile.ambientIntensity + 0.24 * w;
+  ud.lights.hemiLight.intensity = lightProfile.hemiIntensity + 0.28 * w;
   ud.lights.keyLight.intensity = lightProfile.keyIntensity;
-  ud.lights.fillLight.intensity = lightProfile.fillIntensity;
+  ud.lights.fillLight.intensity = lightProfile.fillIntensity + 0.14 * w;
+  if (ud.fogEnabled && scene?.fog?.isFogExp2) {
+    scene.fog.density = fogDensity * (1 - 0.48 * w);
+  }
 
   // Backdrop visibility & texture resolution sync
   if (ud.backdropGroup) {
@@ -389,6 +416,82 @@ export function stepEnvironmentAtmosphere(
     }
     posAttr.needsUpdate = true;
   }
+}
+
+/**
+ * Smoothly blends warm Spirit Lantern player illumination and temporary fog
+ * lifting without toggling light visibility or recompiling WebGL shaders.
+ */
+export function stepSpiritLanternLighting(
+  envRoot,
+  scene,
+  {
+    active = false,
+    playerPosition = null,
+    dt = 0.016,
+    reducedMotion = false,
+  } = {}
+) {
+  if (!envRoot || !envRoot.userData?.isEnvironmentRoot) return 0;
+  const ud = envRoot.userData;
+  const targetWeight = active ? 1 : 0;
+  const prevWeight = Number.isFinite(ud.spiritLanternWeight)
+    ? ud.spiritLanternWeight
+    : 0;
+
+  let nextWeight = prevWeight;
+  if (reducedMotion || dt <= 0) {
+    nextWeight = targetWeight;
+  } else if (prevWeight !== targetWeight) {
+    const step = dt / 0.38;
+    if (targetWeight > prevWeight) {
+      nextWeight = Math.min(1, prevWeight + step);
+    } else {
+      nextWeight = Math.max(0, prevWeight - step);
+    }
+  }
+  ud.spiritLanternWeight = nextWeight;
+
+  const lantern = ud.lights?.spiritLanternLight;
+  if (lantern) {
+    if (lantern.visible !== true) {
+      lantern.visible = true;
+    }
+    if (
+      playerPosition &&
+      Number.isFinite(playerPosition.x) &&
+      Number.isFinite(playerPosition.z)
+    ) {
+      lantern.position.set(
+        playerPosition.x,
+        (Number.isFinite(playerPosition.y) ? playerPosition.y : 0) + 1.65,
+        playerPosition.z
+      );
+    }
+    lantern.intensity = 2.6 * nextWeight;
+  }
+
+  const baseLights = ud.baseLightIntensities;
+  if (baseLights && ud.lights) {
+    if (ud.lights.ambientLight) {
+      ud.lights.ambientLight.intensity = baseLights.ambient + 0.24 * nextWeight;
+    }
+    if (ud.lights.hemiLight) {
+      ud.lights.hemiLight.intensity = baseLights.hemi + 0.28 * nextWeight;
+    }
+    if (ud.lights.fillLight) {
+      ud.lights.fillLight.intensity = baseLights.fill + 0.14 * nextWeight;
+    }
+  }
+
+  if (ud.fogEnabled && scene?.fog?.isFogExp2) {
+    const baseDensity = Number.isFinite(ud.baseFogDensity)
+      ? ud.baseFogDensity
+      : ENVIRONMENT_DEFAULTS.fogDensity;
+    scene.fog.density = baseDensity * (1 - 0.48 * nextWeight);
+  }
+
+  return nextWeight;
 }
 
 export function disposeEnvironment(envRoot, scene = null) {

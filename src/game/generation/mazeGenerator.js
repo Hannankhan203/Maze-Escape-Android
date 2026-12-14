@@ -24,7 +24,15 @@ import {
   getLevelSeed,
   normalizeBaseSeed,
   normalizeLevel,
+  selectCollectibleCategoriesForLevel,
+  allocateCollectibleQuantitiesForLevel,
 } from '../mechanics/levelProgression';
+import {
+  placeCollectiblesWithReport,
+  placeFlareAmmoPickupsWithReport,
+} from './collectiblePlacement';
+import { KEYCARD_TYPE, placeKeycardsWithReport } from './keycardPlacement';
+import { COLLECTIBLE_TYPES } from '../mechanics/collectiblesConfig';
 
 const CARVE_DIRS = [
   { row: -2, col: 0 },
@@ -106,7 +114,9 @@ function applyControlledBraiding(grid, braidFactor, rng) {
  * (Recursive Backtracking). Deterministic whenever `seed` or `baseSeed`
  * is provided; generates a fresh seed when omitted.
  *
- * Returns only pure maze topology, pathfinding, and generation metadata.
+ * Places deterministic Resonance Keycards, permanent/optional survival
+ * collectibles, and scarce Flare Ammo pickups without populating legacy
+ * `coins` or `powerUps`.
  */
 export function generateMaze(options = {}) {
   const safeOptions = options && typeof options === 'object' ? options : {};
@@ -115,6 +125,10 @@ export function generateMaze(options = {}) {
       ? safeOptions.difficulty.toLowerCase()
       : '';
   const level = normalizeLevel(safeOptions.level ?? safeOptions.currentLevel ?? 1);
+  const objectivesEnabled =
+    typeof safeOptions.objectivesEnabled === 'boolean'
+      ? safeOptions.objectivesEnabled
+      : true;
 
   const hasExplicitBaseSeed =
     safeOptions.baseSeed !== undefined &&
@@ -237,26 +251,193 @@ export function generateMaze(options = {}) {
 
   const validation = validateMaze({ grid, start, exit });
 
-  return {
+  const collectibleConfig =
+    safeOptions.collectibleConfig ??
+    safeOptions.progressionConfig?.collectibles ??
+    safeOptions.progressionConfig?.collectibleConfig ??
+    safeOptions.progressionConfig?.collectibleProgression ??
+    undefined;
+
+  const collectibleSelection = selectCollectibleCategoriesForLevel({
+    level,
+    baseSeed: resolvedBaseSeed ?? undefined,
+    seed,
+    collectibleConfig,
+  });
+
+  const collectibleAllocation = allocateCollectibleQuantitiesForLevel({
+    level,
+    baseSeed: resolvedBaseSeed ?? undefined,
+    seed,
+    rows,
+    cols,
+    walkableCount: validation.reachableCount,
+    selection: collectibleSelection,
+    collectibleConfig,
+  });
+
+  const hazards = Array.isArray(safeOptions.hazards) ? safeOptions.hazards : [];
+  const hidingSpots = Array.isArray(safeOptions.hidingSpots)
+    ? safeOptions.hidingSpots
+    : [];
+  const enemies = Array.isArray(safeOptions.enemies) ? safeOptions.enemies : [];
+
+  const baseMaze = {
     id: `maze-L${level}-${rows}x${cols}-${seed}`,
     grid,
     rows,
     cols,
+    dimensions: { rows, cols },
     start,
     exit,
     shortestPath: validation.shortestPath,
     seed,
     baseSeed: resolvedBaseSeed,
     level,
+    currentLevel: level,
     braidFactor,
     pathCount: validation.totalPathCells,
     isValid: validation.valid,
     parMoves: validation.distance,
+    ...(collectibleConfig
+      ? { collectibleProgressionConfig: collectibleConfig }
+      : {}),
+    collectibleSelection,
+    collectibleAllocation,
     validation: {
       valid: validation.valid,
       reachableCount: validation.reachableCount,
       totalPathCells: validation.totalPathCells,
       issues: validation.issues,
     },
+  };
+
+  const keycardResult = placeKeycardsWithReport(
+    { ...baseMaze, hazards },
+    {
+      collectibleAllocation,
+      count: objectivesEnabled ? undefined : 0,
+    }
+  );
+  const keycards = keycardResult.keycards;
+
+  const collectiblesResult = placeCollectiblesWithReport(baseMaze, {
+    ...(safeOptions.collectibleOptions || {}),
+    hazards,
+    keycards,
+    collectibleSelection,
+    collectibleAllocation,
+    ...(collectibleConfig ? { collectibleConfig } : {}),
+  });
+
+  const collectibles = {
+    items: collectiblesResult.items,
+    coins: [],
+    powerUps: [],
+  };
+
+  const flareAmmoResult = placeFlareAmmoPickupsWithReport(baseMaze, {
+    level,
+    baseSeed: resolvedBaseSeed ?? undefined,
+    hazards,
+    keycards,
+    existingCollectibles: collectibles.items,
+    hidingSpots,
+    enemies,
+    flareAmmoConfig: safeOptions.flareAmmoConfig,
+  });
+
+  if (flareAmmoResult.items.length > 0) {
+    collectibles.items = [...collectibles.items, ...flareAmmoResult.items];
+  }
+
+  const requiredKeys = keycards.length;
+  const requestedByCategory = {
+    [KEYCARD_TYPE]: keycardResult.report.requestedCount,
+    ...collectiblesResult.report.requestedByCategory,
+    ...(flareAmmoResult.items.length > 0 ||
+    flareAmmoResult.report.requestedCount > 0
+      ? { [COLLECTIBLE_TYPES.FLARE_AMMO]: flareAmmoResult.report.requestedCount }
+      : {}),
+  };
+  const placedByCategory = {
+    [KEYCARD_TYPE]: keycardResult.report.placedCount,
+    ...collectiblesResult.report.placedByCategory,
+    ...(flareAmmoResult.items.length > 0 ||
+    flareAmmoResult.report.requestedCount > 0
+      ? { [COLLECTIBLE_TYPES.FLARE_AMMO]: flareAmmoResult.report.placedCount }
+      : {}),
+  };
+  const missingByCategory = {
+    [KEYCARD_TYPE]: keycardResult.report.missingCount,
+    ...collectiblesResult.report.missingByCategory,
+    ...(flareAmmoResult.items.length > 0 ||
+    flareAmmoResult.report.requestedCount > 0
+      ? { [COLLECTIBLE_TYPES.FLARE_AMMO]: flareAmmoResult.report.skippedCount }
+      : {}),
+  };
+
+  const collectiblePlacementReport = {
+    fullySatisfied:
+      keycardResult.report.fullySatisfied &&
+      collectiblesResult.report.fullySatisfied,
+    selectedCategories: [...collectibleSelection.selectedCategories],
+    permanentCategories: [...collectibleSelection.permanentCategories],
+    selectedOptionalCategories: [
+      ...collectibleSelection.selectedOptionalCategories,
+    ],
+    unselectedOptionalCategories: [
+      ...collectibleSelection.unselectedOptionalCategories,
+    ],
+    requestedTotal:
+      keycardResult.report.requestedCount +
+      collectiblesResult.report.requestedTotal +
+      flareAmmoResult.report.requestedCount,
+    placedTotal:
+      keycardResult.report.placedCount +
+      collectiblesResult.report.placedTotal +
+      flareAmmoResult.report.placedCount,
+    missingTotal:
+      keycardResult.report.missingCount +
+      collectiblesResult.report.missingTotal +
+      flareAmmoResult.report.skippedCount,
+    requestedByCategory,
+    allocatedByCategory: requestedByCategory,
+    placedByCategory,
+    missingByCategory,
+    keycardTarget:
+      keycardResult.report.keycardTarget ?? keycardResult.report.requestedCount,
+    keycardFailureReason: keycardResult.report.keycardFailureReason ?? null,
+    keycardReport: keycardResult.report,
+    itemReport: collectiblesResult.report,
+    flareAmmoReport: flareAmmoResult.report,
+    flareAmmoAllocation: flareAmmoResult.report.spawnPlan,
+    failures: [
+      ...keycardResult.report.failures,
+      ...collectiblesResult.report.failures,
+    ],
+  };
+
+  return {
+    ...baseMaze,
+    objectivesEnabled,
+    requiredKeys,
+    keycardMetadata: {
+      category: KEYCARD_TYPE,
+      allocatedCount: keycardResult.report.allocatedCount,
+      placedCount: keycards.length,
+      requiredCount: requiredKeys,
+      shortfallCount: keycardResult.report.shortfallCount,
+      hadShortfall: keycardResult.report.hadShortfall,
+      isExitLockedByDefault: requiredKeys > 0,
+    },
+    collectiblePlacementReport,
+    flareAmmoAllocation: flareAmmoResult.report.spawnPlan,
+    flareAmmoPlacementReport: flareAmmoResult.report,
+    hazards,
+    keycards,
+    collectibles,
+    hidingSpots,
+    enemies,
   };
 }
