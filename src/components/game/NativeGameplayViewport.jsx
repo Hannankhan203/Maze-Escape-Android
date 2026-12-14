@@ -385,46 +385,6 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     return persistedStateRef.current?.flashlight || null;
   }, []);
 
-  const toggleFlashlight = useCallback(() => {
-    const activeSession = sessionRef.current;
-    if (activeSession && !activeSession.isDisposed) {
-      return activeSession.toggleFlashlight();
-    }
-    return false;
-  }, []);
-
-  const setFlashlightActive = useCallback((active, options = {}) => {
-    const activeSession = sessionRef.current;
-    if (activeSession && !activeSession.isDisposed) {
-      return activeSession.setFlashlightActive(active, options);
-    }
-    return false;
-  }, []);
-
-  const setBattery = useCallback((nextBattery, options = {}) => {
-    const activeSession = sessionRef.current;
-    if (activeSession && !activeSession.isDisposed) {
-      return activeSession.setBattery(nextBattery, options);
-    }
-    return persistedStateRef.current?.flashlight?.battery ?? 100;
-  }, []);
-
-  const restoreBattery = useCallback((amount) => {
-    const activeSession = sessionRef.current;
-    if (activeSession && !activeSession.isDisposed) {
-      return activeSession.restoreBattery(amount);
-    }
-    return persistedStateRef.current?.flashlight?.battery ?? 100;
-  }, []);
-
-  const getFlashlightState = useCallback(() => {
-    const activeSession = sessionRef.current;
-    if (activeSession && !activeSession.isDisposed) {
-      return activeSession.getFlashlightState();
-    }
-    return persistedStateRef.current?.flashlight || null;
-  }, []);
-
   const setHidingState = useCallback((poseOrConfig = null, overrides = null) => {
     const activeSession = sessionRef.current;
     if (activeSession && !activeSession.isDisposed) {

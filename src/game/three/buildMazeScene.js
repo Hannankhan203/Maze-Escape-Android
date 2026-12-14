@@ -73,25 +73,6 @@ import {
   FLASHLIGHT_TP_TARGET_POSITION,
   resolveFlashlightShadowMapSize,
 } from '../mechanics/flashlightConfig';
-import {
-  FLASHLIGHT_ANGLE,
-  FLASHLIGHT_COLOR_HEX,
-  FLASHLIGHT_DECAY,
-  FLASHLIGHT_DISTANCE,
-  FLASHLIGHT_PENUMBRA,
-  FLASHLIGHT_SHADOW_BIAS,
-  FLASHLIGHT_SHADOW_FAR,
-  FLASHLIGHT_SHADOW_FOCUS,
-  FLASHLIGHT_SHADOW_FOV,
-  FLASHLIGHT_SHADOW_MAP_SIZE_DEFAULT,
-  FLASHLIGHT_SHADOW_MAP_SIZE_HIGH,
-  FLASHLIGHT_SHADOW_NEAR,
-  FLASHLIGHT_SHADOW_NORMAL_BIAS,
-  FLASHLIGHT_SHADOW_RADIUS,
-  FLASHLIGHT_TP_DEFAULT_HEIGHT,
-  FLASHLIGHT_TP_OFFSET,
-  FLASHLIGHT_TP_TARGET_OFFSET,
-} from '../mechanics/flashlightConfig';
 
 /**
  * Production native 3D underground facility maze scene builder for THE ABYSS Android.
@@ -409,22 +390,21 @@ function createMazeSceneController({
   flashlightRig.rotation.order = 'YXZ';
   flashlightRig.position.set(
     initialPlayerX,
-    initialPlayerY + FLASHLIGHT_TP_DEFAULT_HEIGHT,
+    initialPlayerY + FLASHLIGHT_TP_BASE_HEIGHT,
     initialPlayerZ
   );
   flashlightRig.rotation.set(0, initialPlayerYaw, 0);
 
-  const initialShadowMapSize =
-    activeQualityPreset === 'high'
-      ? FLASHLIGHT_SHADOW_MAP_SIZE_HIGH
-      : FLASHLIGHT_SHADOW_MAP_SIZE_DEFAULT;
+  const initialShadowMapSize = resolveFlashlightShadowMapSize(
+    activeQualityPreset
+  );
   const initialShadowsEnabled = Boolean(
     activeConfig?.renderer?.shadowsEnabled &&
       (renderer?.shadowMap ? renderer.shadowMap.enabled : true)
   );
 
   const spotlight = new THREE.SpotLight(
-    FLASHLIGHT_COLOR_HEX,
+    FLASHLIGHT_COLOR,
     0,
     FLASHLIGHT_DISTANCE,
     FLASHLIGHT_ANGLE,
@@ -435,24 +415,24 @@ function createMazeSceneController({
   spotlight.castShadow = initialShadowsEnabled;
   spotlight.visible = true;
   spotlight.position.set(
-    FLASHLIGHT_TP_OFFSET.x,
-    FLASHLIGHT_TP_OFFSET.y,
-    FLASHLIGHT_TP_OFFSET.z
+    FLASHLIGHT_TP_POSITION.x,
+    FLASHLIGHT_TP_POSITION.y,
+    FLASHLIGHT_TP_POSITION.z
   );
   if (spotlight.shadow) {
-    spotlight.shadow.autoUpdate = false;
+    spotlight.shadow.autoUpdate = FLASHLIGHT_SHADOW_SETTINGS.autoUpdate;
     spotlight.shadow.needsUpdate = false;
-    spotlight.shadow.focus = FLASHLIGHT_SHADOW_FOCUS;
-    spotlight.shadow.bias = FLASHLIGHT_SHADOW_BIAS;
-    spotlight.shadow.normalBias = FLASHLIGHT_SHADOW_NORMAL_BIAS;
-    spotlight.shadow.radius = FLASHLIGHT_SHADOW_RADIUS;
+    spotlight.shadow.focus = FLASHLIGHT_SHADOW_SETTINGS.focus;
+    spotlight.shadow.bias = FLASHLIGHT_SHADOW_SETTINGS.bias;
+    spotlight.shadow.normalBias = FLASHLIGHT_SHADOW_SETTINGS.normalBias;
+    spotlight.shadow.radius = FLASHLIGHT_SHADOW_SETTINGS.radius;
     if (spotlight.shadow.mapSize) {
       spotlight.shadow.mapSize.set(initialShadowMapSize, initialShadowMapSize);
     }
     if (spotlight.shadow.camera) {
-      spotlight.shadow.camera.near = FLASHLIGHT_SHADOW_NEAR;
-      spotlight.shadow.camera.far = FLASHLIGHT_SHADOW_FAR;
-      spotlight.shadow.camera.fov = FLASHLIGHT_SHADOW_FOV;
+      spotlight.shadow.camera.near = FLASHLIGHT_SHADOW_SETTINGS.near;
+      spotlight.shadow.camera.far = FLASHLIGHT_SHADOW_SETTINGS.far;
+      spotlight.shadow.camera.fov = FLASHLIGHT_SHADOW_SETTINGS.fov;
       spotlight.shadow.camera.updateProjectionMatrix?.();
     }
   }
@@ -460,9 +440,9 @@ function createMazeSceneController({
   const spotlightTarget = new THREE.Object3D();
   spotlightTarget.name = 'maze-player-flashlight-target';
   spotlightTarget.position.set(
-    FLASHLIGHT_TP_TARGET_OFFSET.x,
-    FLASHLIGHT_TP_TARGET_OFFSET.y,
-    FLASHLIGHT_TP_TARGET_OFFSET.z
+    FLASHLIGHT_TP_TARGET_POSITION.x,
+    FLASHLIGHT_TP_TARGET_POSITION.y,
+    FLASHLIGHT_TP_TARGET_POSITION.z
   );
   spotlight.target = spotlightTarget;
 

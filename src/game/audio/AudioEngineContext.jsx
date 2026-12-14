@@ -130,24 +130,6 @@ export function AudioEngineProvider({
     return pauseControllerRef.current;
   }, []);
 
-  const getFlashlightController = useCallback(() => {
-    if (!flashlightControllerRef.current) {
-      const sfxCtrl = new FlashlightSfxController({
-        master: audioSettingsRef.current.master,
-        effects: audioSettingsRef.current.effects,
-        muted: audioSettingsRef.current.muted,
-      });
-      if (
-        isAppBackgroundedRef.current ||
-        (AppState.currentState || 'active') !== 'active'
-      ) {
-        sfxCtrl.handleAppBackground();
-      }
-      flashlightControllerRef.current = sfxCtrl;
-    }
-    return flashlightControllerRef.current;
-  }, []);
-
   const getFlashlightSfxController = useCallback(() => {
     if (!flashlightSfxRef.current) {
       const sfxCtrl = new FlashlightSfxController({

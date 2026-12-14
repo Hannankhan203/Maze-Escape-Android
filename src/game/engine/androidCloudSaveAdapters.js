@@ -29,10 +29,6 @@ import {
   clampBattery,
   resolveMaxBattery,
 } from '../mechanics/flashlightConfig';
-import {
-  DEFAULT_MAX_BATTERY,
-  clampBattery,
-} from '../mechanics/flashlightConfig';
 import { gridToWorld3D, worldToGrid } from '../world/worldCoords';
 import {
   GAME_MODES,
@@ -179,12 +175,9 @@ export function buildLiveGameplaySaveState({
     flareAmmo
   );
 
-  const rawMaxBattery =
-    flashlightState?.maxBattery ?? base.maxBattery ?? DEFAULT_MAX_BATTERY;
-  const maxBattery =
-    Number.isFinite(rawMaxBattery) && rawMaxBattery > 0
-      ? rawMaxBattery
-      : DEFAULT_MAX_BATTERY;
+  const maxBattery = resolveMaxBattery(
+    flashlightState?.maxBattery ?? base.maxBattery ?? DEFAULT_MAX_BATTERY
+  );
   const battery = clampBattery(
     flashlightState?.battery !== undefined
       ? flashlightState.battery
@@ -241,10 +234,7 @@ export function buildPersistenceSnapshotFromRestoredState(restoredData) {
   );
   const chamberLoaded = normalizeFlareChamberLoaded(gs.chamberLoaded, flareAmmo);
 
-  const maxBattery =
-    Number.isFinite(gs.maxBattery) && gs.maxBattery > 0
-      ? gs.maxBattery
-      : DEFAULT_MAX_BATTERY;
+  const maxBattery = resolveMaxBattery(gs.maxBattery);
   const battery = clampBattery(
     gs.battery !== undefined ? gs.battery : maxBattery,
     maxBattery
