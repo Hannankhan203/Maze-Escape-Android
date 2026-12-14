@@ -419,16 +419,263 @@ export function createExpoWebGLRenderer({
     renderConfig.renderer.backgroundColorHex,
     renderConfig.renderer.clearAlpha
   );
+  renderer.setRenderTarget(null);
+  renderer.clear(true, true, false);
 
   let activePixelRatioCap = renderConfig.pixelRatioCap;
+  let scaledRenderTarget = null;
+  let scaledTargetWidth = 0;
+  let scaledTargetHeight = 0;
+  let scaledTargetVerified = false;
+  let scaledTargetPixelVerified = false;
+  let scaledTargetPixelVerifiedOnce = false;
+  let scaledTargetFailed = false;
+  let useScaledTarget = false;
+  let presentSceneCompiled = false;
+  const pixelProbeBuffer =
+    typeof Uint8Array === 'function' ? new Uint8Array(4) : null;
+
+  let presentScene = null;
+  let presentCamera = null;
+  let presentGeometry = null;
+  let presentMaterial = null;
+  let presentMesh = null;
+
+  let hasExplicitLayout = false;
   let lastMetrics = {
     bufferWidth: 0,
     bufferHeight: 0,
+    renderWidth: 0,
+    renderHeight: 0,
+    renderScale: 1,
+    usesScaledRenderTarget: false,
     logicalWidth: 0,
     logicalHeight: 0,
     pixelRatio: 1,
     aspect: 16 / 9,
   };
+
+  function supportsHalfFloatColorTarget() {
+    if (scaledTargetFailed) return false;
+    try {
+      if (!renderer.capabilities?.isWebGL2) {
+        return false;
+      }
+      return Boolean(
+        renderer.extensions.has('EXT_color_buffer_float') ||
+          renderer.extensions.has('EXT_color_buffer_half_float')
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  function ensurePresentResources(texture) {
+    if (!presentGeometry) {
+      presentGeometry = new THREE.BufferGeometry();
+      // Single screen-covering clip-space triangle avoids diagonal quad seam
+      // and requires zero extra fragment invocations outside the viewport.
+      presentGeometry.setAttribute(
+        'position',
+        new THREE.BufferAttribute(
+          new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]),
+          3
+        )
+      );
+      presentGeometry.setAttribute(
+        'uv',
+        new THREE.BufferAttribute(new Float32Array([0, 0, 2, 0, 0, 2]), 2)
+      );
+    }
+
+    if (!presentMaterial) {
+      presentMaterial = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        map: texture || null,
+        side: THREE.DoubleSide,
+        depthTest: false,
+        depthWrite: false,
+        transparent: false,
+        blending: THREE.NoBlending,
+        fog: false,
+        toneMapped: true,
+      });
+    } else if (presentMaterial.map !== (texture || null)) {
+      presentMaterial.map = texture || null;
+      presentMaterial.needsUpdate = true;
+    }
+
+    if (!presentMesh) {
+      presentMesh = new THREE.Mesh(presentGeometry, presentMaterial);
+      presentMesh.name = 'native-scaled-present-triangle';
+      presentMesh.frustumCulled = false;
+      presentMesh.matrixAutoUpdate = false;
+      presentMesh.updateMatrix();
+    }
+
+    if (!presentCamera) {
+      // Near=-1, far=1 keeps z=0 geometry centered at z_ndc=0.0 instead of the
+      // z_ndc=-1.0 near clip boundary where mobile vertex float precision clips.
+      presentCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, -1, 1);
+      presentCamera.matrixAutoUpdate = false;
+      presentCamera.updateProjectionMatrix();
+      presentCamera.updateMatrixWorld(true);
+    }
+
+    if (!presentScene) {
+      presentScene = new THREE.Scene();
+      presentScene.background = new THREE.Color(
+        renderConfig.renderer.backgroundColorHex
+      );
+      presentScene.fog = null;
+      presentScene.matrixWorldAutoUpdate = false;
+      presentScene.add(presentMesh);
+    }
+  }
+
+  function disposeScaledTargetOnly() {
+    if (presentMaterial) {
+      presentMaterial.map = null;
+    }
+    if (scaledRenderTarget) {
+      try {
+        scaledRenderTarget.dispose();
+      } catch {
+        // Guard against teardown on an already-lost GL context.
+      }
+      scaledRenderTarget = null;
+    }
+    scaledTargetWidth = 0;
+    scaledTargetHeight = 0;
+    scaledTargetVerified = false;
+    scaledTargetPixelVerified = false;
+  }
+
+  function disposePresentResources() {
+    disposeScaledTargetOnly();
+    if (presentScene && presentMesh) {
+      presentScene.remove(presentMesh);
+    }
+    if (presentGeometry) {
+      try {
+        presentGeometry.dispose();
+      } catch {
+        // Ignore teardown errors on lost context.
+      }
+      presentGeometry = null;
+    }
+    if (presentMaterial) {
+      try {
+        presentMaterial.dispose();
+      } catch {
+        // Ignore teardown errors on lost context.
+      }
+      presentMaterial = null;
+    }
+    presentMesh = null;
+    presentCamera = null;
+    presentScene = null;
+    presentSceneCompiled = false;
+  }
+
+  function createScaledRenderTarget(width, height) {
+    const target = new THREE.WebGLRenderTarget(width, height, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      format: THREE.RGBAFormat,
+      type: THREE.HalfFloatType,
+      depthBuffer: true,
+      stencilBuffer: false,
+      generateMipmaps: false,
+      samples: 0,
+    });
+    target.texture.name = 'native-scaled-scene-color';
+    return target;
+  }
+
+  function disableScaledTargetFallback() {
+    scaledTargetFailed = true;
+    useScaledTarget = false;
+    try {
+      renderer.setRenderTarget(null);
+    } catch {
+      // Ignore render-target reset errors on lost context.
+    }
+    disposeScaledTargetOnly();
+    lastMetrics = {
+      ...lastMetrics,
+      renderWidth: lastMetrics.bufferWidth,
+      renderHeight: lastMetrics.bufferHeight,
+      renderScale: 1,
+      usesScaledRenderTarget: false,
+    };
+    if (lastMetrics.bufferWidth > 0 && lastMetrics.bufferHeight > 0) {
+      renderer.setViewport(0, 0, lastMetrics.bufferWidth, lastMetrics.bufferHeight);
+      renderer.setScissorTest(false);
+    }
+  }
+
+  function ensureScaledRenderTarget(width, height) {
+    if (hasWebCanvas || scaledTargetFailed || !supportsHalfFloatColorTarget()) {
+      return null;
+    }
+    const safeWidth = Math.max(1, Math.floor(Number(width) || 1));
+    const safeHeight = Math.max(1, Math.floor(Number(height) || 1));
+
+    if (!scaledRenderTarget) {
+      scaledRenderTarget = createScaledRenderTarget(safeWidth, safeHeight);
+      scaledTargetWidth = safeWidth;
+      scaledTargetHeight = safeHeight;
+      scaledTargetVerified = false;
+      scaledTargetPixelVerified = false;
+      ensurePresentResources(scaledRenderTarget.texture);
+      return scaledRenderTarget;
+    }
+
+    if (scaledTargetWidth !== safeWidth || scaledTargetHeight !== safeHeight) {
+      scaledRenderTarget.setSize(safeWidth, safeHeight);
+      scaledTargetWidth = safeWidth;
+      scaledTargetHeight = safeHeight;
+      scaledTargetVerified = false;
+      scaledTargetPixelVerified = false;
+    }
+    ensurePresentResources(scaledRenderTarget.texture);
+    return scaledRenderTarget;
+  }
+
+  function bindVerifiedScaledTarget() {
+    if (!useScaledTarget || hasWebCanvas || scaledTargetFailed) {
+      return null;
+    }
+    const target = ensureScaledRenderTarget(
+      lastMetrics.renderWidth,
+      lastMetrics.renderHeight
+    );
+    if (!target) {
+      disableScaledTargetFallback();
+      return null;
+    }
+
+    renderer.setRenderTarget(target);
+
+    if (!scaledTargetVerified && typeof gl.checkFramebufferStatus === 'function') {
+      let status = gl.FRAMEBUFFER_COMPLETE;
+      try {
+        status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+      } catch {
+        status = 0;
+      }
+
+      if (status !== gl.FRAMEBUFFER_COMPLETE) {
+        disableScaledTargetFallback();
+        return null;
+      }
+
+      scaledTargetVerified = true;
+    }
+
+    return target;
+  }
 
   function syncSize(nextLayoutWidth, nextLayoutHeight, nextPixelRatioCap = activePixelRatioCap) {
     activePixelRatioCap = nextPixelRatioCap;
@@ -459,9 +706,15 @@ export function createExpoWebGLRenderer({
       const bufferWidth = Math.max(1, Math.floor(logicalWidth * cappedPixelRatio));
       const bufferHeight = Math.max(1, Math.floor(logicalHeight * cappedPixelRatio));
 
+      useScaledTarget = false;
       lastMetrics = {
         bufferWidth,
         bufferHeight,
+        renderWidth: bufferWidth,
+        renderHeight: bufferHeight,
+        renderScale:
+          safeDeviceDpr > 0 ? Math.min(1, cappedPixelRatio / safeDeviceDpr) : 1,
+        usesScaledRenderTarget: false,
         logicalWidth,
         logicalHeight,
         pixelRatio: cappedPixelRatio,
@@ -470,11 +723,11 @@ export function createExpoWebGLRenderer({
       return lastMetrics;
     }
 
-    // On native Android/iOS expo-gl, GLView owns the EGL/EXGL framebuffer.
-    // Always target the actual gl.drawingBufferWidth/Height whenever both are
-    // positive finite values so renderer.setSize() and gl.viewport() stay
-    // synchronized with the displayed framebuffer; fall back to layout * DPR
-    // only when native framebuffer dimensions are unavailable or invalid.
+    // On native Android/iOS expo-gl, GLView owns the EGL/EXGL display surface
+    // at full physical drawingBufferWidth x drawingBufferHeight. Keep the
+    // default framebuffer viewport synchronized to the full physical surface so
+    // the upscaled present pass fills 100% of the GLView, while rendering the
+    // 3D scene into a reusable offscreen render target scaled by pixelRatioCap.
     const rawBufferWidth =
       Number.isFinite(gl?.drawingBufferWidth) && gl.drawingBufferWidth > 0
         ? Math.floor(gl.drawingBufferWidth)
@@ -490,6 +743,7 @@ export function createExpoWebGLRenderer({
       Number.isFinite(nextLayoutHeight) &&
       nextLayoutWidth > 0 &&
       nextLayoutHeight > 0;
+    hasExplicitLayout = hasValidLayout;
 
     const fallbackPhysicalWidth = hasValidLayout
       ? Math.max(1, Math.round(nextLayoutWidth * safeDeviceDpr))
@@ -510,20 +764,210 @@ export function createExpoWebGLRenderer({
 
     const logicalWidth = hasValidLayout
       ? Math.max(1, nextLayoutWidth)
-      : Math.max(1, dims.layoutWidth);
+      : Math.max(1, targetBufferWidth / safeDeviceDpr);
     const logicalHeight = hasValidLayout
       ? Math.max(1, nextLayoutHeight)
-      : Math.max(1, dims.layoutHeight);
+      : Math.max(1, targetBufferHeight / safeDeviceDpr);
+
+    const rawScale =
+      safeDeviceDpr > 0 ? Math.min(1, Math.max(0.25, cappedPixelRatio / safeDeviceDpr)) : 1;
+    const candidateRenderWidth = Math.max(1, Math.round(targetBufferWidth * rawScale));
+    const candidateRenderHeight = Math.max(1, Math.round(targetBufferHeight * rawScale));
+    const shouldScale =
+      !scaledTargetFailed &&
+      supportsHalfFloatColorTarget() &&
+      (candidateRenderWidth < targetBufferWidth ||
+        candidateRenderHeight < targetBufferHeight);
+
+    useScaledTarget = shouldScale;
+    const renderWidth = shouldScale ? candidateRenderWidth : targetBufferWidth;
+    const renderHeight = shouldScale ? candidateRenderHeight : targetBufferHeight;
+
+    if (shouldScale) {
+      ensureScaledRenderTarget(renderWidth, renderHeight);
+    } else if (scaledRenderTarget) {
+      disposeScaledTargetOnly();
+    }
 
     lastMetrics = {
       bufferWidth: targetBufferWidth,
       bufferHeight: targetBufferHeight,
+      renderWidth,
+      renderHeight,
+      renderScale: shouldScale ? rawScale : 1,
+      usesScaledRenderTarget: shouldScale,
       logicalWidth,
       logicalHeight,
       pixelRatio: cappedPixelRatio,
       aspect: logicalWidth / logicalHeight,
     };
     return lastMetrics;
+  }
+
+  function syncSurfaceIfChanged() {
+    if (
+      hasWebCanvas ||
+      !Number.isFinite(gl?.drawingBufferWidth) ||
+      gl.drawingBufferWidth <= 0 ||
+      !Number.isFinite(gl?.drawingBufferHeight) ||
+      gl.drawingBufferHeight <= 0
+    ) {
+      return null;
+    }
+    const dbWidth = Math.floor(gl.drawingBufferWidth);
+    const dbHeight = Math.floor(gl.drawingBufferHeight);
+    if (dbWidth === lastMetrics.bufferWidth && dbHeight === lastMetrics.bufferHeight) {
+      return null;
+    }
+    return syncSize(
+      hasExplicitLayout ? lastMetrics.logicalWidth : 0,
+      hasExplicitLayout ? lastMetrics.logicalHeight : 0,
+      activePixelRatioCap
+    );
+  }
+
+  function compileScene(scene, camera) {
+    if (!scene || !camera || typeof renderer.compile !== 'function') {
+      return;
+    }
+    const target = bindVerifiedScaledTarget();
+    if (target) {
+      try {
+        renderer.compile(scene, camera);
+      } finally {
+        renderer.setRenderTarget(null);
+      }
+      if (!presentSceneCompiled && presentScene && presentCamera) {
+        renderer.compile(presentScene, presentCamera);
+        presentSceneCompiled = true;
+      }
+      return;
+    }
+    renderer.setRenderTarget(null);
+    renderer.compile(scene, camera);
+  }
+
+  function preuploadTexture(texture) {
+    if (
+      !texture ||
+      !texture.isTexture ||
+      texture.isRenderTargetTexture ||
+      texture.userData?.isDisposed ||
+      typeof renderer.initTexture !== 'function'
+    ) {
+      return false;
+    }
+    try {
+      renderer.initTexture(texture);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function verifyPresentedCenterPixel() {
+    if (
+      scaledTargetPixelVerified ||
+      scaledTargetPixelVerifiedOnce ||
+      hasWebCanvas ||
+      !pixelProbeBuffer ||
+      typeof gl.readPixels !== 'function' ||
+      lastMetrics.bufferWidth <= 0 ||
+      lastMetrics.bufferHeight <= 0
+    ) {
+      return true;
+    }
+    scaledTargetPixelVerified = true;
+    scaledTargetPixelVerifiedOnce = true;
+    try {
+      const sampleX = Math.floor(lastMetrics.bufferWidth * 0.5);
+      const sampleY = Math.floor(lastMetrics.bufferHeight * 0.5);
+      pixelProbeBuffer[0] = 0;
+      pixelProbeBuffer[1] = 0;
+      pixelProbeBuffer[2] = 0;
+      pixelProbeBuffer[3] = 0;
+      gl.readPixels(
+        sampleX,
+        sampleY,
+        1,
+        1,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        pixelProbeBuffer
+      );
+      if (
+        pixelProbeBuffer[3] > 0 &&
+        pixelProbeBuffer[0] === 0 &&
+        pixelProbeBuffer[1] === 0 &&
+        pixelProbeBuffer[2] === 0
+      ) {
+        return false;
+      }
+    } catch {
+      // Ignore readPixels driver errors; leave current rendering path active.
+    }
+    return true;
+  }
+
+  function renderScene(scene, camera, { skipPresent = false } = {}) {
+    if (!scene || !camera || typeof renderer.render !== 'function') {
+      return;
+    }
+
+    syncSurfaceIfChanged();
+
+    const target = bindVerifiedScaledTarget();
+    if (!target) {
+      renderer.setRenderTarget(null);
+      if (lastMetrics.bufferWidth > 0 && lastMetrics.bufferHeight > 0) {
+        renderer.setViewport(0, 0, lastMetrics.bufferWidth, lastMetrics.bufferHeight);
+        renderer.setScissorTest(false);
+      }
+      renderer.render(scene, camera);
+      return;
+    }
+
+    const prevAutoClear = renderer.autoClear;
+    const prevAutoClearColor = renderer.autoClearColor;
+    const prevAutoClearDepth = renderer.autoClearDepth;
+    const prevShadowAutoUpdate = renderer.shadowMap
+      ? renderer.shadowMap.autoUpdate
+      : true;
+    let needsDirectFallbackRender = false;
+    try {
+      renderer.render(scene, camera);
+      renderer.setRenderTarget(null);
+      if (lastMetrics.bufferWidth > 0 && lastMetrics.bufferHeight > 0) {
+        renderer.setViewport(0, 0, lastMetrics.bufferWidth, lastMetrics.bufferHeight);
+        renderer.setScissorTest(false);
+      }
+      if (!skipPresent && presentScene && presentCamera) {
+        renderer.autoClear = true;
+        renderer.autoClearColor = true;
+        renderer.autoClearDepth = true;
+        if (renderer.shadowMap) {
+          renderer.shadowMap.autoUpdate = false;
+        }
+        renderer.render(presentScene, presentCamera);
+        if (!verifyPresentedCenterPixel()) {
+          needsDirectFallbackRender = true;
+        }
+      }
+    } finally {
+      renderer.setRenderTarget(null);
+      renderer.autoClear = prevAutoClear;
+      renderer.autoClearColor = prevAutoClearColor;
+      renderer.autoClearDepth = prevAutoClearDepth;
+      if (renderer.shadowMap) {
+        renderer.shadowMap.autoUpdate = prevShadowAutoUpdate;
+      }
+    }
+
+    if (needsDirectFallbackRender) {
+      disableScaledTargetFallback();
+      renderer.setRenderTarget(null);
+      renderer.render(scene, camera);
+    }
   }
 
   function presentFrame() {
@@ -544,6 +988,10 @@ export function createExpoWebGLRenderer({
   }
 
   function dispatchContextLost() {
+    scaledTargetVerified = false;
+    scaledTargetPixelVerified = false;
+    scaledTargetPixelVerifiedOnce = false;
+    presentSceneCompiled = false;
     if (!hasWebCanvas && typeof canvas.dispatchEvent === 'function') {
       canvas.dispatchEvent({
         type: 'webglcontextlost',
@@ -553,6 +1001,12 @@ export function createExpoWebGLRenderer({
   }
 
   function dispose() {
+    try {
+      renderer.setRenderTarget(null);
+    } catch {
+      // Guard against native context teardown occurring before JS dispose.
+    }
+    disposePresentResources();
     try {
       renderer.renderLists?.dispose?.();
     } catch {
@@ -582,6 +1036,10 @@ export function createExpoWebGLRenderer({
     getMetrics: () => lastMetrics,
     initialMetrics,
     syncSize,
+    syncSurfaceIfChanged,
+    compileScene,
+    preuploadTexture,
+    renderScene,
     presentFrame,
     isContextLost,
     dispatchContextLost,

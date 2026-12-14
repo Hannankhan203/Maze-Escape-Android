@@ -1,7 +1,11 @@
 import * as THREE from 'three';
 import { CELL_TYPES } from '../generation/mazeConfig';
 import { CELL_SIZE, WALL_HEIGHT, gridToWorld } from '../world/worldCoords';
-import { isSharedResource } from './sharedResources';
+import {
+  createTieredMaterial,
+  disposeMaterialWithTierPeer,
+  isSharedResource,
+} from './sharedResources';
 import {
   applyFloorGeometrySurfaceDetails,
   getMazeSurfaceTextureSet,
@@ -21,7 +25,10 @@ import {
   buildMergedBoxesWithCulling,
   buildOptimizedFloorGeometry,
 } from './geometryOptimization';
-import { DEFAULT_RENDER_QUALITY_PRESET } from './renderConfig';
+import {
+  DEFAULT_RENDER_QUALITY_PRESET,
+  MAZE_MESH_PALETTE,
+} from './renderConfig';
 
 /**
  * Native 3D maze geometry builder for THE ABYSS Android.
@@ -40,11 +47,7 @@ export const FLOOR_THICKNESS = 0.25;
 export const WALL_CAP_HEIGHT = 0.14;
 export const WALL_CAP_SCALE = 0.94;
 
-export const MAZE_MESH_PALETTE = Object.freeze({
-  floor: 0x1c283d, // Readable dark concrete facility floor
-  wallBody: 0x2f405b, // Cool slate industrial concrete wall body
-  wallBevel: 0x485f82, // Precast top coping bevel highlight
-});
+export { MAZE_MESH_PALETTE };
 
 function clamp(v, min, max) {
   return v < min ? min : v > max ? max : v;
@@ -113,6 +116,7 @@ export function buildMazeMeshes(
 
   const surfaceSet = getMazeSurfaceTextureSet({ qualityPreset });
   const useDetailMaps = shouldUseSurfaceDetailMaps(qualityPreset);
+  const useLambert = !useDetailMaps;
   const chunkLayout = externalChunkLayout || createMazeChunkLayout(maze);
 
   const floorWidth = cols * CELL_SIZE;
@@ -123,16 +127,19 @@ export function buildMazeMeshes(
   // -------------------------------------------------------------------------
   // 1. Continuous Textured Concrete Floor Slab (top flush at y = 0.0)
   // -------------------------------------------------------------------------
-  const floorMat = new THREE.MeshStandardMaterial({
-    color: MAZE_MESH_PALETTE.floor,
-    map: surfaceSet.floor.map,
-    roughnessMap: useDetailMaps ? surfaceSet.floor.roughnessMap : null,
-    bumpMap: useDetailMaps ? surfaceSet.floor.bumpMap : null,
-    bumpScale: 0.048,
-    roughness: 0.96,
-    metalness: 0.015,
-    vertexColors: true,
-  });
+  const floorMat = createTieredMaterial(
+    {
+      color: MAZE_MESH_PALETTE.floor,
+      map: surfaceSet.floor.map,
+      roughnessMap: useDetailMaps ? surfaceSet.floor.roughnessMap : null,
+      bumpMap: useDetailMaps ? surfaceSet.floor.bumpMap : null,
+      bumpScale: 0.048,
+      roughness: 0.96,
+      metalness: 0.015,
+      vertexColors: true,
+    },
+    { useLambert }
+  );
 
   const floorChunkEntries = [];
   if (!chunkLayout.isChunked) {
@@ -291,26 +298,32 @@ export function buildMazeMeshes(
   let capNode = null;
 
   if (wallCount > 0) {
-    wallMat = new THREE.MeshStandardMaterial({
-      color: MAZE_MESH_PALETTE.wallBody,
-      map: surfaceSet.wall.map,
-      roughnessMap: useDetailMaps ? surfaceSet.wall.roughnessMap : null,
-      bumpMap: useDetailMaps ? surfaceSet.wall.bumpMap : null,
-      bumpScale: 0.056,
-      roughness: 0.95,
-      metalness: 0.015,
-      vertexColors: true,
-    });
+    wallMat = createTieredMaterial(
+      {
+        color: MAZE_MESH_PALETTE.wallBody,
+        map: surfaceSet.wall.map,
+        roughnessMap: useDetailMaps ? surfaceSet.wall.roughnessMap : null,
+        bumpMap: useDetailMaps ? surfaceSet.wall.bumpMap : null,
+        bumpScale: 0.056,
+        roughness: 0.95,
+        metalness: 0.015,
+        vertexColors: true,
+      },
+      { useLambert }
+    );
 
-    capMat = new THREE.MeshStandardMaterial({
-      color: MAZE_MESH_PALETTE.wallBevel,
-      map: surfaceSet.cap.map,
-      bumpMap: useDetailMaps ? surfaceSet.cap.bumpMap : null,
-      bumpScale: 0.032,
-      roughness: 0.88,
-      metalness: 0.03,
-      vertexColors: true,
-    });
+    capMat = createTieredMaterial(
+      {
+        color: MAZE_MESH_PALETTE.wallBevel,
+        map: surfaceSet.cap.map,
+        bumpMap: useDetailMaps ? surfaceSet.cap.bumpMap : null,
+        bumpScale: 0.032,
+        roughness: 0.88,
+        metalness: 0.03,
+        vertexColors: true,
+      },
+      { useLambert }
+    );
 
     wallNode = buildMergedWallLayer(
       wallBuckets,
@@ -419,11 +432,7 @@ export function disposeMazeGroup(group) {
         const mat = materials[i];
         if (mat && !isSharedResource(mat) && !disposedMaterials.has(mat)) {
           disposedMaterials.add(mat);
-          try {
-            mat.dispose?.();
-          } catch {
-            // Ignore already-disposed materials during teardown.
-          }
+          disposeMaterialWithTierPeer(mat);
         }
       }
     }

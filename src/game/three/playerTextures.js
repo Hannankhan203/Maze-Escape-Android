@@ -4,9 +4,13 @@ import {
   RENDER_QUALITY_PRESETS,
 } from './renderConfig';
 import {
+  MAX_CACHED_QUALITY_PRESETS,
+  disposeTextureSafely,
+  isTextureDisposed,
   markSharedResource,
   registerSharedPoolClearer,
   registerTextureAnisotropySyncer,
+  runChunkedRowsAsync,
 } from './sharedResources';
 
 /**
@@ -162,6 +166,25 @@ export const PLAYER_TEXTURE_QUALITY_PRESETS = Object.freeze({
 
 const playerTexturePool = new Map();
 const presetOwners = new Map();
+const playerPresetLastUsed = new Map();
+const inFlightPlayerWarmers = new Map();
+let playerLruSeq = 0;
+
+function touchPlayerPresetLru(preset) {
+  playerLruSeq += 1;
+  playerPresetLastUsed.set(preset, playerLruSeq);
+}
+
+function isPlayerFamilyUsable(entry) {
+  return Boolean(
+    entry &&
+      !entry.disposed &&
+      entry.map &&
+      !isTextureDisposed(entry.map) &&
+      (!entry.bumpMap || !isTextureDisposed(entry.bumpMap)) &&
+      (!entry.roughnessMap || !isTextureDisposed(entry.roughnessMap))
+  );
+}
 
 function getOrCreatePresetOwnerSet(preset) {
   let owners = presetOwners.get(preset);
@@ -173,13 +196,15 @@ function getOrCreatePresetOwnerSet(preset) {
 }
 
 function disposeTextureBundle(bundle) {
-  if (!bundle) return;
+  if (!bundle || bundle.disposed) return;
+  bundle.disposed = true;
   for (let i = 0; i < PLAYER_TEXTURE_KEYS.length; i += 1) {
     const entry = bundle[PLAYER_TEXTURE_KEYS[i]];
-    if (!entry) continue;
-    entry.map?.dispose?.();
-    entry.bumpMap?.dispose?.();
-    entry.roughnessMap?.dispose?.();
+    if (!entry || entry.disposed) continue;
+    entry.disposed = true;
+    disposeTextureSafely(entry.map);
+    disposeTextureSafely(entry.bumpMap);
+    disposeTextureSafely(entry.roughnessMap);
   }
 }
 
@@ -277,6 +302,7 @@ function createPlayerDataTexture(bytes, width, height, srgb, presetSpec) {
     ...(tex.userData || {}),
     isPlayerTexture: true,
     qualityPreset: presetSpec.id,
+    isDisposed: false,
   };
   tex.needsUpdate = true;
   return markSharedResource(tex);
@@ -301,47 +327,110 @@ function samplePeriodicGrid(grid, u, v, gridSize) {
   return nx0 + (nx1 - nx0) * ty;
 }
 
-function buildFbmGrid(gridSize, basePeriod, octaves, seed, uOffset = 0, vOffset = 0, vScale = 1) {
+function createFbmGridPass(
+  gridSize,
+  basePeriod,
+  octaves,
+  seed,
+  uOffset = 0,
+  vOffset = 0,
+  vScale = 1
+) {
   const grid = new Float32Array(gridSize * gridSize);
   const inv = 1 / gridSize;
-  for (let gy = 0; gy < gridSize; gy += 1) {
-    const v = gy * inv * vScale + vOffset;
-    const rowOff = gy * gridSize;
-    for (let gx = 0; gx < gridSize; gx += 1) {
-      grid[rowOff + gx] = samplePeriodicFbm(gx * inv + uOffset, v, basePeriod, octaves, seed);
-    }
-  }
-  return grid;
+  return {
+    grid,
+    pass: {
+      rows: gridSize,
+      maxRowsPerSlice: 16,
+      run(startY, endY) {
+        for (let gy = startY; gy < endY; gy += 1) {
+          const v = gy * inv * vScale + vOffset;
+          const rowOff = gy * gridSize;
+          for (let gx = 0; gx < gridSize; gx += 1) {
+            grid[rowOff + gx] = samplePeriodicFbm(
+              gx * inv + uOffset,
+              v,
+              basePeriod,
+              octaves,
+              seed
+            );
+          }
+        }
+      },
+    },
+  };
 }
 
-function buildSurfaceBuffers(
+function createPlayerSurfaceSetup(surfaceKey, fbmGridSize) {
+  if (surfaceKey === 'skin') {
+    const undertone = createFbmGridPass(fbmGridSize, 4, 3, 1103);
+    const capillary = createFbmGridPass(fbmGridSize, 6, 2, 1129, 0.19, 0.37);
+    const warmth = createFbmGridPass(fbmGridSize, 3, 2, 1151, 0.23, 0.41);
+    return {
+      passes: [undertone.pass, capillary.pass, warmth.pass],
+      grids: {
+        undertoneGrid: undertone.grid,
+        capillaryGrid: capillary.grid,
+        warmthGrid: warmth.grid,
+      },
+    };
+  }
+  if (surfaceKey === 'hair') {
+    const warp = createFbmGridPass(fbmGridSize, 3, 2, 2113, 0, 0, 0.35);
+    const tonal = createFbmGridPass(fbmGridSize, 4, 2, 2207, 0.17, 0.31);
+    return {
+      passes: [warp.pass, tonal.pass],
+      grids: {
+        warpGrid: warp.grid,
+        tonalGrid: tonal.grid,
+      },
+    };
+  }
+  if (surfaceKey === 'jacket') {
+    const wear = createFbmGridPass(fbmGridSize, 3, 3, 3109);
+    return {
+      passes: [wear.pass],
+      grids: { wearGrid: wear.grid },
+    };
+  }
+  if (surfaceKey === 'trousers') {
+    const brushed = createFbmGridPass(fbmGridSize, 4, 3, 4127);
+    const patina = createFbmGridPass(fbmGridSize, 3, 2, 4177, 0.37, 0.19);
+    return {
+      passes: [brushed.pass, patina.pass],
+      grids: {
+        brushedGrid: brushed.grid,
+        patinaGrid: patina.grid,
+      },
+    };
+  }
+  const crease = createFbmGridPass(fbmGridSize, 4, 3, 5189);
+  return {
+    passes: [crease.pass],
+    grids: { creaseGrid: crease.grid },
+  };
+}
+
+function createPlayerSurfacePassRunner(
   surfaceKey,
-  presetSpec,
-  { includeBump = true, includeRough = true } = {}
+  fbmGridSize,
+  grids,
+  targetSize,
+  writeAlbedo,
+  writeBumpBuf,
+  writeRoughBuf
 ) {
-  const size = presetSpec.albedoSize;
-  const detailSize = presetSpec.detailSize;
-  const sameDetailSize = detailSize === size;
-  const albedo = new Uint8Array(size * size * 4);
-  const bump = includeBump ? new Uint8Array(detailSize * detailSize * 4) : null;
-  const rough = includeRough ? new Uint8Array(detailSize * detailSize * 4) : null;
-
-  // Low-frequency FBM terms (max frequency <= 24) are exact on a 64x64 periodic grid.
-  const fbmGridSize = Math.min(size, 64);
   const TWO_PI = Math.PI * 2;
-  const invSize = 1 / size;
+  const invTarget = 1 / targetSize;
 
-  const renderSurfacePass = (targetSize, writeAlbedo, writeBumpBuf, writeRoughBuf) => {
-    const invTarget = 1 / targetSize;
+  if (surfaceKey === 'skin') {
+    const { undertoneGrid, capillaryGrid, warmthGrid } = grids;
+    const grainFreq = Math.max(14, Math.round(targetSize * 0.3));
+    const poreFreq = Math.max(20, Math.round(targetSize * 0.44));
 
-    if (surfaceKey === 'skin') {
-      const undertoneGrid = buildFbmGrid(fbmGridSize, 4, 3, 1103);
-      const capillaryGrid = buildFbmGrid(fbmGridSize, 6, 2, 1129, 0.19, 0.37);
-      const warmthGrid = buildFbmGrid(fbmGridSize, 3, 2, 1151, 0.23, 0.41);
-      const grainFreq = Math.max(14, Math.round(targetSize * 0.3));
-      const poreFreq = Math.max(20, Math.round(targetSize * 0.44));
-
-      for (let py = 0; py < targetSize; py += 1) {
+    return (startY, endY) => {
+      for (let py = startY; py < endY; py += 1) {
         const v = py * invTarget;
         const rowOff = py * targetSize;
         for (let px = 0; px < targetSize; px += 1) {
@@ -354,7 +443,13 @@ function buildSurfaceBuffers(
           const creaseDiag =
             Math.sin((u * 14 + v * 9 + undertone * 1.4) * TWO_PI) * 0.5 + 0.5;
           const microGrain = samplePeriodicNoise(u, v, grainFreq, grainFreq, 1181);
-          const poreNoise = samplePeriodicNoise(u + 0.07, v + 0.13, poreFreq, poreFreq, 1193);
+          const poreNoise = samplePeriodicNoise(
+            u + 0.07,
+            v + 0.13,
+            poreFreq,
+            poreFreq,
+            1193
+          );
           const poreIndent = smoothstep(0.76, 0.97, poreNoise);
 
           if (writeAlbedo) {
@@ -399,17 +494,17 @@ function buildSurfaceBuffers(
           }
         }
       }
-      return;
-    }
+    };
+  }
 
-    if (surfaceKey === 'hair') {
-      const warpGrid = buildFbmGrid(fbmGridSize, 3, 2, 2113, 0, 0, 0.35);
-      const tonalGrid = buildFbmGrid(fbmGridSize, 4, 2, 2207, 0.17, 0.31);
-      const strandFreq = Math.max(22, Math.round(targetSize * 0.34));
-      const fineStrandFreq = Math.max(30, Math.round(targetSize * 0.54));
-      const bundleFreq = Math.max(9, Math.round(targetSize * 0.14));
+  if (surfaceKey === 'hair') {
+    const { warpGrid, tonalGrid } = grids;
+    const strandFreq = Math.max(22, Math.round(targetSize * 0.34));
+    const fineStrandFreq = Math.max(30, Math.round(targetSize * 0.54));
+    const bundleFreq = Math.max(9, Math.round(targetSize * 0.14));
 
-      for (let py = 0; py < targetSize; py += 1) {
+    return (startY, endY) => {
+      for (let py = startY; py < endY; py += 1) {
         const v = py * invTarget;
         const vFine = v * 0.1;
         const vBundle = v * 0.18;
@@ -418,7 +513,8 @@ function buildSurfaceBuffers(
           const u = px * invTarget;
           const off = (rowOff + px) * 4;
           const micro = hash2i(px, py, 7919) - 0.5;
-          const strandWarp = samplePeriodicGrid(warpGrid, u, v, fbmGridSize) * 0.065;
+          const strandWarp =
+            samplePeriodicGrid(warpGrid, u, v, fbmGridSize) * 0.065;
           const primaryStrand =
             Math.sin((u * strandFreq + strandWarp * 8.0) * TWO_PI) * 0.5 + 0.5;
           const fineStrand = samplePeriodicNoise(
@@ -476,17 +572,18 @@ function buildSurfaceBuffers(
           }
         }
       }
-      return;
-    }
+    };
+  }
 
-    if (surfaceKey === 'jacket') {
-      const wearGrid = buildFbmGrid(fbmGridSize, 3, 3, 3109);
-      const twillFreq = Math.max(16, Math.round(targetSize * 0.28));
-      const ripstopPeriod = Math.max(4, Math.round(twillFreq / 4));
-      const twillRad = twillFreq * TWO_PI;
-      const ripRad = ripstopPeriod * Math.PI;
+  if (surfaceKey === 'jacket') {
+    const { wearGrid } = grids;
+    const twillFreq = Math.max(16, Math.round(targetSize * 0.28));
+    const ripstopPeriod = Math.max(4, Math.round(twillFreq / 4));
+    const twillRad = twillFreq * TWO_PI;
+    const ripRad = ripstopPeriod * Math.PI;
 
-      for (let py = 0; py < targetSize; py += 1) {
+    return (startY, endY) => {
+      for (let py = startY; py < endY; py += 1) {
         const v = py * invTarget;
         const ripV = smoothstep(0.92, 1.0, Math.abs(Math.cos(v * ripRad)));
         const rowOff = py * targetSize;
@@ -535,16 +632,16 @@ function buildSurfaceBuffers(
           }
         }
       }
-      return;
-    }
+    };
+  }
 
-    if (surfaceKey === 'trousers') {
-      const brushedGrid = buildFbmGrid(fbmGridSize, 4, 3, 4127);
-      const patinaGrid = buildFbmGrid(fbmGridSize, 3, 2, 4177, 0.37, 0.19);
-      const weaveFreq = Math.max(16, Math.round(targetSize * 0.27));
-      const weaveRad = weaveFreq * TWO_PI;
+  if (surfaceKey === 'trousers') {
+    const { brushedGrid, patinaGrid } = grids;
+    const weaveFreq = Math.max(16, Math.round(targetSize * 0.27));
+    const weaveRad = weaveFreq * TWO_PI;
 
-      for (let py = 0; py < targetSize; py += 1) {
+    return (startY, endY) => {
+      for (let py = startY; py < endY; py += 1) {
         const v = py * invTarget;
         const weft = Math.sin(v * weaveRad) * 0.5 + 0.5;
         const weftPart = weft * 0.48;
@@ -595,15 +692,16 @@ function buildSurfaceBuffers(
           }
         }
       }
-      return;
-    }
+    };
+  }
 
-    // surfaceKey === 'leather'
-    const creaseGrid = buildFbmGrid(fbmGridSize, 4, 3, 5189);
-    const grainPeriod = Math.max(11, Math.round(targetSize * 0.2));
-    const grainPeriodB = Math.round(grainPeriod * 1.6);
+  // surfaceKey === 'leather'
+  const { creaseGrid } = grids;
+  const grainPeriod = Math.max(11, Math.round(targetSize * 0.2));
+  const grainPeriodB = Math.round(grainPeriod * 1.6);
 
-    for (let py = 0; py < targetSize; py += 1) {
+  return (startY, endY) => {
+    for (let py = startY; py < endY; py += 1) {
       const v = py * invTarget;
       const vBurn = v * 0.4;
       const vOffset = v + 0.37;
@@ -670,17 +768,101 @@ function buildSurfaceBuffers(
       }
     }
   };
+}
 
+function createSurfaceBuffersBuilder(
+  surfaceKey,
+  presetSpec,
+  { includeBump = true, includeRough = true } = {}
+) {
+  const size = presetSpec.albedoSize;
+  const detailSize = presetSpec.detailSize;
+  const sameDetailSize = detailSize === size;
+  const albedo = new Uint8Array(size * size * 4);
+  const bump = includeBump ? new Uint8Array(detailSize * detailSize * 4) : null;
+  const rough = includeRough ? new Uint8Array(detailSize * detailSize * 4) : null;
+  const fbmGridSize = Math.min(size, 64);
+  const setup = createPlayerSurfaceSetup(surfaceKey, fbmGridSize);
+
+  const passes = [...setup.passes];
   if (sameDetailSize) {
-    renderSurfacePass(size, albedo, bump, rough);
+    passes.push({
+      rows: size,
+      maxRowsPerSlice: 16,
+      run: createPlayerSurfacePassRunner(
+        surfaceKey,
+        fbmGridSize,
+        setup.grids,
+        size,
+        albedo,
+        bump,
+        rough
+      ),
+    });
   } else {
-    renderSurfacePass(size, albedo, null, null);
+    passes.push({
+      rows: size,
+      maxRowsPerSlice: 16,
+      run: createPlayerSurfacePassRunner(
+        surfaceKey,
+        fbmGridSize,
+        setup.grids,
+        size,
+        albedo,
+        null,
+        null
+      ),
+    });
     if (bump || rough) {
-      renderSurfacePass(detailSize, null, bump, rough);
+      passes.push({
+        rows: detailSize,
+        maxRowsPerSlice: 16,
+        run: createPlayerSurfacePassRunner(
+          surfaceKey,
+          fbmGridSize,
+          setup.grids,
+          detailSize,
+          null,
+          bump,
+          rough
+        ),
+      });
     }
   }
 
-  return { albedo, bump, rough };
+  return {
+    passes,
+    finalize() {
+      return {
+        map: createPlayerDataTexture(
+          albedo,
+          presetSpec.albedoSize,
+          presetSpec.albedoSize,
+          true,
+          presetSpec
+        ),
+        bumpMap: bump
+          ? createPlayerDataTexture(
+              bump,
+              presetSpec.detailSize,
+              presetSpec.detailSize,
+              false,
+              presetSpec
+            )
+          : null,
+        roughnessMap: rough
+          ? createPlayerDataTexture(
+              rough,
+              presetSpec.detailSize,
+              presetSpec.detailSize,
+              false,
+              presetSpec
+            )
+          : null,
+        disposed: false,
+      };
+    },
+  };
 }
 
 export function resolvePlayerTextureQualityPreset(
@@ -697,26 +879,46 @@ export function resolvePlayerTextureQualityPreset(
 
 function getOrCreatePresetBundleShell(preset) {
   let bundle = playerTexturePool.get(preset);
+  if (bundle && bundle.disposed) {
+    playerTexturePool.delete(preset);
+    bundle = null;
+  }
   if (!bundle) {
     const presetSpec = PLAYER_TEXTURE_QUALITY_PRESETS[preset];
     bundle = {
       qualityPreset: preset,
       presetSpec,
+      disposed: false,
     };
     playerTexturePool.set(preset, bundle);
   }
   return bundle;
 }
 
+export function isPlayerTexturePresetCached(
+  qualityPreset = DEFAULT_RENDER_QUALITY_PRESET
+) {
+  const preset = resolvePlayerTextureQualityPreset(qualityPreset);
+  const bundle = playerTexturePool.get(preset);
+  if (!bundle || bundle.disposed) return false;
+  for (let i = 0; i < PLAYER_TEXTURE_KEYS.length; i += 1) {
+    if (!isPlayerFamilyUsable(bundle[PLAYER_TEXTURE_KEYS[i]])) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Generates and caches a single procedural player texture family into the
- * shared preset pool so async scene initialization can yield between families.
+ * shared preset pool synchronously.
  */
 export function warmPlayerTextureFamily(surfaceKey, options = {}) {
   if (!PLAYER_TEXTURE_KEYS.includes(surfaceKey)) return null;
   const preset = resolvePlayerTextureQualityPreset(options?.qualityPreset);
   const bundle = getOrCreatePresetBundleShell(preset);
-  if (bundle[surfaceKey]) {
+  if (isPlayerFamilyUsable(bundle[surfaceKey])) {
+    touchPlayerPresetLru(preset);
     return bundle[surfaceKey];
   }
 
@@ -727,40 +929,101 @@ export function warmPlayerTextureFamily(surfaceKey, options = {}) {
   const includeBump = Boolean(playerMatFlags.enableBumpMap);
   const includeRough = Boolean(playerMatFlags.enableRoughnessMap);
 
-  const { albedo, bump, rough } = buildSurfaceBuffers(surfaceKey, presetSpec, {
+  const builder = createSurfaceBuffersBuilder(surfaceKey, presetSpec, {
     includeBump,
     includeRough,
   });
+  for (let i = 0; i < builder.passes.length; i += 1) {
+    const pass = builder.passes[i];
+    pass.run(0, pass.rows);
+  }
 
-  bundle[surfaceKey] = {
-    map: createPlayerDataTexture(
-      albedo,
-      presetSpec.albedoSize,
-      presetSpec.albedoSize,
-      true,
-      presetSpec
-    ),
-    bumpMap: bump
-      ? createPlayerDataTexture(
-          bump,
-          presetSpec.detailSize,
-          presetSpec.detailSize,
-          false,
-          presetSpec
-        )
-      : null,
-    roughnessMap: rough
-      ? createPlayerDataTexture(
-          rough,
-          presetSpec.detailSize,
-          presetSpec.detailSize,
-          false,
-          presetSpec
-        )
-      : null,
-  };
-
+  bundle[surfaceKey] = builder.finalize();
+  touchPlayerPresetLru(preset);
   return bundle[surfaceKey];
+}
+
+/**
+ * Cooperatively warms a single player texture family in genuinely bounded row
+ * slices without blocking the Hermes UI thread. Deduplicates concurrent
+ * requests for the same preset+family and skips GL texture allocation if
+ * cancelled before completion.
+ */
+export async function warmPlayerTextureFamilyAsync(surfaceKey, options = {}) {
+  if (!PLAYER_TEXTURE_KEYS.includes(surfaceKey)) return null;
+  const preset = resolvePlayerTextureQualityPreset(options?.qualityPreset);
+  const shouldCancel =
+    typeof options?.shouldCancel === 'function' ? options.shouldCancel : null;
+  const budgetMs = options?.budgetMs ?? 8;
+  const inflightKey = `${preset}:${surfaceKey}`;
+
+  const existingBundle = playerTexturePool.get(preset);
+  if (existingBundle && !existingBundle.disposed && isPlayerFamilyUsable(existingBundle[surfaceKey])) {
+    touchPlayerPresetLru(preset);
+    return existingBundle[surfaceKey];
+  }
+
+  while (inFlightPlayerWarmers.has(inflightKey)) {
+    const res = await inFlightPlayerWarmers.get(inflightKey);
+    if (isPlayerFamilyUsable(res)) {
+      touchPlayerPresetLru(preset);
+      return res;
+    }
+    if (shouldCancel?.()) return null;
+  }
+
+  const cachedBundle = playerTexturePool.get(preset);
+  if (cachedBundle && !cachedBundle.disposed && isPlayerFamilyUsable(cachedBundle[surfaceKey])) {
+    touchPlayerPresetLru(preset);
+    return cachedBundle[surfaceKey];
+  }
+  if (shouldCancel?.()) return null;
+
+  const task = (async () => {
+    const presetSpec = PLAYER_TEXTURE_QUALITY_PRESETS[preset];
+    const playerMatFlags =
+      RENDER_QUALITY_PRESETS[preset]?.playerMaterials ||
+      RENDER_QUALITY_PRESETS[DEFAULT_RENDER_QUALITY_PRESET].playerMaterials;
+    const includeBump = Boolean(playerMatFlags.enableBumpMap);
+    const includeRough = Boolean(playerMatFlags.enableRoughnessMap);
+
+    const builder = createSurfaceBuffersBuilder(surfaceKey, presetSpec, {
+      includeBump,
+      includeRough,
+    });
+    for (let i = 0; i < builder.passes.length; i += 1) {
+      const pass = builder.passes[i];
+      const ok = await runChunkedRowsAsync(pass.rows, pass.run, {
+        shouldCancel,
+        budgetMs,
+        maxRowsPerSlice: pass.maxRowsPerSlice ?? 16,
+        stepRows: 8,
+      });
+      if (!ok) {
+        return null;
+      }
+    }
+    if (shouldCancel?.()) {
+      return null;
+    }
+
+    const bundle = getOrCreatePresetBundleShell(preset);
+    if (isPlayerFamilyUsable(bundle[surfaceKey])) {
+      touchPlayerPresetLru(preset);
+      return bundle[surfaceKey];
+    }
+
+    bundle[surfaceKey] = builder.finalize();
+    touchPlayerPresetLru(preset);
+    return bundle[surfaceKey];
+  })().finally(() => {
+    if (inFlightPlayerWarmers.get(inflightKey) === task) {
+      inFlightPlayerWarmers.delete(inflightKey);
+    }
+  });
+
+  inFlightPlayerWarmers.set(inflightKey, task);
+  return task;
 }
 
 export function getPlayerTextureSet(options = {}) {
@@ -768,10 +1031,11 @@ export function getPlayerTextureSet(options = {}) {
   const bundle = getOrCreatePresetBundleShell(preset);
   for (let i = 0; i < PLAYER_TEXTURE_KEYS.length; i += 1) {
     const key = PLAYER_TEXTURE_KEYS[i];
-    if (!bundle[key]) {
+    if (!isPlayerFamilyUsable(bundle[key])) {
       warmPlayerTextureFamily(key, { qualityPreset: preset });
     }
   }
+  touchPlayerPresetLru(preset);
   return bundle;
 }
 
@@ -783,6 +1047,7 @@ export function retainPlayerTexturePreset(
   if (ownerToken !== null && ownerToken !== undefined) {
     getOrCreatePresetOwnerSet(preset).add(ownerToken);
   }
+  touchPlayerPresetLru(preset);
   return preset;
 }
 
@@ -828,6 +1093,8 @@ export function disposePlayerTexturePools(options = {}) {
     }
     playerTexturePool.clear();
     presetOwners.clear();
+    playerPresetLastUsed.clear();
+    inFlightPlayerWarmers.clear();
     return;
   }
 
@@ -837,10 +1104,14 @@ export function disposePlayerTexturePools(options = {}) {
     disposeTextureBundle(bundle);
     playerTexturePool.delete(preset);
     presetOwners.delete(preset);
+    playerPresetLastUsed.delete(preset);
   }
 }
 
-export function pruneUnusedPlayerTexturePools(keepPreset = null) {
+export function pruneUnusedPlayerTexturePools(
+  keepPreset = null,
+  { maxPresets = MAX_CACHED_QUALITY_PRESETS } = {}
+) {
   const resolvedKeep =
     typeof keepPreset === 'string' &&
     Object.prototype.hasOwnProperty.call(
@@ -849,14 +1120,37 @@ export function pruneUnusedPlayerTexturePools(keepPreset = null) {
     )
       ? keepPreset
       : null;
-  let pruned = 0;
+  if (resolvedKeep) {
+    touchPlayerPresetLru(resolvedKeep);
+  }
+
+  const safeCap = Math.max(1, Math.floor(Number(maxPresets) || 1));
+  if (playerTexturePool.size <= safeCap) {
+    return 0;
+  }
+
+  const evictable = [];
   for (const [preset, bundle] of playerTexturePool.entries()) {
     if (resolvedKeep && preset === resolvedKeep) continue;
     const refCount = presetOwners.get(preset)?.size || 0;
     if (refCount > 0) continue;
-    disposeTextureBundle(bundle);
-    playerTexturePool.delete(preset);
-    presetOwners.delete(preset);
+    evictable.push({
+      preset,
+      bundle,
+      lastUsed: playerPresetLastUsed.get(preset) || 0,
+    });
+  }
+  evictable.sort((a, b) => a.lastUsed - b.lastUsed);
+
+  let pruned = 0;
+  let currentCount = playerTexturePool.size;
+  for (let i = 0; i < evictable.length && currentCount > safeCap; i += 1) {
+    const target = evictable[i];
+    disposeTextureBundle(target.bundle);
+    playerTexturePool.delete(target.preset);
+    presetOwners.delete(target.preset);
+    playerPresetLastUsed.delete(target.preset);
+    currentCount -= 1;
     pruned += 1;
   }
   return pruned;
@@ -865,10 +1159,10 @@ export function pruneUnusedPlayerTexturePools(keepPreset = null) {
 export function getPlayerTexturePoolStats() {
   let textures = 0;
   for (const bundle of playerTexturePool.values()) {
-    if (!bundle) continue;
+    if (!bundle || bundle.disposed) continue;
     for (let i = 0; i < PLAYER_TEXTURE_KEYS.length; i += 1) {
       const entry = bundle[PLAYER_TEXTURE_KEYS[i]];
-      if (!entry) continue;
+      if (!isPlayerFamilyUsable(entry)) continue;
       if (entry.map) textures += 1;
       if (entry.bumpMap) textures += 1;
       if (entry.roughnessMap) textures += 1;
@@ -883,10 +1177,10 @@ export function getPlayerTexturePoolStats() {
 registerSharedPoolClearer(() => disposePlayerTexturePools({ force: true }));
 registerTextureAnisotropySyncer((updateTex) => {
   for (const bundle of playerTexturePool.values()) {
-    if (!bundle) continue;
+    if (!bundle || bundle.disposed) continue;
     for (let i = 0; i < PLAYER_TEXTURE_KEYS.length; i += 1) {
       const entry = bundle[PLAYER_TEXTURE_KEYS[i]];
-      if (!entry) continue;
+      if (!isPlayerFamilyUsable(entry)) continue;
       updateTex(entry.map);
       updateTex(entry.bumpMap);
       updateTex(entry.roughnessMap);

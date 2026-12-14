@@ -1,5 +1,9 @@
 import * as THREE from 'three';
 import { mergeIndexedGeometries } from './geometryOptimization';
+import {
+  markSharedResource,
+  registerSharedPoolClearer,
+} from './sharedResources';
 
 /**
  * Pure procedural Three.js BufferGeometry builders for THE ABYSS Android
@@ -3232,3 +3236,132 @@ export function buildLegSegmentGeometries(sign) {
     hardware: mergeAndDispose(eyeletParts),
   };
 }
+
+// ============================================================================
+// Shared Player Geometry Pool (Prompt 4/4)
+// ============================================================================
+// Eliminates duplicate procedural arm geometry generation between buildPlayer
+// and FirstPersonWeaponRig, reuses body geometries across level/maze rebuilds,
+// and consolidates head sub-parts (lips -> headSkin, eyesSclera+eyesIris -> eyes)
+// using physically exact linear vertex-color baking.
+
+const _playerGeometryPool = new Map();
+
+function markGeometryDictShared(dict) {
+  if (!dict || typeof dict !== 'object') return dict;
+  const vals = Object.values(dict);
+  for (let i = 0; i < vals.length; i += 1) {
+    if (vals[i] && vals[i].isBufferGeometry) {
+      markSharedResource(vals[i]);
+    }
+  }
+  return dict;
+}
+
+function getPooledPlayerGeoEntry(key, factory) {
+  let entry = _playerGeometryPool.get(key);
+  if (!entry) {
+    entry = factory();
+    if (entry?.isBufferGeometry) {
+      markSharedResource(entry);
+    } else {
+      markGeometryDictShared(entry);
+    }
+    _playerGeometryPool.set(key, entry);
+  }
+  return entry;
+}
+
+export function getPooledPlayerPelvisGeometries() {
+  return getPooledPlayerGeoEntry('pelvis', () => buildPelvisGeometries());
+}
+
+export function getPooledPlayerTorsoGeometries() {
+  return getPooledPlayerGeoEntry('torso', () =>
+    buildTorsoAndBackpackGeometries()
+  );
+}
+
+export function getPooledPlayerNeckGeometry() {
+  return getPooledPlayerGeoEntry('neck', () => buildNeckGeometry());
+}
+
+/**
+ * Returns pooled head geometries with `lips` merged into `skin` (via exact
+ * linear color ratio against `skinHex`) and `eyesSclera` + `eyesIris` merged
+ * into a single `eyes` mesh (with linear sclera/iris vertex colors baked in).
+ * Cuts head draw calls from 5 -> 3 and head materials from 5 -> 3.
+ */
+export function getPooledPlayerHeadGeometries(
+  skinHex = 0xc89577,
+  lipsHex = 0x9b6256,
+  scleraHex = 0xe6e2da,
+  irisHex = 0x2f4354
+) {
+  return getPooledPlayerGeoEntry('head-consolidated', () => {
+    const raw = buildHeadSegmentGeometries();
+
+    const skinLinear = new THREE.Color(skinHex);
+    const lipsLinear = new THREE.Color(lipsHex);
+    const lipRatioR = skinLinear.r > 1e-5 ? lipsLinear.r / skinLinear.r : 1;
+    const lipRatioG = skinLinear.g > 1e-5 ? lipsLinear.g / skinLinear.g : 1;
+    const lipRatioB = skinLinear.b > 1e-5 ? lipsLinear.b / skinLinear.b : 1;
+    ensureVertexColors(raw.lips, lipRatioR, lipRatioG, lipRatioB);
+    const skinWithLips = mergeAndDispose([raw.skin, raw.lips]);
+
+    const scleraLinear = new THREE.Color(scleraHex);
+    const irisLinear = new THREE.Color(irisHex);
+    ensureVertexColors(
+      raw.eyesSclera,
+      scleraLinear.r,
+      scleraLinear.g,
+      scleraLinear.b
+    );
+    ensureVertexColors(raw.eyesIris, irisLinear.r, irisLinear.g, irisLinear.b);
+    const unifiedEyes = mergeAndDispose([raw.eyesSclera, raw.eyesIris]);
+
+    return {
+      skin: skinWithLips,
+      hair: raw.hair,
+      eyes: unifiedEyes,
+    };
+  });
+}
+
+export function getPooledPlayerArmGeometries(sign) {
+  const key = sign < 0 ? 'arm-left' : 'arm-right';
+  return getPooledPlayerGeoEntry(key, () => buildArmSegmentGeometries(sign));
+}
+
+export function getPooledPlayerLegGeometries(sign) {
+  const key = sign < 0 ? 'leg-left' : 'leg-right';
+  return getPooledPlayerGeoEntry(key, () => buildLegSegmentGeometries(sign));
+}
+
+export function disposePlayerGeometryPool() {
+  for (const entry of _playerGeometryPool.values()) {
+    if (!entry) continue;
+    if (entry.isBufferGeometry) {
+      try {
+        entry.dispose();
+      } catch {
+        // Ignore teardown errors on lost GL contexts.
+      }
+      continue;
+    }
+    if (typeof entry === 'object') {
+      const vals = Object.values(entry);
+      for (let i = 0; i < vals.length; i += 1) {
+        try {
+          vals[i]?.dispose?.();
+        } catch {
+          // Ignore teardown errors on lost GL contexts.
+        }
+      }
+    }
+  }
+  _playerGeometryPool.clear();
+}
+
+registerSharedPoolClearer(disposePlayerGeometryPool);
+

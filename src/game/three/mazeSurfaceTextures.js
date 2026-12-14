@@ -7,10 +7,16 @@ import {
   normalizeQualityPreset,
 } from './renderConfig';
 import {
+  MAX_CACHED_QUALITY_PRESETS,
+  applyMaterialTierToObject3D,
+  disposeTextureSafely,
   getActiveSharedPoolOwnerCount,
+  getMaterialForQualityTier,
   getTextureAnisotropySyncers,
+  isTextureDisposed,
   markSharedResource,
   registerSharedPoolClearer,
+  runChunkedRowsAsync,
 } from './sharedResources';
 
 /**
@@ -27,6 +33,37 @@ import {
  */
 
 const surfacePool = new Map();
+const surfacePresetLastUsed = new Map();
+const inFlightSurfaceWarmers = new Map();
+let surfaceLruSeq = 0;
+
+const SURFACE_PART_KEYS = Object.freeze(['floor', 'wall', 'cap', 'ceiling']);
+
+function touchSurfacePresetLru(presetId) {
+  surfaceLruSeq += 1;
+  surfacePresetLastUsed.set(presetId, surfaceLruSeq);
+}
+
+function isSurfaceBundleUsable(entry) {
+  if (!entry || entry.disposed) return false;
+  if (entry.isTexture) return !isTextureDisposed(entry);
+  if (!entry.map || isTextureDisposed(entry.map)) return false;
+  if (entry.roughnessMap && isTextureDisposed(entry.roughnessMap)) return false;
+  if (entry.bumpMap && isTextureDisposed(entry.bumpMap)) return false;
+  return true;
+}
+
+function disposeSurfaceEntry(entry) {
+  if (!entry || entry.disposed) return;
+  entry.disposed = true;
+  if (entry.isTexture) {
+    disposeTextureSafely(entry);
+  } else if (typeof entry === 'object') {
+    disposeTextureSafely(entry.map);
+    disposeTextureSafely(entry.roughnessMap);
+    disposeTextureSafely(entry.bumpMap);
+  }
+}
 
 export function resolveTextureQualityPreset(qualityPreset = DEFAULT_RENDER_QUALITY_PRESET) {
   return normalizeQualityPreset(qualityPreset);
@@ -214,29 +251,42 @@ function createDataTexture(data, width, height, options = {}) {
   tex.minFilter = useMipmaps ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter;
   tex.flipY = false;
   tex.anisotropy = Math.max(1, options.anisotropy ?? 1);
-  if (options.qualityPreset) {
-    tex.userData = tex.userData || {};
-    tex.userData.qualityPreset = options.qualityPreset;
-  }
+  tex.userData = {
+    ...(tex.userData || {}),
+    ...(options.qualityPreset ? { qualityPreset: options.qualityPreset } : {}),
+    isDisposed: false,
+  };
   tex.needsUpdate = true;
   return markSharedResource(tex);
 }
 
-function getPooledSurface(key, factory) {
+function getPooledSurface(key, presetId, factory) {
   let entry = surfacePool.get(key);
-  if (!entry) {
-    entry = factory();
-    surfacePool.set(key, entry);
+  if (isSurfaceBundleUsable(entry)) {
+    touchSurfacePresetLru(presetId);
+    return entry;
   }
+  if (entry) {
+    surfacePool.delete(key);
+  }
+  entry = factory();
+  surfacePool.set(key, entry);
+  touchSurfacePresetLru(presetId);
   return entry;
 }
 
-function downsampleSurfaceMaps(heightHi, roughHi, albedoSize, dataSize) {
-  const roughBytes = new Uint8Array(dataSize * dataSize * 4);
-  const bumpBytes = new Uint8Array(dataSize * dataSize * 4);
+function downsampleSurfaceMapRows(
+  heightHi,
+  roughHi,
+  albedoSize,
+  dataSize,
+  roughBytes,
+  bumpBytes,
+  startY,
+  endY
+) {
   const ratio = Math.max(1, Math.floor(albedoSize / dataSize));
-
-  for (let y = 0; y < dataSize; y += 1) {
+  for (let y = startY; y < endY; y += 1) {
     const sy = y * ratio;
     for (let x = 0; x < dataSize; x += 1) {
       const sx = x * ratio;
@@ -254,7 +304,12 @@ function downsampleSurfaceMaps(heightHi, roughHi, albedoSize, dataSize) {
       );
       const hMean =
         (heightHi[i00] + heightHi[i10] + heightHi[i01] + heightHi[i11]) * 0.25;
-      const hMin = Math.min(heightHi[i00], heightHi[i10], heightHi[i01], heightHi[i11]);
+      const hMin = Math.min(
+        heightHi[i00],
+        heightHi[i10],
+        heightHi[i01],
+        heightHi[i11]
+      );
       const bAvg = clamp(Math.round(lerp(hMean, hMin, 0.28) * 255), 0, 255);
 
       const p = (y * dataSize + x) * 4;
@@ -269,21 +324,18 @@ function downsampleSurfaceMaps(heightHi, roughHi, albedoSize, dataSize) {
       bumpBytes[p + 3] = 255;
     }
   }
-
-  return { roughBytes, bumpBytes };
 }
 
 /**
- * Generates seamless poured-concrete floor albedo, roughness, and bump maps
- * with multi-scale mineral grain, silica/basalt aggregate flecks, pinholes,
- * subtle power-trowel arcs, and slab expansion/score joints.
+ * Creates a stage-sliced procedural builder for poured-concrete floor maps so
+ * both synchronous callers and bounded async preset preparation share identical
+ * pixel math.
  */
-function buildFloorTextures(presetSpec) {
+function createFloorTexturesBuilder(presetSpec) {
   const albedoSize = presetSpec.surfaceAlbedoSize;
   const dataSize = presetSpec.surfaceDataSize;
   const scale = albedoSize / 512;
   const grooveScale = Math.max(0.5, scale);
-  const dataMask = dataSize - 1;
   const texOpts = {
     anisotropy: presetSpec.anisotropyCap,
     generateMipmaps: presetSpec.generateMipmaps,
@@ -293,192 +345,228 @@ function buildFloorTextures(presetSpec) {
   const heightHi = new Float32Array(albedoSize * albedoSize);
   const roughHi = new Float32Array(albedoSize * albedoSize);
   const albedoBytes = new Uint8Array(albedoSize * albedoSize * 4);
+  const roughBytes = new Uint8Array(dataSize * dataSize * 4);
+  const bumpBytes = new Uint8Array(dataSize * dataSize * 4);
 
   const coarseSize = Math.min(dataSize, 64);
-  const coarseMask = coarseSize - 1;
-  const coarseScale = coarseSize / albedoSize;
   const fineSize = Math.min(dataSize, 128);
   const fineMask = fineSize - 1;
   const fineScale = fineSize / albedoSize;
 
   const macroGrid = new Float32Array(coarseSize * coarseSize);
   const midGrid = new Float32Array(coarseSize * coarseSize);
-  for (let gy = 0; gy < coarseSize; gy += 1) {
-    const v = gy / coarseSize;
-    const rowOff = gy * coarseSize;
-    for (let gx = 0; gx < coarseSize; gx += 1) {
-      const u = gx / coarseSize;
-      macroGrid[rowOff + gx] = samplePeriodicFbm(u, v, 4, 4, 101);
-      midGrid[rowOff + gx] = samplePeriodicFbm(u, v, 10, 3, 211);
-    }
-  }
-
   const fineGrid = new Float32Array(fineSize * fineSize);
-  for (let gy = 0; gy < fineSize; gy += 1) {
-    const v = gy / fineSize;
-    const rowOff = gy * fineSize;
-    for (let gx = 0; gx < fineSize; gx += 1) {
-      const u = gx / fineSize;
-      fineGrid[rowOff + gx] = samplePeriodicFbm(u, v, 28, 3, 307);
-    }
-  }
 
   const coarseShift = Math.round(Math.log2(albedoSize / coarseSize));
   const coarseMax = coarseSize - 1;
 
-  for (let y = 0; y < albedoSize; y += 1) {
-    const v = y / albedoSize;
-    const cRow = Math.min(coarseMax, y >> coarseShift) * coarseSize;
-    const gyFine = y * fineScale;
-    const vHalf = Math.min(v % 0.5, 0.5 - (v % 0.5)) * albedoSize;
-    const vQuarter = Math.min(v % 0.25, 0.25 - (v % 0.25)) * albedoSize;
-    const qV = ((v * 2) % 1) - 0.5;
-
-    for (let x = 0; x < albedoSize; x += 1) {
-      const u = x / albedoSize;
-      const idx = y * albedoSize + x;
-      const cIdx = cRow + Math.min(coarseMax, x >> coarseShift);
-
-      const macro = macroGrid[cIdx];
-      const midGrain = midGrid[cIdx];
-      const fineGrain = sampleGridBilinear(fineGrid, x * fineScale, gyFine, fineMask, true);
-      const gritNoise = samplePeriodicNoise(u, v, 76, 76, 367);
-
-      const qU = ((u * 2) % 1) - 0.5;
-      const trowelArc =
-        Math.sin(Math.hypot(qU, qV) * Math.PI * 10 + macro * 2.1) *
-        0.011 *
-        (1 - smoothstep(0.32, 0.48, Math.max(Math.abs(qU), Math.abs(qV))));
-
-      const airVoid = sampleCellPinhole(u, v, 56, 56, 409, 0.88, 0.95, true);
-      const microVoid = sampleCellPinhole(u, v, 96, 96, 443, 0.89, 0.9, true);
-      const silicaFleck = sampleCellPinhole(u, v, 84, 84, 479, 0.87, 0.85, true);
-      const basaltFleck = sampleCellPinhole(u, v, 76, 76, 503, 0.87, 0.9, true);
-      const microSpeck = hash2i(x, y, 521) > 0.96 ? 0.28 : 0;
-
-      const poreDepth = clamp(
-        airVoid * 0.82 + microVoid * 0.55 + microSpeck * 0.35,
-        0,
-        1
-      );
-
-      let lum =
-        0.888 +
-        (macro - 0.5) * 0.072 +
-        (midGrain - 0.5) * 0.056 +
-        (fineGrain - 0.5) * 0.062 +
-        (gritNoise - 0.5) * 0.044 +
-        trowelArc +
-        silicaFleck * 0.048 -
-        basaltFleck * 0.052 -
-        poreDepth * 0.16;
-
-      const jointJitter =
-        ((fineGrain - 0.5) * 0.95 + (gritNoise - 0.5) * 0.45) * scale;
-      const duPrimary =
-        Math.min(u % 0.5, 0.5 - (u % 0.5)) * albedoSize + jointJitter;
-      const dvPrimary = vHalf + jointJitter;
-      const distPrimary = Math.max(0, Math.min(duPrimary, dvPrimary));
-
-      const duSub =
-        Math.min(u % 0.25, 0.25 - (u % 0.25)) * albedoSize + jointJitter * 0.65;
-      const dvSub = vQuarter + jointJitter * 0.65;
-      const distSub = Math.max(0, Math.min(duSub, dvSub));
-
-      const jointChip =
-        smoothstep(0.73, 0.9, midGrain) *
-        (1 - smoothstep(1.8 * grooveScale, 4.4 * grooveScale, distPrimary)) *
-        0.55;
-      const primaryGroove = clamp(
-        (1 - smoothstep(1.0 * grooveScale, 2.75 * grooveScale, distPrimary)) *
-          (0.76 + midGrain * 0.24) +
-          jointChip * 0.45,
-        0,
-        1
-      );
-      const primaryBevel =
-        smoothstep(2.2 * grooveScale, 3.9 * grooveScale, distPrimary) *
-        (1 - smoothstep(3.9 * grooveScale, 6.6 * grooveScale, distPrimary));
-      const subGroove =
-        (1 - smoothstep(0.55 * grooveScale, 1.75 * grooveScale, distSub)) *
-        (0.34 + fineGrain * 0.16);
-
-      const grooveMask = Math.max(primaryGroove, subGroove);
-      lum *= 1 - grooveMask * 0.28;
-      lum += primaryBevel * 0.036;
-
-      let heightVal =
-        0.65 +
-        (macro - 0.5) * 0.08 +
-        (midGrain - 0.5) * 0.11 +
-        (fineGrain - 0.5) * 0.11 +
-        (gritNoise - 0.5) * 0.07 +
-        trowelArc * 1.4 +
-        silicaFleck * 0.055 -
-        basaltFleck * 0.045 -
-        poreDepth * 0.34;
-      heightVal -= grooveMask * 0.36;
-      heightVal += primaryBevel * 0.05;
-
-      let roughVal =
-        0.918 +
-        (0.5 - macro) * 0.035 +
-        (fineGrain - 0.5) * 0.042 +
-        poreDepth * 0.06 -
-        silicaFleck * 0.03;
-      roughVal = Math.min(0.99, roughVal + grooveMask * 0.065);
-
-      const mineralTint =
-        (midGrain - 0.5) * 0.015 + (silicaFleck - basaltFleck) * 0.011;
-      heightHi[idx] = clamp(heightVal, 0, 1);
-      roughHi[idx] = clamp(roughVal, 0.84, 0.99);
-
-      const p = idx * 4;
-      albedoBytes[p] = clamp(Math.round((lum + mineralTint) * 255), 0, 255);
-      albedoBytes[p + 1] = clamp(Math.round(lum * 255), 0, 255);
-      albedoBytes[p + 2] = clamp(
-        Math.round((lum - mineralTint * 0.65) * 255),
-        0,
-        255
-      );
-      albedoBytes[p + 3] = 255;
-    }
-  }
-
-  const { roughBytes, bumpBytes } = downsampleSurfaceMaps(
-    heightHi,
-    roughHi,
-    albedoSize,
-    dataSize
-  );
-
   return {
-    map: createDataTexture(albedoBytes, albedoSize, albedoSize, {
-      ...texOpts,
-      srgb: true,
-    }),
-    roughnessMap: createDataTexture(roughBytes, dataSize, dataSize, {
-      ...texOpts,
-      srgb: false,
-    }),
-    bumpMap: createDataTexture(bumpBytes, dataSize, dataSize, {
-      ...texOpts,
-      srgb: false,
-    }),
+    stages: [
+      {
+        rows: coarseSize,
+        maxRowsPerSlice: 32,
+        run(startY, endY) {
+          for (let gy = startY; gy < endY; gy += 1) {
+            const v = gy / coarseSize;
+            const rowOff = gy * coarseSize;
+            for (let gx = 0; gx < coarseSize; gx += 1) {
+              const u = gx / coarseSize;
+              macroGrid[rowOff + gx] = samplePeriodicFbm(u, v, 4, 4, 101);
+              midGrid[rowOff + gx] = samplePeriodicFbm(u, v, 10, 3, 211);
+            }
+          }
+        },
+      },
+      {
+        rows: fineSize,
+        maxRowsPerSlice: 32,
+        run(startY, endY) {
+          for (let gy = startY; gy < endY; gy += 1) {
+            const v = gy / fineSize;
+            const rowOff = gy * fineSize;
+            for (let gx = 0; gx < fineSize; gx += 1) {
+              const u = gx / fineSize;
+              fineGrid[rowOff + gx] = samplePeriodicFbm(u, v, 28, 3, 307);
+            }
+          }
+        },
+      },
+      {
+        rows: albedoSize,
+        maxRowsPerSlice: 24,
+        run(startY, endY) {
+          for (let y = startY; y < endY; y += 1) {
+            const v = y / albedoSize;
+            const cRow = Math.min(coarseMax, y >> coarseShift) * coarseSize;
+            const gyFine = y * fineScale;
+            const vHalf = Math.min(v % 0.5, 0.5 - (v % 0.5)) * albedoSize;
+            const vQuarter = Math.min(v % 0.25, 0.25 - (v % 0.25)) * albedoSize;
+            const qV = ((v * 2) % 1) - 0.5;
+
+            for (let x = 0; x < albedoSize; x += 1) {
+              const u = x / albedoSize;
+              const idx = y * albedoSize + x;
+              const cIdx = cRow + Math.min(coarseMax, x >> coarseShift);
+
+              const macro = macroGrid[cIdx];
+              const midGrain = midGrid[cIdx];
+              const fineGrain = sampleGridBilinear(
+                fineGrid,
+                x * fineScale,
+                gyFine,
+                fineMask,
+                true
+              );
+              const gritNoise = samplePeriodicNoise(u, v, 76, 76, 367);
+
+              const qU = ((u * 2) % 1) - 0.5;
+              const trowelArc =
+                Math.sin(Math.hypot(qU, qV) * Math.PI * 10 + macro * 2.1) *
+                0.011 *
+                (1 - smoothstep(0.32, 0.48, Math.max(Math.abs(qU), Math.abs(qV))));
+
+              const airVoid = sampleCellPinhole(u, v, 56, 56, 409, 0.88, 0.95, true);
+              const microVoid = sampleCellPinhole(u, v, 96, 96, 443, 0.89, 0.9, true);
+              const silicaFleck = sampleCellPinhole(u, v, 84, 84, 479, 0.87, 0.85, true);
+              const basaltFleck = sampleCellPinhole(u, v, 76, 76, 503, 0.87, 0.9, true);
+              const microSpeck = hash2i(x, y, 521) > 0.96 ? 0.28 : 0;
+
+              const poreDepth = clamp(
+                airVoid * 0.82 + microVoid * 0.55 + microSpeck * 0.35,
+                0,
+                1
+              );
+
+              let lum =
+                0.888 +
+                (macro - 0.5) * 0.072 +
+                (midGrain - 0.5) * 0.056 +
+                (fineGrain - 0.5) * 0.062 +
+                (gritNoise - 0.5) * 0.044 +
+                trowelArc +
+                silicaFleck * 0.048 -
+                basaltFleck * 0.052 -
+                poreDepth * 0.16;
+
+              const jointJitter =
+                ((fineGrain - 0.5) * 0.95 + (gritNoise - 0.5) * 0.45) * scale;
+              const duPrimary =
+                Math.min(u % 0.5, 0.5 - (u % 0.5)) * albedoSize + jointJitter;
+              const dvPrimary = vHalf + jointJitter;
+              const distPrimary = Math.max(0, Math.min(duPrimary, dvPrimary));
+
+              const duSub =
+                Math.min(u % 0.25, 0.25 - (u % 0.25)) * albedoSize +
+                jointJitter * 0.65;
+              const dvSub = vQuarter + jointJitter * 0.65;
+              const distSub = Math.max(0, Math.min(duSub, dvSub));
+
+              const jointChip =
+                smoothstep(0.73, 0.9, midGrain) *
+                (1 - smoothstep(1.8 * grooveScale, 4.4 * grooveScale, distPrimary)) *
+                0.55;
+              const primaryGroove = clamp(
+                (1 - smoothstep(1.0 * grooveScale, 2.75 * grooveScale, distPrimary)) *
+                  (0.76 + midGrain * 0.24) +
+                  jointChip * 0.45,
+                0,
+                1
+              );
+              const primaryBevel =
+                smoothstep(2.2 * grooveScale, 3.9 * grooveScale, distPrimary) *
+                (1 - smoothstep(3.9 * grooveScale, 6.6 * grooveScale, distPrimary));
+              const subGroove =
+                (1 - smoothstep(0.55 * grooveScale, 1.75 * grooveScale, distSub)) *
+                (0.34 + fineGrain * 0.16);
+
+              const grooveMask = Math.max(primaryGroove, subGroove);
+              lum *= 1 - grooveMask * 0.28;
+              lum += primaryBevel * 0.036;
+
+              let heightVal =
+                0.65 +
+                (macro - 0.5) * 0.08 +
+                (midGrain - 0.5) * 0.11 +
+                (fineGrain - 0.5) * 0.11 +
+                (gritNoise - 0.5) * 0.07 +
+                trowelArc * 1.4 +
+                silicaFleck * 0.055 -
+                basaltFleck * 0.045 -
+                poreDepth * 0.34;
+              heightVal -= grooveMask * 0.36;
+              heightVal += primaryBevel * 0.05;
+
+              let roughVal =
+                0.918 +
+                (0.5 - macro) * 0.035 +
+                (fineGrain - 0.5) * 0.042 +
+                poreDepth * 0.06 -
+                silicaFleck * 0.03;
+              roughVal = Math.min(0.99, roughVal + grooveMask * 0.065);
+
+              const mineralTint =
+                (midGrain - 0.5) * 0.015 + (silicaFleck - basaltFleck) * 0.011;
+              heightHi[idx] = clamp(heightVal, 0, 1);
+              roughHi[idx] = clamp(roughVal, 0.84, 0.99);
+
+              const p = idx * 4;
+              albedoBytes[p] = clamp(Math.round((lum + mineralTint) * 255), 0, 255);
+              albedoBytes[p + 1] = clamp(Math.round(lum * 255), 0, 255);
+              albedoBytes[p + 2] = clamp(
+                Math.round((lum - mineralTint * 0.65) * 255),
+                0,
+                255
+              );
+              albedoBytes[p + 3] = 255;
+            }
+          }
+        },
+      },
+      {
+        rows: dataSize,
+        maxRowsPerSlice: 64,
+        run(startY, endY) {
+          downsampleSurfaceMapRows(
+            heightHi,
+            roughHi,
+            albedoSize,
+            dataSize,
+            roughBytes,
+            bumpBytes,
+            startY,
+            endY
+          );
+        },
+      },
+    ],
+    finalize() {
+      return {
+        map: createDataTexture(albedoBytes, albedoSize, albedoSize, {
+          ...texOpts,
+          srgb: true,
+        }),
+        roughnessMap: createDataTexture(roughBytes, dataSize, dataSize, {
+          ...texOpts,
+          srgb: false,
+        }),
+        bumpMap: createDataTexture(bumpBytes, dataSize, dataSize, {
+          ...texOpts,
+          srgb: false,
+        }),
+        disposed: false,
+      };
+    },
   };
 }
 
 /**
- * Generates horizontally seamless board-formed concrete wall maps with pour-lift
- * batch seams, mineral aggregate grain, air-void bug-holes, vertical panel joints,
- * and subtle top coping overhang shading.
+ * Creates a stage-sliced procedural builder for board-formed concrete wall maps.
  */
-function buildWallTextures(presetSpec) {
+function createWallTexturesBuilder(presetSpec) {
   const albedoSize = presetSpec.surfaceAlbedoSize;
   const dataSize = presetSpec.surfaceDataSize;
   const scale = albedoSize / 512;
   const grooveScale = Math.max(0.5, scale);
-  const dataMask = dataSize - 1;
   const texOpts = {
     anisotropy: presetSpec.anisotropyCap,
     generateMipmaps: presetSpec.generateMipmaps,
@@ -488,10 +576,10 @@ function buildWallTextures(presetSpec) {
   const heightHi = new Float32Array(albedoSize * albedoSize);
   const roughHi = new Float32Array(albedoSize * albedoSize);
   const albedoBytes = new Uint8Array(albedoSize * albedoSize * 4);
+  const roughBytes = new Uint8Array(dataSize * dataSize * 4);
+  const bumpBytes = new Uint8Array(dataSize * dataSize * 4);
 
   const coarseSize = Math.min(dataSize, 64);
-  const coarseMask = coarseSize - 1;
-  const coarseScale = coarseSize / albedoSize;
   const coarseDenom = Math.max(1, coarseSize - 1);
   const fineSize = Math.min(dataSize, 128);
   const fineMask = fineSize - 1;
@@ -500,170 +588,228 @@ function buildWallTextures(presetSpec) {
 
   const macroGrid = new Float32Array(coarseSize * coarseSize);
   const midGrid = new Float32Array(coarseSize * coarseSize);
-  for (let gy = 0; gy < coarseSize; gy += 1) {
-    const v = gy / coarseDenom;
-    const rowOff = gy * coarseSize;
-    for (let gx = 0; gx < coarseSize; gx += 1) {
-      const u = gx / coarseSize;
-      macroGrid[rowOff + gx] = samplePeriodicFbm(u, v, 4, 4, 509, false);
-      midGrid[rowOff + gx] = samplePeriodicFbm(u, v, 10, 3, 617, false);
-    }
-  }
-
   const fineGrid = new Float32Array(fineSize * fineSize);
-  for (let gy = 0; gy < fineSize; gy += 1) {
-    const v = gy / fineDenom;
-    const rowOff = gy * fineSize;
-    for (let gx = 0; gx < fineSize; gx += 1) {
-      const u = gx / fineSize;
-      fineGrid[rowOff + gx] = samplePeriodicFbm(u, v, 28, 3, 733, false);
-    }
-  }
 
   const coarseShift = Math.round(Math.log2(albedoSize / coarseSize));
   const coarseMax = coarseSize - 1;
 
-  for (let y = 0; y < albedoSize; y += 1) {
-    const v = y / (albedoSize - 1);
-    const cRow = Math.min(coarseMax, y >> coarseShift) * coarseSize;
-    const gyFine = y * fineScale;
-    const liftBand = v < 0.34 ? -0.016 : v < 0.72 ? 0.014 : -0.005;
-    const dvLowBase = Math.abs(v - 0.34) * albedoSize;
-    const dvHighBase = Math.abs(v - 0.72) * albedoSize;
-    const lipBase = Math.min(
-      Math.max(0, (v - 0.34) * albedoSize),
-      Math.max(0, (v - 0.72) * albedoSize)
-    );
-    const topCapShadow = smoothstep(0.94, 1.0, v);
-    const floorDampShadow = 1 - smoothstep(0.0, 0.11, v);
-
-    for (let x = 0; x < albedoSize; x += 1) {
-      const u = x / albedoSize;
-      const idx = y * albedoSize + x;
-      const cIdx = cRow + Math.min(coarseMax, x >> coarseShift);
-
-      const macro = macroGrid[cIdx];
-      const midGrain = midGrid[cIdx];
-      const fineGrain = sampleGridBilinear(fineGrid, x * fineScale, gyFine, fineMask, false);
-      const gritNoise = samplePeriodicNoise(u, v, 72, 72, 787, false);
-
-      const boardGrain =
-        (Math.sin(v * Math.PI * 22 + macro * 1.45) * 0.5 + 0.5 - 0.5) * 0.018;
-
-      const bugHole = sampleCellPinhole(u, v, 56, 48, 823, 0.87, 1.0, false);
-      const microVoid = sampleCellPinhole(u, v, 96, 84, 863, 0.89, 0.95, false);
-      const lightSilicaFleck = sampleCellPinhole(u, v, 84, 72, 911, 0.88, 0.85, false);
-      const darkBasaltFleck = sampleCellPinhole(u, v, 76, 64, 947, 0.88, 0.9, false);
-
-      const poreDepth = clamp(bugHole * 0.85 + microVoid * 0.55, 0, 1);
-
-      let lum =
-        0.89 +
-        liftBand +
-        (macro - 0.5) * 0.068 +
-        (midGrain - 0.5) * 0.056 +
-        (fineGrain - 0.5) * 0.062 +
-        (gritNoise - 0.5) * 0.045 +
-        boardGrain +
-        lightSilicaFleck * 0.045 -
-        darkBasaltFleck * 0.05 -
-        poreDepth * 0.16;
-
-      const edgeBreak =
-        ((fineGrain - 0.5) * 0.95 + (gritNoise - 0.5) * 0.45) * scale;
-      const duPanel = Math.max(
-        0,
-        Math.min(u % 0.5, 0.5 - (u % 0.5)) * albedoSize + edgeBreak
-      );
-      const vertGroove =
-        (1 - smoothstep(0.85 * grooveScale, 2.45 * grooveScale, duPanel)) *
-        (0.72 + midGrain * 0.28);
-      const vertHighlight =
-        smoothstep(2.1 * grooveScale, 3.6 * grooveScale, duPanel) *
-        (1 - smoothstep(3.6 * grooveScale, 5.8 * grooveScale, duPanel));
-
-      const dvNearest = Math.max(
-        0,
-        Math.min(dvLowBase + edgeBreak * 0.8, dvHighBase + edgeBreak * 0.8)
-      );
-      const horizGroove =
-        (1 - smoothstep(0.8 * grooveScale, 2.2 * grooveScale, dvNearest)) *
-        (0.7 + midGrain * 0.3);
-      const horizLip =
-        smoothstep(1.7 * grooveScale, 3.1 * grooveScale, lipBase) *
-        (1 - smoothstep(3.1 * grooveScale, 5.0 * grooveScale, dvNearest));
-
-      const seamGroove = Math.max(vertGroove, horizGroove);
-      lum *= 1 - seamGroove * 0.26;
-      lum += (vertHighlight + horizLip) * 0.036;
-      lum *= 1 - topCapShadow * 0.11;
-      lum *= 1 - floorDampShadow * (0.06 + (1 - macro) * 0.05);
-
-      const heightVal =
-        0.66 +
-        (macro - 0.5) * 0.08 +
-        (midGrain - 0.5) * 0.11 +
-        (fineGrain - 0.5) * 0.11 +
-        (gritNoise - 0.5) * 0.07 +
-        boardGrain * 1.4 +
-        lightSilicaFleck * 0.05 -
-        darkBasaltFleck * 0.04 -
-        poreDepth * 0.34 -
-        seamGroove * 0.36 +
-        (vertHighlight + horizLip) * 0.055;
-
-      const roughVal =
-        0.92 +
-        (0.5 - macro) * 0.035 +
-        (fineGrain - 0.5) * 0.045 +
-        poreDepth * 0.06 +
-        seamGroove * 0.06 -
-        floorDampShadow * 0.04;
-
-      const mineralTint =
-        (midGrain - 0.5) * 0.016 + (lightSilicaFleck - darkBasaltFleck) * 0.01;
-      heightHi[idx] = clamp(heightVal, 0, 1);
-      roughHi[idx] = clamp(roughVal, 0.85, 0.99);
-
-      const p = idx * 4;
-      albedoBytes[p] = clamp(Math.round((lum + mineralTint) * 255), 0, 255);
-      albedoBytes[p + 1] = clamp(Math.round(lum * 255), 0, 255);
-      albedoBytes[p + 2] = clamp(
-        Math.round((lum - mineralTint * 0.65) * 255),
-        0,
-        255
-      );
-      albedoBytes[p + 3] = 255;
-    }
-  }
-
-  const { roughBytes, bumpBytes } = downsampleSurfaceMaps(
-    heightHi,
-    roughHi,
-    albedoSize,
-    dataSize
-  );
-
   return {
-    map: createDataTexture(albedoBytes, albedoSize, albedoSize, {
-      ...texOpts,
-      srgb: true,
-    }),
-    roughnessMap: createDataTexture(roughBytes, dataSize, dataSize, {
-      ...texOpts,
-      srgb: false,
-    }),
-    bumpMap: createDataTexture(bumpBytes, dataSize, dataSize, {
-      ...texOpts,
-      srgb: false,
-    }),
+    stages: [
+      {
+        rows: coarseSize,
+        maxRowsPerSlice: 32,
+        run(startY, endY) {
+          for (let gy = startY; gy < endY; gy += 1) {
+            const v = gy / coarseDenom;
+            const rowOff = gy * coarseSize;
+            for (let gx = 0; gx < coarseSize; gx += 1) {
+              const u = gx / coarseSize;
+              macroGrid[rowOff + gx] = samplePeriodicFbm(u, v, 4, 4, 509, false);
+              midGrid[rowOff + gx] = samplePeriodicFbm(u, v, 10, 3, 617, false);
+            }
+          }
+        },
+      },
+      {
+        rows: fineSize,
+        maxRowsPerSlice: 32,
+        run(startY, endY) {
+          for (let gy = startY; gy < endY; gy += 1) {
+            const v = gy / fineDenom;
+            const rowOff = gy * fineSize;
+            for (let gx = 0; gx < fineSize; gx += 1) {
+              const u = gx / fineSize;
+              fineGrid[rowOff + gx] = samplePeriodicFbm(u, v, 28, 3, 733, false);
+            }
+          }
+        },
+      },
+      {
+        rows: albedoSize,
+        maxRowsPerSlice: 24,
+        run(startY, endY) {
+          for (let y = startY; y < endY; y += 1) {
+            const v = y / (albedoSize - 1);
+            const cRow = Math.min(coarseMax, y >> coarseShift) * coarseSize;
+            const gyFine = y * fineScale;
+            const liftBand = v < 0.34 ? -0.016 : v < 0.72 ? 0.014 : -0.005;
+            const dvLowBase = Math.abs(v - 0.34) * albedoSize;
+            const dvHighBase = Math.abs(v - 0.72) * albedoSize;
+            const lipBase = Math.min(
+              Math.max(0, (v - 0.34) * albedoSize),
+              Math.max(0, (v - 0.72) * albedoSize)
+            );
+            const topCapShadow = smoothstep(0.94, 1.0, v);
+            const floorDampShadow = 1 - smoothstep(0.0, 0.11, v);
+
+            for (let x = 0; x < albedoSize; x += 1) {
+              const u = x / albedoSize;
+              const idx = y * albedoSize + x;
+              const cIdx = cRow + Math.min(coarseMax, x >> coarseShift);
+
+              const macro = macroGrid[cIdx];
+              const midGrain = midGrid[cIdx];
+              const fineGrain = sampleGridBilinear(
+                fineGrid,
+                x * fineScale,
+                gyFine,
+                fineMask,
+                false
+              );
+              const gritNoise = samplePeriodicNoise(u, v, 72, 72, 787, false);
+
+              const boardGrain =
+                (Math.sin(v * Math.PI * 22 + macro * 1.45) * 0.5 + 0.5 - 0.5) *
+                0.018;
+
+              const bugHole = sampleCellPinhole(u, v, 56, 48, 823, 0.87, 1.0, false);
+              const microVoid = sampleCellPinhole(u, v, 96, 84, 863, 0.89, 0.95, false);
+              const lightSilicaFleck = sampleCellPinhole(
+                u,
+                v,
+                84,
+                72,
+                911,
+                0.88,
+                0.85,
+                false
+              );
+              const darkBasaltFleck = sampleCellPinhole(
+                u,
+                v,
+                76,
+                64,
+                947,
+                0.88,
+                0.9,
+                false
+              );
+
+              const poreDepth = clamp(bugHole * 0.85 + microVoid * 0.55, 0, 1);
+
+              let lum =
+                0.89 +
+                liftBand +
+                (macro - 0.5) * 0.068 +
+                (midGrain - 0.5) * 0.056 +
+                (fineGrain - 0.5) * 0.062 +
+                (gritNoise - 0.5) * 0.045 +
+                boardGrain +
+                lightSilicaFleck * 0.045 -
+                darkBasaltFleck * 0.05 -
+                poreDepth * 0.16;
+
+              const edgeBreak =
+                ((fineGrain - 0.5) * 0.95 + (gritNoise - 0.5) * 0.45) * scale;
+              const duPanel = Math.max(
+                0,
+                Math.min(u % 0.5, 0.5 - (u % 0.5)) * albedoSize + edgeBreak
+              );
+              const vertGroove =
+                (1 - smoothstep(0.85 * grooveScale, 2.45 * grooveScale, duPanel)) *
+                (0.72 + midGrain * 0.28);
+              const vertHighlight =
+                smoothstep(2.1 * grooveScale, 3.6 * grooveScale, duPanel) *
+                (1 - smoothstep(3.6 * grooveScale, 5.8 * grooveScale, duPanel));
+
+              const dvNearest = Math.max(
+                0,
+                Math.min(dvLowBase + edgeBreak * 0.8, dvHighBase + edgeBreak * 0.8)
+              );
+              const horizGroove =
+                (1 - smoothstep(0.8 * grooveScale, 2.2 * grooveScale, dvNearest)) *
+                (0.7 + midGrain * 0.3);
+              const horizLip =
+                smoothstep(1.7 * grooveScale, 3.1 * grooveScale, lipBase) *
+                (1 - smoothstep(3.1 * grooveScale, 5.0 * grooveScale, dvNearest));
+
+              const seamGroove = Math.max(vertGroove, horizGroove);
+              lum *= 1 - seamGroove * 0.26;
+              lum += (vertHighlight + horizLip) * 0.036;
+              lum *= 1 - topCapShadow * 0.11;
+              lum *= 1 - floorDampShadow * (0.06 + (1 - macro) * 0.05);
+
+              const heightVal =
+                0.66 +
+                (macro - 0.5) * 0.08 +
+                (midGrain - 0.5) * 0.11 +
+                (fineGrain - 0.5) * 0.11 +
+                (gritNoise - 0.5) * 0.07 +
+                boardGrain * 1.4 +
+                lightSilicaFleck * 0.05 -
+                darkBasaltFleck * 0.04 -
+                poreDepth * 0.34 -
+                seamGroove * 0.36 +
+                (vertHighlight + horizLip) * 0.055;
+
+              const roughVal =
+                0.92 +
+                (0.5 - macro) * 0.035 +
+                (fineGrain - 0.5) * 0.045 +
+                poreDepth * 0.06 +
+                seamGroove * 0.06 -
+                floorDampShadow * 0.04;
+
+              const mineralTint =
+                (midGrain - 0.5) * 0.016 +
+                (lightSilicaFleck - darkBasaltFleck) * 0.01;
+              heightHi[idx] = clamp(heightVal, 0, 1);
+              roughHi[idx] = clamp(roughVal, 0.85, 0.99);
+
+              const p = idx * 4;
+              albedoBytes[p] = clamp(Math.round((lum + mineralTint) * 255), 0, 255);
+              albedoBytes[p + 1] = clamp(Math.round(lum * 255), 0, 255);
+              albedoBytes[p + 2] = clamp(
+                Math.round((lum - mineralTint * 0.65) * 255),
+                0,
+                255
+              );
+              albedoBytes[p + 3] = 255;
+            }
+          }
+        },
+      },
+      {
+        rows: dataSize,
+        maxRowsPerSlice: 64,
+        run(startY, endY) {
+          downsampleSurfaceMapRows(
+            heightHi,
+            roughHi,
+            albedoSize,
+            dataSize,
+            roughBytes,
+            bumpBytes,
+            startY,
+            endY
+          );
+        },
+      },
+    ],
+    finalize() {
+      return {
+        map: createDataTexture(albedoBytes, albedoSize, albedoSize, {
+          ...texOpts,
+          srgb: true,
+        }),
+        roughnessMap: createDataTexture(roughBytes, dataSize, dataSize, {
+          ...texOpts,
+          srgb: false,
+        }),
+        bumpMap: createDataTexture(bumpBytes, dataSize, dataSize, {
+          ...texOpts,
+          srgb: false,
+        }),
+        disposed: false,
+      };
+    },
   };
 }
 
 /**
- * Generates compact precast weathered concrete coping cap textures.
+ * Creates a stage-sliced procedural builder for precast concrete coping cap maps.
  */
-function buildCapTextures(presetSpec) {
+function createCapTexturesBuilder(presetSpec) {
   const size = presetSpec.capSize;
   const texOpts = {
     anisotropy: presetSpec.anisotropyCap,
@@ -672,51 +818,93 @@ function buildCapTextures(presetSpec) {
   };
   const albedoBytes = new Uint8Array(size * size * 4);
   const bumpBytes = new Uint8Array(size * size * 4);
-
-  for (let y = 0; y < size; y += 1) {
-    const v = y / size;
-    for (let x = 0; x < size; x += 1) {
-      const u = x / size;
-      const macro = samplePeriodicFbm(u, v, 4, 3, 1201);
-      const grain = samplePeriodicFbm(u, v, 24, 2, 1409);
-      const edgeDist = Math.min(u, 1 - u, v, 1 - v);
-      const edgeWear =
-        (1 - smoothstep(0.02, 0.14, edgeDist)) * (0.35 + grain * 0.65);
-      const lum = clamp(
-        0.92 + (macro - 0.5) * 0.14 + (grain - 0.5) * 0.08 - edgeWear * 0.2,
-        0.4,
-        1.0
-      );
-      const bump = clamp(
-        0.65 + (macro - 0.5) * 0.18 + (grain - 0.5) * 0.16 - edgeWear * 0.28,
-        0,
-        1
-      );
-      const p = (y * size + x) * 4;
-      const c = Math.round(lum * 255);
-      const b = Math.round(bump * 255);
-      albedoBytes[p] = c;
-      albedoBytes[p + 1] = c;
-      albedoBytes[p + 2] = c;
-      albedoBytes[p + 3] = 255;
-      bumpBytes[p] = b;
-      bumpBytes[p + 1] = b;
-      bumpBytes[p + 2] = b;
-      bumpBytes[p + 3] = 255;
-    }
-  }
+  const gridSize = Math.min(size, 64);
+  const gridMask = gridSize - 1;
+  const gridScale = gridSize / size;
+  const macroGrid = new Float32Array(gridSize * gridSize);
+  const grainGrid = new Float32Array(gridSize * gridSize);
 
   return {
-    map: createDataTexture(albedoBytes, size, size, { ...texOpts, srgb: true }),
-    bumpMap: createDataTexture(bumpBytes, size, size, { ...texOpts, srgb: false }),
+    stages: [
+      {
+        rows: gridSize,
+        maxRowsPerSlice: 16,
+        run(startY, endY) {
+          for (let gy = startY; gy < endY; gy += 1) {
+            const v = gy / gridSize;
+            const rowOff = gy * gridSize;
+            for (let gx = 0; gx < gridSize; gx += 1) {
+              const u = gx / gridSize;
+              macroGrid[rowOff + gx] = samplePeriodicFbm(u, v, 4, 3, 1201);
+              grainGrid[rowOff + gx] = samplePeriodicFbm(u, v, 24, 2, 1409);
+            }
+          }
+        },
+      },
+      {
+        rows: size,
+        maxRowsPerSlice: 24,
+        run(startY, endY) {
+          for (let y = startY; y < endY; y += 1) {
+            const v = y / size;
+            const gy = y * gridScale;
+            for (let x = 0; x < size; x += 1) {
+              const u = x / size;
+              const gx = x * gridScale;
+              const macro = sampleGridBilinear(macroGrid, gx, gy, gridMask, true);
+              const grain = sampleGridBilinear(grainGrid, gx, gy, gridMask, true);
+              const edgeDist = Math.min(u, 1 - u, v, 1 - v);
+              const edgeWear =
+                (1 - smoothstep(0.02, 0.14, edgeDist)) * (0.35 + grain * 0.65);
+              const lum = clamp(
+                0.92 +
+                  (macro - 0.5) * 0.14 +
+                  (grain - 0.5) * 0.08 -
+                  edgeWear * 0.2,
+                0.4,
+                1.0
+              );
+              const bump = clamp(
+                0.65 +
+                  (macro - 0.5) * 0.18 +
+                  (grain - 0.5) * 0.16 -
+                  edgeWear * 0.28,
+                0,
+                1
+              );
+              const p = (y * size + x) * 4;
+              const c = Math.round(lum * 255);
+              const b = Math.round(bump * 255);
+              albedoBytes[p] = c;
+              albedoBytes[p + 1] = c;
+              albedoBytes[p + 2] = c;
+              albedoBytes[p + 3] = 255;
+              bumpBytes[p] = b;
+              bumpBytes[p + 1] = b;
+              bumpBytes[p + 2] = b;
+              bumpBytes[p + 3] = 255;
+            }
+          }
+        },
+      },
+    ],
+    finalize() {
+      return {
+        map: createDataTexture(albedoBytes, size, size, { ...texOpts, srgb: true }),
+        bumpMap: createDataTexture(bumpBytes, size, size, {
+          ...texOpts,
+          srgb: false,
+        }),
+        disposed: false,
+      };
+    },
   };
 }
 
 /**
- * Generates seamless cast-concrete ceiling soffit maps with formwork shutter
- * seams, board-casting grain, flash lips, recessed tie sockets, and mineral grain.
+ * Creates a stage-sliced procedural builder for cast-concrete ceiling soffit maps.
  */
-function buildCeilingTextures(presetSpec) {
+function createCeilingTexturesBuilder(presetSpec) {
   const albedoSize = presetSpec.surfaceAlbedoSize;
   const dataSize = presetSpec.surfaceDataSize;
   const scale = albedoSize / 512;
@@ -730,157 +918,233 @@ function buildCeilingTextures(presetSpec) {
   const heightHi = new Float32Array(albedoSize * albedoSize);
   const roughHi = new Float32Array(albedoSize * albedoSize);
   const albedoBytes = new Uint8Array(albedoSize * albedoSize * 4);
+  const roughBytes = new Uint8Array(dataSize * dataSize * 4);
+  const bumpBytes = new Uint8Array(dataSize * dataSize * 4);
 
   const coarseSize = Math.min(dataSize, 64);
-  const coarseMask = coarseSize - 1;
-  const coarseScale = coarseSize / albedoSize;
   const macroGrid = new Float32Array(coarseSize * coarseSize);
   const grainGrid = new Float32Array(coarseSize * coarseSize);
-  for (let gy = 0; gy < coarseSize; gy += 1) {
-    const v = gy / coarseSize;
-    const rowOff = gy * coarseSize;
-    for (let gx = 0; gx < coarseSize; gx += 1) {
-      const u = gx / coarseSize;
-      macroGrid[rowOff + gx] = samplePeriodicFbm(u, v, 4, 3, 1511);
-      grainGrid[rowOff + gx] = samplePeriodicFbm(u, v, 18, 2, 1609);
-    }
-  }
 
   const socketMaxDist = 6.2 * grooveScale;
   const socketCheckLimit = socketMaxDist + 0.3;
-
   const coarseShift = Math.round(Math.log2(albedoSize / coarseSize));
   const coarseMax = coarseSize - 1;
 
-  for (let y = 0; y < albedoSize; y += 1) {
-    const v = y / albedoSize;
-    const cRow = Math.min(coarseMax, y >> coarseShift) * coarseSize;
-    const bv = (v + 0.09) % 0.25;
-    const dvSocket = Math.abs(bv - 0.125) * albedoSize;
-
-    for (let x = 0; x < albedoSize; x += 1) {
-      const u = x / albedoSize;
-      const idx = y * albedoSize + x;
-      const cIdx = cRow + Math.min(coarseMax, x >> coarseShift);
-
-      const macro = macroGrid[cIdx];
-      const fineGrain = grainGrid[cIdx];
-      const gritNoise = hash2i(x, y, 1693);
-
-      const formGrain =
-        (Math.sin(u * Math.PI * 26 + macro * 1.6) * 0.5 + 0.5 - 0.5) * 0.016 +
-        (Math.sin(v * Math.PI * 12 + fineGrain * 1.1) * 0.5 + 0.5 - 0.5) * 0.009;
-
-      const airVoid = sampleCellPinhole(u, v, 56, 56, 1741, 0.88, 0.95, true);
-      const silicaFleck = sampleCellPinhole(u, v, 84, 84, 1787, 0.87, 0.88, true);
-      const basaltFleck = gritNoise < 0.048 ? 0.55 : 0;
-      const microSpeck = gritNoise > 0.962 ? 0.26 : 0;
-      const poreDepth = clamp(airVoid * 0.86 + microSpeck * 0.35, 0, 1);
-
-      let lum =
-        0.875 +
-        (macro - 0.5) * 0.072 +
-        (fineGrain - 0.5) * 0.068 +
-        (gritNoise - 0.5) * 0.042 +
-        formGrain +
-        silicaFleck * 0.044 -
-        basaltFleck * 0.048 -
-        poreDepth * 0.16;
-
-      const jitter =
-        ((fineGrain - 0.5) * 0.9 + (gritNoise - 0.5) * 0.45) * scale;
-      const duPanel = Math.max(
-        0,
-        Math.min(u % 0.5, 0.5 - (u % 0.5)) * albedoSize + jitter
-      );
-      const dvPanel = Math.max(
-        0,
-        Math.min(v % 0.25, 0.25 - (v % 0.25)) * albedoSize + jitter
-      );
-      const distSeam = Math.min(duPanel, dvPanel);
-
-      const seamGroove =
-        (1 - smoothstep(0.85 * grooveScale, 2.35 * grooveScale, distSeam)) *
-        (0.72 + macro * 0.28);
-      const flashLip =
-        smoothstep(1.9 * grooveScale, 3.3 * grooveScale, distSeam) *
-        (1 - smoothstep(3.3 * grooveScale, 5.4 * grooveScale, distSeam)) *
-        (0.45 + fineGrain * 0.55);
-
-      lum *= 1 - seamGroove * 0.26;
-      lum += flashLip * 0.042;
-
-      let socketIndent = 0;
-      if (dvSocket < socketCheckLimit) {
-        const duSocket =
-          Math.min(Math.abs(u - 0.18), Math.abs(u - 0.82)) * albedoSize;
-        if (duSocket < socketCheckLimit) {
-          const dPx = Math.hypot(duSocket, dvSocket);
-          if (dPx < socketMaxDist) {
-            socketIndent = 1 - smoothstep(1.8 * grooveScale, 5.8 * grooveScale, dPx);
+  return {
+    stages: [
+      {
+        rows: coarseSize,
+        maxRowsPerSlice: 32,
+        run(startY, endY) {
+          for (let gy = startY; gy < endY; gy += 1) {
+            const v = gy / coarseSize;
+            const rowOff = gy * coarseSize;
+            for (let gx = 0; gx < coarseSize; gx += 1) {
+              const u = gx / coarseSize;
+              macroGrid[rowOff + gx] = samplePeriodicFbm(u, v, 4, 3, 1511);
+              grainGrid[rowOff + gx] = samplePeriodicFbm(u, v, 18, 2, 1609);
+            }
           }
-        }
-      }
-      lum *= 1 - socketIndent * 0.16;
+        },
+      },
+      {
+        rows: albedoSize,
+        maxRowsPerSlice: 24,
+        run(startY, endY) {
+          for (let y = startY; y < endY; y += 1) {
+            const v = y / albedoSize;
+            const cRow = Math.min(coarseMax, y >> coarseShift) * coarseSize;
+            const bv = (v + 0.09) % 0.25;
+            const dvSocket = Math.abs(bv - 0.125) * albedoSize;
 
-      const heightVal =
-        0.65 +
-        (macro - 0.5) * 0.09 +
-        (fineGrain - 0.5) * 0.13 +
-        (gritNoise - 0.5) * 0.075 +
-        formGrain * 1.45 +
-        silicaFleck * 0.05 -
-        basaltFleck * 0.045 -
-        poreDepth * 0.34 -
-        seamGroove * 0.34 +
-        flashLip * 0.08 -
-        socketIndent * 0.28;
+            for (let x = 0; x < albedoSize; x += 1) {
+              const u = x / albedoSize;
+              const idx = y * albedoSize + x;
+              const cIdx = cRow + Math.min(coarseMax, x >> coarseShift);
 
-      const roughVal =
-        0.925 +
-        (0.5 - macro) * 0.036 +
-        (fineGrain - 0.5) * 0.042 +
-        poreDepth * 0.06 +
-        seamGroove * 0.05;
+              const macro = macroGrid[cIdx];
+              const fineGrain = grainGrid[cIdx];
+              const gritNoise = hash2i(x, y, 1693);
 
-      const mineralTint =
-        (fineGrain - 0.5) * 0.014 + (silicaFleck - basaltFleck) * 0.01;
-      heightHi[idx] = clamp(heightVal, 0, 1);
-      roughHi[idx] = clamp(roughVal, 0.86, 0.99);
+              const formGrain =
+                (Math.sin(u * Math.PI * 26 + macro * 1.6) * 0.5 + 0.5 - 0.5) *
+                  0.016 +
+                (Math.sin(v * Math.PI * 12 + fineGrain * 1.1) * 0.5 + 0.5 - 0.5) *
+                  0.009;
 
-      const p = idx * 4;
-      albedoBytes[p] = clamp(Math.round((lum + mineralTint) * 255), 0, 255);
-      albedoBytes[p + 1] = clamp(Math.round(lum * 255), 0, 255);
-      albedoBytes[p + 2] = clamp(
-        Math.round((lum - mineralTint * 0.65) * 255),
-        0,
-        255
-      );
-      albedoBytes[p + 3] = 255;
+              const airVoid = sampleCellPinhole(u, v, 56, 56, 1741, 0.88, 0.95, true);
+              const silicaFleck = sampleCellPinhole(
+                u,
+                v,
+                84,
+                84,
+                1787,
+                0.87,
+                0.88,
+                true
+              );
+              const basaltFleck = gritNoise < 0.048 ? 0.55 : 0;
+              const microSpeck = gritNoise > 0.962 ? 0.26 : 0;
+              const poreDepth = clamp(airVoid * 0.86 + microSpeck * 0.35, 0, 1);
+
+              let lum =
+                0.875 +
+                (macro - 0.5) * 0.072 +
+                (fineGrain - 0.5) * 0.068 +
+                (gritNoise - 0.5) * 0.042 +
+                formGrain +
+                silicaFleck * 0.044 -
+                basaltFleck * 0.048 -
+                poreDepth * 0.16;
+
+              const jitter =
+                ((fineGrain - 0.5) * 0.9 + (gritNoise - 0.5) * 0.45) * scale;
+              const duPanel = Math.max(
+                0,
+                Math.min(u % 0.5, 0.5 - (u % 0.5)) * albedoSize + jitter
+              );
+              const dvPanel = Math.max(
+                0,
+                Math.min(v % 0.25, 0.25 - (v % 0.25)) * albedoSize + jitter
+              );
+              const distSeam = Math.min(duPanel, dvPanel);
+
+              const seamGroove =
+                (1 - smoothstep(0.85 * grooveScale, 2.35 * grooveScale, distSeam)) *
+                (0.72 + macro * 0.28);
+              const flashLip =
+                smoothstep(1.9 * grooveScale, 3.3 * grooveScale, distSeam) *
+                (1 - smoothstep(3.3 * grooveScale, 5.4 * grooveScale, distSeam)) *
+                (0.45 + fineGrain * 0.55);
+
+              lum *= 1 - seamGroove * 0.26;
+              lum += flashLip * 0.042;
+
+              let socketIndent = 0;
+              if (dvSocket < socketCheckLimit) {
+                const duSocket =
+                  Math.min(Math.abs(u - 0.18), Math.abs(u - 0.82)) * albedoSize;
+                if (duSocket < socketCheckLimit) {
+                  const dPx = Math.hypot(duSocket, dvSocket);
+                  if (dPx < socketMaxDist) {
+                    socketIndent =
+                      1 - smoothstep(1.8 * grooveScale, 5.8 * grooveScale, dPx);
+                  }
+                }
+              }
+              lum *= 1 - socketIndent * 0.16;
+
+              const heightVal =
+                0.65 +
+                (macro - 0.5) * 0.09 +
+                (fineGrain - 0.5) * 0.13 +
+                (gritNoise - 0.5) * 0.075 +
+                formGrain * 1.45 +
+                silicaFleck * 0.05 -
+                basaltFleck * 0.045 -
+                poreDepth * 0.34 -
+                seamGroove * 0.34 +
+                flashLip * 0.08 -
+                socketIndent * 0.28;
+
+              const roughVal =
+                0.925 +
+                (0.5 - macro) * 0.036 +
+                (fineGrain - 0.5) * 0.042 +
+                poreDepth * 0.06 +
+                seamGroove * 0.05;
+
+              const mineralTint =
+                (fineGrain - 0.5) * 0.014 + (silicaFleck - basaltFleck) * 0.01;
+              heightHi[idx] = clamp(heightVal, 0, 1);
+              roughHi[idx] = clamp(roughVal, 0.86, 0.99);
+
+              const p = idx * 4;
+              albedoBytes[p] = clamp(Math.round((lum + mineralTint) * 255), 0, 255);
+              albedoBytes[p + 1] = clamp(Math.round(lum * 255), 0, 255);
+              albedoBytes[p + 2] = clamp(
+                Math.round((lum - mineralTint * 0.65) * 255),
+                0,
+                255
+              );
+              albedoBytes[p + 3] = 255;
+            }
+          }
+        },
+      },
+      {
+        rows: dataSize,
+        maxRowsPerSlice: 64,
+        run(startY, endY) {
+          downsampleSurfaceMapRows(
+            heightHi,
+            roughHi,
+            albedoSize,
+            dataSize,
+            roughBytes,
+            bumpBytes,
+            startY,
+            endY
+          );
+        },
+      },
+    ],
+    finalize() {
+      return {
+        map: createDataTexture(albedoBytes, albedoSize, albedoSize, {
+          ...texOpts,
+          srgb: true,
+        }),
+        roughnessMap: createDataTexture(roughBytes, dataSize, dataSize, {
+          ...texOpts,
+          srgb: false,
+        }),
+        bumpMap: createDataTexture(bumpBytes, dataSize, dataSize, {
+          ...texOpts,
+          srgb: false,
+        }),
+        disposed: false,
+      };
+    },
+  };
+}
+
+function createSurfacePartBuilder(part, presetSpec) {
+  if (part === 'floor') return createFloorTexturesBuilder(presetSpec);
+  if (part === 'wall') return createWallTexturesBuilder(presetSpec);
+  if (part === 'cap') return createCapTexturesBuilder(presetSpec);
+  if (part === 'ceiling') return createCeilingTexturesBuilder(presetSpec);
+  return null;
+}
+
+function runSurfaceBuilderSync(builder) {
+  for (let i = 0; i < builder.stages.length; i += 1) {
+    const stage = builder.stages[i];
+    stage.run(0, stage.rows);
+  }
+  return builder.finalize();
+}
+
+async function runSurfaceBuilderAsync(
+  builder,
+  { shouldCancel = null, budgetMs = 8 } = {}
+) {
+  for (let i = 0; i < builder.stages.length; i += 1) {
+    const stage = builder.stages[i];
+    const ok = await runChunkedRowsAsync(stage.rows, stage.run, {
+      shouldCancel,
+      budgetMs,
+      maxRowsPerSlice: stage.maxRowsPerSlice || 24,
+      stepRows: 8,
+    });
+    if (!ok) {
+      return null;
     }
   }
-
-  const { roughBytes, bumpBytes } = downsampleSurfaceMaps(
-    heightHi,
-    roughHi,
-    albedoSize,
-    dataSize
-  );
-
-  return {
-    map: createDataTexture(albedoBytes, albedoSize, albedoSize, {
-      ...texOpts,
-      srgb: true,
-    }),
-    roughnessMap: createDataTexture(roughBytes, dataSize, dataSize, {
-      ...texOpts,
-      srgb: false,
-    }),
-    bumpMap: createDataTexture(bumpBytes, dataSize, dataSize, {
-      ...texOpts,
-      srgb: false,
-    }),
-  };
+  if (typeof shouldCancel === 'function' && shouldCancel()) {
+    return null;
+  }
+  return builder.finalize();
 }
 
 export function normalizeWeatherSeed(seedInput) {
@@ -893,36 +1157,98 @@ export function normalizeWeatherSeed(seedInput) {
   return ((h >>> 0) % 9700) / 100;
 }
 
+export function isMazeSurfacePresetCached(
+  qualityPreset = DEFAULT_RENDER_QUALITY_PRESET
+) {
+  const preset = resolveTextureQualityPreset(qualityPreset);
+  for (let i = 0; i < SURFACE_PART_KEYS.length; i += 1) {
+    const key = `${preset}:${SURFACE_PART_KEYS[i]}:set`;
+    if (!isSurfaceBundleUsable(surfacePool.get(key))) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Generates and caches a single procedural concrete surface family ('floor',
- * 'wall', 'cap', or 'ceiling') so async scene initialization can yield to the
- * JS event loop between heavy pixel passes on mobile Hermes runtimes.
+ * 'wall', 'cap', or 'ceiling') synchronously.
  */
 export function warmMazeSurfaceTexturePart(part, options = {}) {
   const presetSpec = getTexturePresetSpec(options?.qualityPreset);
   const preset = presetSpec.id;
+  if (!SURFACE_PART_KEYS.includes(part)) return null;
 
-  if (part === 'floor') {
-    return getPooledSurface(`${preset}:floor:set`, () =>
-      buildFloorTextures(presetSpec)
-    );
+  return getPooledSurface(`${preset}:${part}:set`, preset, () => {
+    const builder = createSurfacePartBuilder(part, presetSpec);
+    return builder ? runSurfaceBuilderSync(builder) : null;
+  });
+}
+
+/**
+ * Cooperatively generates and caches a single concrete surface family in
+ * genuinely bounded row slices without blocking the Hermes UI thread.
+ * Deduplicates concurrent warm requests and skips GL texture allocation if
+ * cancelled before completion.
+ */
+export async function warmMazeSurfaceTexturePartAsync(part, options = {}) {
+  if (!SURFACE_PART_KEYS.includes(part)) return null;
+  const presetSpec = getTexturePresetSpec(options?.qualityPreset);
+  const preset = presetSpec.id;
+  const key = `${preset}:${part}:set`;
+  const shouldCancel =
+    typeof options?.shouldCancel === 'function' ? options.shouldCancel : null;
+  const budgetMs = options?.budgetMs ?? 8;
+
+  const existing = surfacePool.get(key);
+  if (isSurfaceBundleUsable(existing)) {
+    touchSurfacePresetLru(preset);
+    return existing;
   }
-  if (part === 'wall') {
-    return getPooledSurface(`${preset}:wall:set`, () =>
-      buildWallTextures(presetSpec)
-    );
+
+  while (inFlightSurfaceWarmers.has(key)) {
+    const res = await inFlightSurfaceWarmers.get(key);
+    if (isSurfaceBundleUsable(res)) {
+      touchSurfacePresetLru(preset);
+      return res;
+    }
+    if (shouldCancel?.()) return null;
   }
-  if (part === 'cap') {
-    return getPooledSurface(`${preset}:cap:set`, () =>
-      buildCapTextures(presetSpec)
-    );
+
+  const cachedAfterWait = surfacePool.get(key);
+  if (isSurfaceBundleUsable(cachedAfterWait)) {
+    touchSurfacePresetLru(preset);
+    return cachedAfterWait;
   }
-  if (part === 'ceiling') {
-    return getPooledSurface(`${preset}:ceiling:set`, () =>
-      buildCeilingTextures(presetSpec)
-    );
-  }
-  return null;
+  if (shouldCancel?.()) return null;
+
+  const task = (async () => {
+    const builder = createSurfacePartBuilder(part, presetSpec);
+    if (!builder) return null;
+    const entry = await runSurfaceBuilderAsync(builder, {
+      shouldCancel,
+      budgetMs,
+    });
+    if (!entry) return null;
+
+    const latestCached = surfacePool.get(key);
+    if (isSurfaceBundleUsable(latestCached)) {
+      disposeSurfaceEntry(entry);
+      touchSurfacePresetLru(preset);
+      return latestCached;
+    }
+
+    surfacePool.set(key, entry);
+    touchSurfacePresetLru(preset);
+    return entry;
+  })().finally(() => {
+    if (inFlightSurfaceWarmers.get(key) === task) {
+      inFlightSurfaceWarmers.delete(key);
+    }
+  });
+
+  inFlightSurfaceWarmers.set(key, task);
+  return task;
 }
 
 /**
@@ -955,30 +1281,41 @@ export function syncMaterialSurfaceBundle(
   includeDetailMaps = true
 ) {
   if (!mat || !bundle) return;
-  let changed = false;
+  let defineChanged = false;
   if (mat.map !== bundle.map) {
+    if (Boolean(mat.map) !== Boolean(bundle.map)) {
+      defineChanged = true;
+    }
     mat.map = bundle.map;
-    changed = true;
   }
+  const supportsDetailMaps = !mat.isMeshLambertMaterial;
   const targetRoughnessMap =
-    includeDetailMaps && includeRoughness ? bundle.roughnessMap || null : null;
-  if (mat.roughnessMap !== targetRoughnessMap) {
+    supportsDetailMaps && includeDetailMaps && includeRoughness
+      ? bundle.roughnessMap || null
+      : null;
+  if ('roughnessMap' in mat && mat.roughnessMap !== targetRoughnessMap) {
+    if (Boolean(mat.roughnessMap) !== Boolean(targetRoughnessMap)) {
+      defineChanged = true;
+    }
     mat.roughnessMap = targetRoughnessMap;
-    changed = true;
   }
-  const targetBumpMap = includeDetailMaps ? bundle.bumpMap || null : null;
-  if (mat.bumpMap !== targetBumpMap) {
+  const targetBumpMap =
+    supportsDetailMaps && includeDetailMaps ? bundle.bumpMap || null : null;
+  if ('bumpMap' in mat && mat.bumpMap !== targetBumpMap) {
+    if (Boolean(mat.bumpMap) !== Boolean(targetBumpMap)) {
+      defineChanged = true;
+    }
     mat.bumpMap = targetBumpMap;
-    changed = true;
   }
-  if (changed) {
+  if (defineChanged) {
     mat.needsUpdate = true;
   }
 }
 
 /**
- * Rebinds concrete surface texture bundles on an existing maze group when the
- * graphics quality preset changes live, without rebuilding geometry.
+ * Rebinds concrete surface texture bundles and material shader tier on an
+ * existing maze group when the graphics quality preset changes live, without
+ * rebuilding geometry.
  */
 export function syncMazeGroupSurfaceTextures(
   mazeGroup,
@@ -988,7 +1325,24 @@ export function syncMazeGroupSurfaceTextures(
   const preset = resolveTextureQualityPreset(qualityPreset);
   const surfaceSet = getMazeSurfaceTextureSet({ qualityPreset: preset });
   const useDetailMaps = shouldUseSurfaceDetailMaps(preset);
+  const useLambert = !useDetailMaps;
   const ud = mazeGroup.userData || {};
+
+  applyMaterialTierToObject3D(mazeGroup, useLambert);
+  if (ud.floorMat) ud.floorMat = getMaterialForQualityTier(ud.floorMat, useLambert);
+  if (ud.wallMat) ud.wallMat = getMaterialForQualityTier(ud.wallMat, useLambert);
+  if (ud.capMat) ud.capMat = getMaterialForQualityTier(ud.capMat, useLambert);
+  if (ud.ceilingMat) {
+    ud.ceilingMat = getMaterialForQualityTier(ud.ceilingMat, useLambert);
+  }
+  if (ud.beamMat) ud.beamMat = getMaterialForQualityTier(ud.beamMat, useLambert);
+  if (ud.pillarMat) ud.pillarMat = getMaterialForQualityTier(ud.pillarMat, useLambert);
+
+  if (ud.ceilingGroup?.userData) {
+    ud.ceilingGroup.userData.ceilingMat = ud.ceilingMat;
+    ud.ceilingGroup.userData.beamMat = ud.beamMat;
+    ud.ceilingGroup.userData.pillarMat = ud.pillarMat;
+  }
 
   syncMaterialSurfaceBundle(ud.floorMat, surfaceSet.floor, true, useDetailMaps);
   syncMaterialSurfaceBundle(ud.wallMat, surfaceSet.wall, true, useDetailMaps);
@@ -1018,7 +1372,7 @@ export function syncMazeSurfaceTextureAnisotropy(renderer) {
   }
 
   const updateTex = (tex) => {
-    if (!tex || !tex.isTexture) return;
+    if (!tex || !tex.isTexture || isTextureDisposed(tex)) return;
     const spec = getTexturePresetSpec(tex.userData?.qualityPreset);
     const targetAniso = Math.max(1, Math.min(maxAniso, spec.anisotropyCap));
     if (tex.anisotropy !== targetAniso) {
@@ -1028,7 +1382,7 @@ export function syncMazeSurfaceTextureAnisotropy(renderer) {
   };
 
   for (const entry of surfacePool.values()) {
-    if (!entry) continue;
+    if (!isSurfaceBundleUsable(entry)) continue;
     if (entry.isTexture) {
       updateTex(entry);
     } else if (typeof entry === 'object') {
@@ -1045,37 +1399,56 @@ export function syncMazeSurfaceTextureAnisotropy(renderer) {
 
 export function disposeMazeSurfacePools() {
   for (const entry of surfacePool.values()) {
-    if (!entry) continue;
-    if (typeof entry.dispose === 'function') {
-      entry.dispose();
-    } else if (typeof entry === 'object') {
-      entry.map?.dispose?.();
-      entry.roughnessMap?.dispose?.();
-      entry.bumpMap?.dispose?.();
-    }
+    disposeSurfaceEntry(entry);
   }
   surfacePool.clear();
+  surfacePresetLastUsed.clear();
+  inFlightSurfaceWarmers.clear();
 }
 
-export function pruneUnusedMazeSurfacePools(keepPreset) {
+export function pruneUnusedMazeSurfacePools(
+  keepPreset,
+  { maxPresets = MAX_CACHED_QUALITY_PRESETS } = {}
+) {
   if (getActiveSharedPoolOwnerCount() > 1) return 0;
   const resolvedKeep = resolveTextureQualityPreset(keepPreset);
-  const keepPrefix = `${resolvedKeep}:`;
-  let pruned = 0;
+  touchSurfacePresetLru(resolvedKeep);
 
-  for (const [key, entry] of surfacePool.entries()) {
-    if (key.startsWith(keepPrefix)) continue;
-    if (entry) {
-      if (typeof entry.dispose === 'function') {
-        entry.dispose();
-      } else if (typeof entry === 'object') {
-        entry.map?.dispose?.();
-        entry.roughnessMap?.dispose?.();
-        entry.bumpMap?.dispose?.();
-      }
+  const safeCap = Math.max(1, Math.floor(Number(maxPresets) || 1));
+  const cachedPresets = new Set();
+  for (const key of surfacePool.keys()) {
+    const colonIdx = key.indexOf(':');
+    if (colonIdx > 0) {
+      cachedPresets.add(key.slice(0, colonIdx));
     }
-    surfacePool.delete(key);
-    pruned += 1;
+  }
+  if (cachedPresets.size <= safeCap) {
+    return 0;
+  }
+
+  const evictable = [];
+  for (const presetId of cachedPresets) {
+    if (presetId === resolvedKeep) continue;
+    evictable.push({
+      presetId,
+      lastUsed: surfacePresetLastUsed.get(presetId) || 0,
+    });
+  }
+  evictable.sort((a, b) => a.lastUsed - b.lastUsed);
+
+  let pruned = 0;
+  let remainingPresetCount = cachedPresets.size;
+  for (let i = 0; i < evictable.length && remainingPresetCount > safeCap; i += 1) {
+    const evictPreset = evictable[i].presetId;
+    const evictPrefix = `${evictPreset}:`;
+    for (const [key, entry] of surfacePool.entries()) {
+      if (!key.startsWith(evictPrefix)) continue;
+      disposeSurfaceEntry(entry);
+      surfacePool.delete(key);
+      pruned += 1;
+    }
+    surfacePresetLastUsed.delete(evictPreset);
+    remainingPresetCount -= 1;
   }
 
   return pruned;

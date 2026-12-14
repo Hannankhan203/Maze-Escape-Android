@@ -35,6 +35,12 @@ export const RENDERER_DEFAULTS = Object.freeze({
   shadowsEnabled: false,
 });
 
+export const MAZE_MESH_PALETTE = Object.freeze({
+  floor: 0x1c283d, // Readable dark concrete facility floor
+  wallBody: 0x2f405b, // Cool slate industrial concrete wall body
+  wallBevel: 0x485f82, // Precast top coping bevel highlight
+});
+
 export const CAMERA_DEFAULTS = Object.freeze({
   fov: 65,
   minFov: 55,

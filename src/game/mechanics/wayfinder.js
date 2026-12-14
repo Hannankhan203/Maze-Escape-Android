@@ -45,35 +45,44 @@ export function computeCardinalDirection(fromCell, toCell) {
  * Computes the direction and angular bearing of `toCell` relative to the player's
  * current facing orientation (`yaw`), where `yaw = 0` faces North (-row) and
  * `yaw = -Math.PI / 2` faces East (+col), matching CameraRig and Minimap conventions.
+ * Pass a caller-owned `out` (or `options.out`) to avoid per-tick allocations.
  */
 export function computeRelativeDirection(
   fromCell,
   toCell,
   yaw = 0,
-  options = {}
+  options = {},
+  out = null
 ) {
+  const target = out || options?.out || {
+    relativeDirection: 'here',
+    relativeLabel: 'Here',
+    relativeBearingRad: 0,
+  };
+
   if (!fromCell || !toCell) {
-    return {
-      relativeDirection: 'here',
-      relativeLabel: 'Here',
-      relativeBearingRad: 0,
-    };
+    target.relativeDirection = 'here';
+    target.relativeLabel = 'Here';
+    target.relativeBearingRad = 0;
+    return target;
   }
 
   let fromCol = Number.isFinite(fromCell.col) ? fromCell.col + 0.5 : 0;
   let fromRow = Number.isFinite(fromCell.row) ? fromCell.row + 0.5 : 0;
 
-  const { playerWorldPos = null, maze = null } = options;
+  const playerWorldPos = options?.playerWorldPos || null;
+  const maze = options?.maze || null;
+  const grid = maze?.grid;
   if (
     playerWorldPos &&
     Number.isFinite(playerWorldPos.x) &&
     Number.isFinite(playerWorldPos.z) &&
-    Array.isArray(maze?.grid) &&
-    maze.grid.length > 0 &&
-    Array.isArray(maze.grid[0])
+    Array.isArray(grid) &&
+    grid.length > 0 &&
+    Array.isArray(grid[0])
   ) {
-    const rows = maze.grid.length;
-    const cols = maze.grid[0].length;
+    const rows = grid.length;
+    const cols = grid[0].length;
     const originX = -(cols * CELL_SIZE) / 2;
     const originZ = -(rows * CELL_SIZE) / 2;
     fromCol = (playerWorldPos.x - originX) / CELL_SIZE;
@@ -88,13 +97,12 @@ export function computeRelativeDirection(
 
   if (
     (fromCell.row === toCell.row && fromCell.col === toCell.col) ||
-    Math.hypot(dx, dy) < 1e-4
+    dx * dx + dy * dy < 1e-8
   ) {
-    return {
-      relativeDirection: 'here',
-      relativeLabel: 'Here',
-      relativeBearingRad: 0,
-    };
+    target.relativeDirection = 'here';
+    target.relativeLabel = 'Here';
+    target.relativeBearingRad = 0;
+    return target;
   }
 
   const safeYaw = Number.isFinite(yaw) ? yaw : 0;
@@ -119,11 +127,10 @@ export function computeRelativeDirection(
     relativeDirection = 'left';
   }
 
-  return {
-    relativeDirection,
-    relativeLabel: RELATIVE_DIRECTION_LABELS[relativeDirection] || 'Ahead',
-    relativeBearingRad,
-  };
+  target.relativeDirection = relativeDirection;
+  target.relativeLabel = RELATIVE_DIRECTION_LABELS[relativeDirection] || 'Ahead';
+  target.relativeBearingRad = relativeBearingRad;
+  return target;
 }
 
 /**
@@ -257,8 +264,51 @@ const UNAVAILABLE_WAYFINDER_HINT = Object.freeze({
 });
 
 /**
+ * Allocates a caller-owned scratch bundle for `formatWayfinderHintFromResolved()`.
+ */
+export function createWayfinderFormatScratch() {
+  return {
+    stepRel: {
+      relativeDirection: 'here',
+      relativeLabel: 'Here',
+      relativeBearingRad: 0,
+    },
+    targetRel: {
+      relativeDirection: 'here',
+      relativeLabel: 'Here',
+      relativeBearingRad: 0,
+    },
+    relOptions: {
+      playerWorldPos: null,
+      maze: null,
+    },
+    result: { ...UNAVAILABLE_WAYFINDER_HINT },
+  };
+}
+
+function writeUnavailableHint(target, remainingObjectives, label) {
+  target.found = false;
+  target.targetType = null;
+  target.targetId = null;
+  target.direction = 'here';
+  target.cardinalLabel = 'Here';
+  target.targetDirection = 'here';
+  target.targetCardinalLabel = 'Here';
+  target.relativeDirection = 'here';
+  target.relativeLabel = 'Here';
+  target.relativeBearingRad = 0;
+  target.targetRelativeBearingRad = 0;
+  target.nextStep = null;
+  target.distanceSteps = 0;
+  target.remainingObjectives = remainingObjectives;
+  target.label = label;
+  return target;
+}
+
+/**
  * Formats a resolved objective route into directional & bearing hint metadata in O(1) time.
- * Allows callers (e.g. 60fps UI/minimap frames) to cache BFS route resolution across yaw/sub-cell updates.
+ * Allows callers (e.g. UI/minimap frames) to cache BFS route resolution across yaw/sub-cell updates
+ * and reuse caller-owned scratch buffers with zero per-tick allocations.
  */
 export function formatWayfinderHintFromResolved(
   resolved,
@@ -269,30 +319,23 @@ export function formatWayfinderHintFromResolved(
     yaw = 0,
     objectivesEnabled = false,
     isExitLocked = false,
+    includeRelative = true,
+    out = null,
+    scratch = null,
   } = {}
 ) {
+  const target = out || scratch?.result || { ...UNAVAILABLE_WAYFINDER_HINT };
+
   if (!maze?.grid || !playerCell) {
-    return { ...UNAVAILABLE_WAYFINDER_HINT };
+    return writeUnavailableHint(target, 0, 'Wayfinder unavailable');
   }
 
   if (!resolved || !resolved.found || !resolved.nextStep) {
-    return {
-      found: false,
-      targetType: null,
-      targetId: null,
-      direction: 'here',
-      cardinalLabel: 'Here',
-      targetDirection: 'here',
-      targetCardinalLabel: 'Here',
-      relativeDirection: 'here',
-      relativeLabel: 'Here',
-      relativeBearingRad: 0,
-      targetRelativeBearingRad: 0,
-      nextStep: null,
-      distanceSteps: 0,
-      remainingObjectives: resolved?.remainingObjectives || 0,
-      label: 'No route signal detected',
-    };
+    return writeUnavailableHint(
+      target,
+      resolved?.remainingObjectives || 0,
+      'No route signal detected'
+    );
   }
 
   const {
@@ -309,14 +352,41 @@ export function formatWayfinderHintFromResolved(
   const targetDirection = computeCardinalDirection(playerCell, targetCell);
   const targetCardinalLabel = DIRECTION_LABELS[targetDirection] || cardinalLabel;
 
-  const stepRel = computeRelativeDirection(playerCell, nextStep, yaw, {
-    playerWorldPos,
-    maze,
-  });
-  const targetRel = computeRelativeDirection(playerCell, targetCell, yaw, {
-    playerWorldPos,
-    maze,
-  });
+  let relativeDirection = 'ahead';
+  let relativeLabel = 'Ahead';
+  let relativeBearingRad = 0;
+  let targetRelativeBearingRad = 0;
+
+  if (includeRelative) {
+    const relOptions = scratch?.relOptions || {
+      playerWorldPos: null,
+      maze: null,
+    };
+    relOptions.playerWorldPos = playerWorldPos;
+    relOptions.maze = maze;
+
+    const stepRel = computeRelativeDirection(
+      playerCell,
+      nextStep,
+      yaw,
+      relOptions,
+      scratch?.stepRel || null
+    );
+    const targetRel = computeRelativeDirection(
+      playerCell,
+      targetCell,
+      yaw,
+      relOptions,
+      scratch?.targetRel || null
+    );
+    relOptions.playerWorldPos = null;
+    relOptions.maze = null;
+
+    relativeDirection = stepRel.relativeDirection;
+    relativeLabel = stepRel.relativeLabel;
+    relativeBearingRad = stepRel.relativeBearingRad;
+    targetRelativeBearingRad = targetRel.relativeBearingRad;
+  }
 
   const targetNoun =
     targetType === 'keycard'
@@ -330,23 +400,22 @@ export function formatWayfinderHintFromResolved(
       ? `Arrived at ${targetNoun}`
       : `Head ${cardinalLabel} · ${targetNoun} (~${distanceSteps} step${distanceSteps === 1 ? '' : 's'})`;
 
-  return {
-    found: true,
-    targetType,
-    targetId,
-    direction,
-    cardinalLabel,
-    targetDirection,
-    targetCardinalLabel,
-    relativeDirection: stepRel.relativeDirection,
-    relativeLabel: stepRel.relativeLabel,
-    relativeBearingRad: stepRel.relativeBearingRad,
-    targetRelativeBearingRad: targetRel.relativeBearingRad,
-    nextStep,
-    distanceSteps,
-    remainingObjectives,
-    label,
-  };
+  target.found = true;
+  target.targetType = targetType;
+  target.targetId = targetId;
+  target.direction = direction;
+  target.cardinalLabel = cardinalLabel;
+  target.targetDirection = targetDirection;
+  target.targetCardinalLabel = targetCardinalLabel;
+  target.relativeDirection = relativeDirection;
+  target.relativeLabel = relativeLabel;
+  target.relativeBearingRad = relativeBearingRad;
+  target.targetRelativeBearingRad = targetRelativeBearingRad;
+  target.nextStep = nextStep;
+  target.distanceSteps = distanceSteps;
+  target.remainingObjectives = remainingObjectives;
+  target.label = label;
+  return target;
 }
 
 /**

@@ -27,6 +27,8 @@ import {
   computeMinimapPlayerCoords,
   computeMinimapProjection,
   createExplorationState,
+  createMinimapPlayerCoordsScratch,
+  createMinimapProjectionScratch,
   isCellDiscovered,
   resolveMinimapDpr,
   resolveVisibleMinimapEnemies,
@@ -36,6 +38,7 @@ import {
   DEFAULT_MAX_WAYFINDER_HINTS,
   WAYFINDER_HINT_DURATION_MS,
   computeWayfinderHint,
+  createWayfinderFormatScratch,
   formatWayfinderHintFromResolved,
   resolveWayfinderObjectiveTarget,
 } from '../../game/mechanics/wayfinder';
@@ -47,6 +50,10 @@ import {
 
 const MINIMAP_ASPECT_RATIO = 160 / 130;
 const ENEMY_ANIMATION_REDRAW_MS = 128;
+const MINIMAP_SYNC_FRAME_MIN_INTERVAL_MS = 45;
+const MINIMAP_ANIM_POS_EPSILON_PX = 0.25;
+const MINIMAP_ANIM_YAW_EPSILON_DEG = 0.5;
+const EMPTY_ARRAY = Object.freeze([]);
 
 export function resolveAuthoritativeMinimapLevel(currentLevel, maze) {
   if (Number.isInteger(currentLevel) && currentLevel >= 1) {
@@ -759,6 +766,435 @@ const EnemyMarker = memo(function EnemyMarker({
   );
 });
 
+const EchoDotsLayer = memo(function EchoDotsLayer({
+  echoDots,
+  cellSize,
+  offsetX,
+  offsetY,
+}) {
+  if (!(cellSize > 0) || !Array.isArray(echoDots) || echoDots.length === 0) {
+    return null;
+  }
+  const echoR = Math.max(1.1, cellSize * 0.16);
+  const diameter = echoR * 2;
+
+  return (
+    <>
+      {echoDots.map((dot) => {
+        const ex = offsetX + (dot.col + 0.5) * cellSize;
+        const ey = offsetY + (dot.row + 0.5) * cellSize;
+        return (
+          <View
+            key={dot.key}
+            pointerEvents="none"
+            style={{
+              position: 'absolute',
+              left: ex - echoR,
+              top: ey - echoR,
+              width: diameter,
+              height: diameter,
+              borderRadius: echoR,
+              backgroundColor: MINIMAP_COLORS.echoDot,
+            }}
+          />
+        );
+      })}
+    </>
+  );
+});
+
+const ObjectivesMarkersLayer = memo(function ObjectivesMarkersLayer({
+  startMarker,
+  exitMarker,
+  cellSize,
+  offsetX,
+  offsetY,
+}) {
+  if (!(cellSize > 0) || (!startMarker && !exitMarker)) {
+    return null;
+  }
+  const startR = Math.max(2, cellSize * 0.24);
+  const exitR = Math.max(2.6, cellSize * 0.34);
+  const exitInnerR = Math.max(1.1, exitR * 0.45);
+
+  return (
+    <>
+      {startMarker ? (
+        <View
+          pointerEvents="none"
+          style={{
+            position: 'absolute',
+            left: offsetX + (startMarker.col + 0.5) * cellSize - startR,
+            top: offsetY + (startMarker.row + 0.5) * cellSize - startR,
+            width: startR * 2,
+            height: startR * 2,
+            borderWidth: 1.25,
+            borderColor: MINIMAP_COLORS.startBorder,
+          }}
+          testID="minimap-start-marker"
+        />
+      ) : null}
+
+      {exitMarker ? (
+        <View
+          pointerEvents="none"
+          style={{
+            position: 'absolute',
+            left: offsetX + (exitMarker.col + 0.5) * cellSize - exitR,
+            top: offsetY + (exitMarker.row + 0.5) * cellSize - exitR,
+            width: exitR * 2,
+            height: exitR * 2,
+            backgroundColor: exitMarker.locked
+              ? MINIMAP_COLORS.exitLockedFill
+              : MINIMAP_COLORS.exitUnlockedFill,
+            borderWidth: 1,
+            borderColor: exitMarker.locked
+              ? MINIMAP_COLORS.exitLockedBorder
+              : MINIMAP_COLORS.exitUnlockedBorder,
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+          testID="minimap-exit-marker"
+        >
+          {exitMarker.locked ? (
+            <View
+              style={{
+                width: exitR * 1.1,
+                height: 1,
+                backgroundColor: MINIMAP_COLORS.exitLockedBorder,
+              }}
+            />
+          ) : (
+            <View
+              style={{
+                width: exitInnerR * 2,
+                height: exitInnerR * 2,
+                borderRadius: exitInnerR,
+                borderWidth: 1,
+                borderColor: MINIMAP_COLORS.exitUnlockedBorder,
+              }}
+            />
+          )}
+        </View>
+      ) : null}
+    </>
+  );
+});
+
+const HazardsLayer = memo(function HazardsLayer({
+  visibleHazards,
+  cellSize,
+  offsetX,
+  offsetY,
+}) {
+  if (
+    !(cellSize > 0) ||
+    !Array.isArray(visibleHazards) ||
+    visibleHazards.length === 0
+  ) {
+    return null;
+  }
+  const hazR = Math.max(1.9, cellSize * 0.24);
+  const outerW = hazR * 0.85 + 0.8;
+  const outerH = hazR * 1.6 + 1.2;
+  const innerW = hazR * 0.85;
+  const innerH = hazR * 1.6;
+  const outerTop = -hazR * 0.7 - 0.5;
+  const innerTop = -hazR * 0.7;
+
+  return (
+    <>
+      {visibleHazards.map((haz) => {
+        const hx = offsetX + (haz.col + 0.5) * cellSize;
+        const hy = offsetY + (haz.row + 0.5) * cellSize;
+        const isDisabled = haz.state === 'disabled';
+        return (
+          <View
+            key={haz.id}
+            pointerEvents="none"
+            style={{
+              position: 'absolute',
+              left: hx,
+              top: hy,
+              width: 0,
+              height: 0,
+            }}
+          >
+            <View
+              style={{
+                position: 'absolute',
+                left: -outerW,
+                top: outerTop,
+                width: 0,
+                height: 0,
+                borderLeftWidth: outerW,
+                borderRightWidth: outerW,
+                borderTopWidth: outerH,
+                borderLeftColor: 'transparent',
+                borderRightColor: 'transparent',
+                borderTopColor: isDisabled
+                  ? MINIMAP_COLORS.hazardDisabledBorder
+                  : MINIMAP_COLORS.hazardActiveBorder,
+              }}
+            />
+            <View
+              style={{
+                position: 'absolute',
+                left: -innerW,
+                top: innerTop,
+                width: 0,
+                height: 0,
+                borderLeftWidth: innerW,
+                borderRightWidth: innerW,
+                borderTopWidth: innerH,
+                borderLeftColor: 'transparent',
+                borderRightColor: 'transparent',
+                borderTopColor: isDisabled
+                  ? MINIMAP_COLORS.hazardDisabledFill
+                  : MINIMAP_COLORS.hazardActiveFill,
+              }}
+            />
+          </View>
+        );
+      })}
+    </>
+  );
+});
+
+const CollectiblesLayer = memo(function CollectiblesLayer({
+  visibleItems,
+  cellSize,
+  offsetX,
+  offsetY,
+}) {
+  if (
+    !(cellSize > 0) ||
+    !Array.isArray(visibleItems) ||
+    visibleItems.length === 0
+  ) {
+    return null;
+  }
+
+  return (
+    <>
+      {visibleItems.map((item, idx) => (
+        <CollectibleMarker
+          key={item.id || `item-${item.row}-${item.col}-${idx}`}
+          item={item}
+          x={offsetX + (item.col + 0.5) * cellSize}
+          y={offsetY + (item.row + 0.5) * cellSize}
+          cellSize={cellSize}
+        />
+      ))}
+    </>
+  );
+});
+
+const KeycardsLayer = memo(function KeycardsLayer({
+  visibleKeycards,
+  cellSize,
+  offsetX,
+  offsetY,
+}) {
+  if (
+    !(cellSize > 0) ||
+    !Array.isArray(visibleKeycards) ||
+    visibleKeycards.length === 0
+  ) {
+    return null;
+  }
+  const keyR = Math.max(2.3, cellSize * 0.28);
+  const outerW = keyR * 0.9 + 0.85;
+  const outerH = keyR * 1.8 + 1.3;
+  const innerW = keyR * 0.9;
+  const innerH = keyR * 1.8;
+  const outerTop = -keyR - 0.8;
+
+  return (
+    <>
+      {visibleKeycards.map((keycard, idx) => {
+        const kx = offsetX + (keycard.col + 0.5) * cellSize;
+        const ky = offsetY + (keycard.row + 0.5) * cellSize;
+        return (
+          <View
+            key={keycard.id || `key-${keycard.row}-${keycard.col}-${idx}`}
+            pointerEvents="none"
+            style={{
+              position: 'absolute',
+              left: kx,
+              top: ky,
+              width: 0,
+              height: 0,
+            }}
+          >
+            <View
+              style={{
+                position: 'absolute',
+                left: -outerW,
+                top: outerTop,
+                width: 0,
+                height: 0,
+                borderLeftWidth: outerW,
+                borderRightWidth: outerW,
+                borderBottomWidth: outerH,
+                borderLeftColor: 'transparent',
+                borderRightColor: 'transparent',
+                borderBottomColor: MINIMAP_COLORS.keycardBorder,
+              }}
+            />
+            <View
+              style={{
+                position: 'absolute',
+                left: -innerW,
+                top: -keyR,
+                width: 0,
+                height: 0,
+                borderLeftWidth: innerW,
+                borderRightWidth: innerW,
+                borderBottomWidth: innerH,
+                borderLeftColor: 'transparent',
+                borderRightColor: 'transparent',
+                borderBottomColor: MINIMAP_COLORS.keycardFill,
+              }}
+            />
+          </View>
+        );
+      })}
+    </>
+  );
+});
+
+const EnemiesLayer = memo(function EnemiesLayer({
+  visibleEnemies,
+  cellSize,
+  offsetX,
+  offsetY,
+}) {
+  if (
+    !(cellSize > 0) ||
+    !Array.isArray(visibleEnemies) ||
+    visibleEnemies.length === 0
+  ) {
+    return null;
+  }
+
+  return (
+    <>
+      {visibleEnemies.map((enemy) => (
+        <EnemyMarker
+          key={enemy.id}
+          enemy={enemy}
+          x={offsetX + enemy.colFrac * cellSize}
+          y={offsetY + enemy.rowFrac * cellSize}
+          cellSize={cellSize}
+        />
+      ))}
+    </>
+  );
+});
+
+function createResetRevealState() {
+  return {
+    runKey: '',
+    row: -1,
+    col: -1,
+    spiritLantern: false,
+    echoReveal: false,
+    spectralCompass: false,
+    itemsRef: null,
+    itemsLen: -1,
+    keycardsRef: null,
+    keycardsLen: -1,
+    echoRef: null,
+    echoLen: -1,
+  };
+}
+
+function createResetSceneState() {
+  return {
+    runKey: '',
+    width: -1,
+    height: -1,
+    dpr: -1,
+    discoveredCount: -1,
+    itemsRef: null,
+    itemsLen: -1,
+    keycardsRef: null,
+    keycardsLen: -1,
+    keycardsHash: 0,
+    echoRef: null,
+    echoLen: -1,
+    objectivesEnabled: false,
+    isExitLocked: false,
+    spiritLantern: false,
+    echoReveal: false,
+    watchersEye: false,
+    spectralCompass: false,
+    wfDirection: '',
+    wfTargetType: '',
+    wfBeacon: false,
+    wfLabel: null,
+    hasEnemies: false,
+    enemyBucket: -1,
+    enemyRow: -1,
+    enemyCol: -1,
+    enemyEye: false,
+    hazardsRef: null,
+  };
+}
+
+function createResetLayerCache() {
+  return {
+    echoRunKey: '',
+    echoDiscoveredCount: -1,
+    echoActive: false,
+    echoPathRef: null,
+    echoPathLen: -1,
+    echoDots: EMPTY_ARRAY,
+
+    startRunKey: '',
+    startDiscovered: false,
+    startMarker: null,
+
+    exitRunKey: '',
+    exitDiscovered: false,
+    exitLocked: false,
+    exitMarker: null,
+
+    hazardsRunKey: '',
+    hazardsDiscoveredCount: -1,
+    hazardsRef: null,
+    visibleHazards: EMPTY_ARRAY,
+
+    itemsRunKey: '',
+    itemsDiscoveredCount: -1,
+    itemsRef: null,
+    itemsLen: -1,
+    visibleItems: EMPTY_ARRAY,
+
+    keycardsRunKey: '',
+    keycardsDiscoveredCount: -1,
+    keycardsObjectives: false,
+    keycardsRef: null,
+    keycardsLen: -1,
+    visibleKeycards: EMPTY_ARRAY,
+
+    enemiesRunKey: '',
+    enemiesDiscoveredCount: -1,
+    enemiesRef: null,
+    enemiesBucket: -1,
+    enemiesRow: -1,
+    enemiesCol: -1,
+    enemiesEye: false,
+    visibleEnemies: EMPTY_ARRAY,
+
+    wfDirection: '',
+    wfTargetType: '',
+    wfBeacon: false,
+    wayfinderOverlay: null,
+  };
+}
+
 const Minimap3D = forwardRef(function Minimap3D(
   {
     maze = null,
@@ -795,29 +1231,90 @@ const Minimap3D = forwardRef(function Minimap3D(
     [windowWidth, windowHeight, maxAllowedHeight]
   );
 
+  const dpr = useMemo(
+    () => resolveMinimapDpr(PixelRatio.get()),
+    [windowWidth, windowHeight]
+  );
+
   const resolvedLevel = resolveAuthoritativeMinimapLevel(currentLevel, maze);
   const runKey = `${resolvedLevel}-${maze?.id || 'none'}-${maze?.seed ?? 's'}-${runId}`;
 
   const explorationRef = useRef(null);
   const liveMotionRef = useRef({
     runKey,
-    cell: playerCell,
-    worldPos: null,
+    hasCell: Boolean(playerCell),
+    cell: {
+      row: Number.isInteger(playerCell?.row) ? playerCell.row : -1,
+      col: Number.isInteger(playerCell?.col) ? playerCell.col : -1,
+    },
+    hasWorldPos: false,
+    worldPos: { x: 0, y: 0, z: 0 },
     yaw: 0,
     enemies: null,
     hazards: null,
   });
-  const lastRevealSigRef = useRef('');
-  const lastSceneSigRef = useRef('');
+  const coordsScratchRef = useRef(null);
+  const projectionScratchRef = useRef(null);
+  const revealResultScratchRef = useRef({ changed: false, newlyRevealed: 0 });
+  const revealOptionsScratchRef = useRef({
+    playerCell: null,
+    activeEffects: null,
+    echoPath: EMPTY_ARRAY,
+    items: EMPTY_ARRAY,
+    keycards: EMPTY_ARRAY,
+    spiritLanternActive: false,
+    echoRevealActive: false,
+    spectralCompassActive: false,
+    out: null,
+  });
+  const wayfinderScratchRef = useRef(null);
+  const wayfinderFormatOptionsScratchRef = useRef({
+    maze: null,
+    playerCell: null,
+    playerWorldPos: null,
+    yaw: 0,
+    objectivesEnabled: false,
+    isExitLocked: false,
+    includeRelative: false,
+    scratch: null,
+  });
+  const lastRevealStateRef = useRef(createResetRevealState());
+  const lastSceneStateRef = useRef(createResetSceneState());
+  const lastAnimValuesRef = useRef({ x: NaN, y: NaN, yawDeg: NaN });
+  const lastSyncFrameMsRef = useRef(0);
   const lastEnemyRedrawMsRef = useRef(0);
   const canvasSizeRef = useRef({
     width: Math.max(1, dimensions.width - 6),
     height: Math.max(1, dimensions.height - 6),
   });
-  const wayfinderRouteCacheRef = useRef({ key: '', resolved: null });
+  const projectionCacheRef = useRef({
+    rows: -1,
+    cols: -1,
+    width: -1,
+    height: -1,
+    value: null,
+  });
+  const terrainCacheRef = useRef({
+    runKey: '',
+    discoveredCount: -1,
+    runs: EMPTY_ARRAY,
+  });
+  const layerCacheRef = useRef(createResetLayerCache());
+  const wayfinderRouteCacheRef = useRef({
+    runKey: '',
+    row: -1,
+    col: -1,
+    objectivesEnabled: false,
+    isExitLocked: false,
+    keycardsRef: null,
+    keycardsLen: -1,
+    keycardsHash: 0,
+    resolved: null,
+    formatted: null,
+  });
   const hintTimeoutRef = useRef(null);
 
-  // Imperative 60fps player motion values (never cause React re-renders)
+  // Imperative player motion values (never cause React re-renders)
   const playerXAnim = useRef(new Animated.Value(0)).current;
   const playerYAnim = useRef(new Animated.Value(0)).current;
   const playerYawDegAnim = useRef(new Animated.Value(0)).current;
@@ -845,14 +1342,14 @@ const Minimap3D = forwardRef(function Minimap3D(
   // Scoped visual snapshot for layers that only change on cell/reveal/item/enemy updates
   const [sceneSnapshot, setSceneSnapshot] = useState({
     projection: null,
-    terrainRuns: [],
-    echoDots: [],
+    terrainRuns: EMPTY_ARRAY,
+    echoDots: EMPTY_ARRAY,
     startMarker: null,
     exitMarker: null,
-    visibleHazards: [],
-    visibleItems: [],
-    visibleKeycards: [],
-    visibleEnemies: [],
+    visibleHazards: EMPTY_ARRAY,
+    visibleItems: EMPTY_ARRAY,
+    visibleKeycards: EMPTY_ARRAY,
+    visibleEnemies: EMPTY_ARRAY,
     wayfinderOverlay: null,
     activeHintLabel: null,
     isEchoActive: false,
@@ -864,41 +1361,50 @@ const Minimap3D = forwardRef(function Minimap3D(
   const effRow = effectiveCell?.row ?? -1;
   const effCol = effectiveCell?.col ?? -1;
 
-  const keycardsSig = useMemo(() => {
-    if (!Array.isArray(keycards) || keycards.length === 0) return '';
-    let s = String(keycards.length);
+  const keycardsHash = useMemo(() => {
+    if (!Array.isArray(keycards) || keycards.length === 0) return 0;
+    let hash = keycards.length | 0;
     for (let i = 0; i < keycards.length; i += 1) {
       const k = keycards[i];
-      s += `|${k?.id || ''}:${k?.row ?? ''},${k?.col ?? ''}`;
+      hash = (hash * 31 + ((k?.row ?? -1) + 17)) | 0;
+      hash = (hash * 31 + ((k?.col ?? -1) + 31)) | 0;
     }
-    return s;
+    return hash;
   }, [keycards]);
 
+  const isHintBannerOpen =
+    wayfinderEnabled &&
+    hintState.runKey === runKey &&
+    Boolean(hintState.isOpen || hintState.activeHint);
+
   const liveWayfinderTarget = useMemo(() => {
-    if (!wayfinderEnabled || !maze || effRow < 0 || effCol < 0) return null;
-    const cell = { row: effRow, col: effCol };
+    if (
+      !isHintBannerOpen ||
+      !wayfinderEnabled ||
+      !maze ||
+      effRow < 0 ||
+      effCol < 0
+    ) {
+      return null;
+    }
     return computeWayfinderHint({
       maze,
-      playerCell: cell,
+      playerCell: { row: effRow, col: effCol },
       keycards,
       objectivesEnabled,
       isExitLocked,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
+    isHintBannerOpen,
     wayfinderEnabled,
     maze,
     effRow,
     effCol,
-    keycardsSig,
+    keycardsHash,
     objectivesEnabled,
     isExitLocked,
   ]);
-
-  const isHintBannerOpen =
-    wayfinderEnabled &&
-    hintState.runKey === runKey &&
-    Boolean(hintState.isOpen || hintState.activeHint);
 
   const activeHint = isHintBannerOpen
     ? liveWayfinderTarget?.found
@@ -939,9 +1445,11 @@ const Minimap3D = forwardRef(function Minimap3D(
     maze,
     runKey,
     resolvedLevel,
+    dpr,
     playerCell,
     items,
     keycards,
+    keycardsHash,
     echoPath,
     activeEffects: minimapActiveEffects,
     hazards,
@@ -957,51 +1465,92 @@ const Minimap3D = forwardRef(function Minimap3D(
     spectralCompassActive: resolvedSpectralCompass,
   });
 
-  latestDataRef.current = {
-    maze,
-    runKey,
-    resolvedLevel,
-    playerCell,
-    items,
-    keycards,
-    echoPath,
-    activeEffects: minimapActiveEffects,
-    hazards,
-    enemies,
-    objectivesEnabled,
-    isExitLocked,
-    wayfinderEnabled,
-    activeHint,
-    liveWayfinderTarget,
-    spiritLanternActive: resolvedSpiritLantern,
-    echoRevealActive: resolvedEchoReveal,
-    watchersEyeActive: resolvedWatchersEye,
-    spectralCompassActive: resolvedSpectralCompass,
-  };
+  latestDataRef.current.maze = maze;
+  latestDataRef.current.runKey = runKey;
+  latestDataRef.current.resolvedLevel = resolvedLevel;
+  latestDataRef.current.dpr = dpr;
+  latestDataRef.current.playerCell = playerCell;
+  latestDataRef.current.items = items;
+  latestDataRef.current.keycards = keycards;
+  latestDataRef.current.keycardsHash = keycardsHash;
+  latestDataRef.current.echoPath = echoPath;
+  latestDataRef.current.activeEffects = minimapActiveEffects;
+  latestDataRef.current.hazards = hazards;
+  latestDataRef.current.enemies = enemies;
+  latestDataRef.current.objectivesEnabled = objectivesEnabled;
+  latestDataRef.current.isExitLocked = isExitLocked;
+  latestDataRef.current.wayfinderEnabled = wayfinderEnabled;
+  latestDataRef.current.activeHint = activeHint;
+  latestDataRef.current.liveWayfinderTarget = liveWayfinderTarget;
+  latestDataRef.current.spiritLanternActive = resolvedSpiritLantern;
+  latestDataRef.current.echoRevealActive = resolvedEchoReveal;
+  latestDataRef.current.watchersEyeActive = resolvedWatchersEye;
+  latestDataRef.current.spectralCompassActive = resolvedSpectralCompass;
+
+  const resetInstanceCaches = useCallback(() => {
+    lastRevealStateRef.current = createResetRevealState();
+    lastSceneStateRef.current = createResetSceneState();
+    lastAnimValuesRef.current.x = NaN;
+    lastAnimValuesRef.current.y = NaN;
+    lastAnimValuesRef.current.yawDeg = NaN;
+    lastSyncFrameMsRef.current = 0;
+    lastEnemyRedrawMsRef.current = 0;
+    projectionCacheRef.current = {
+      rows: -1,
+      cols: -1,
+      width: -1,
+      height: -1,
+      value: null,
+    };
+    terrainCacheRef.current = {
+      runKey: '',
+      discoveredCount: -1,
+      runs: EMPTY_ARRAY,
+    };
+    layerCacheRef.current = createResetLayerCache();
+    wayfinderRouteCacheRef.current = {
+      runKey: '',
+      row: -1,
+      col: -1,
+      objectivesEnabled: false,
+      isExitLocked: false,
+      keycardsRef: null,
+      keycardsLen: -1,
+      keycardsHash: 0,
+      resolved: null,
+      formatted: null,
+    };
+  }, []);
 
   useEffect(() => {
-    const motionRef = liveMotionRef;
-    const expRef = explorationRef;
-    const revealSigRef = lastRevealSigRef;
-    const sceneSigRef = lastSceneSigRef;
     return () => {
       if (hintTimeoutRef.current) {
         clearTimeout(hintTimeoutRef.current);
         hintTimeoutRef.current = null;
       }
-      expRef.current = null;
-      revealSigRef.current = '';
-      sceneSigRef.current = '';
-      motionRef.current = {
-        runKey: '',
-        cell: null,
-        worldPos: null,
-        yaw: 0,
-        enemies: null,
-        hazards: null,
-      };
+      explorationRef.current = null;
+      coordsScratchRef.current = null;
+      projectionScratchRef.current = null;
+      wayfinderScratchRef.current = null;
+      revealOptionsScratchRef.current.playerCell = null;
+      revealOptionsScratchRef.current.activeEffects = null;
+      revealOptionsScratchRef.current.echoPath = EMPTY_ARRAY;
+      revealOptionsScratchRef.current.items = EMPTY_ARRAY;
+      revealOptionsScratchRef.current.keycards = EMPTY_ARRAY;
+      revealOptionsScratchRef.current.out = null;
+      wayfinderFormatOptionsScratchRef.current.maze = null;
+      wayfinderFormatOptionsScratchRef.current.playerCell = null;
+      wayfinderFormatOptionsScratchRef.current.playerWorldPos = null;
+      wayfinderFormatOptionsScratchRef.current.scratch = null;
+      liveMotionRef.current.runKey = '';
+      liveMotionRef.current.hasCell = false;
+      liveMotionRef.current.hasWorldPos = false;
+      liveMotionRef.current.yaw = 0;
+      liveMotionRef.current.enemies = null;
+      liveMotionRef.current.hazards = null;
+      resetInstanceCaches();
     };
-  }, []);
+  }, [resetInstanceCaches]);
 
   useEffect(() => {
     if (!wayfinderEnabled) {
@@ -1017,29 +1566,35 @@ const Minimap3D = forwardRef(function Minimap3D(
     }
   }, [wayfinderEnabled]);
 
-  const ensureExploration = useCallback((data) => {
-    if (!data?.maze) return null;
-    if (
-      !explorationRef.current ||
-      explorationRef.current.runKey !== data.runKey
-    ) {
-      const nextExp = createExplorationState(data.maze);
-      nextExp.runKey = data.runKey;
-      explorationRef.current = nextExp;
-      liveMotionRef.current = {
-        runKey: data.runKey,
-        cell: data.playerCell || data.maze.start || null,
-        worldPos: null,
-        yaw: 0,
-        enemies: null,
-        hazards: null,
-      };
-      lastRevealSigRef.current = '';
-      lastSceneSigRef.current = '';
-      wayfinderRouteCacheRef.current = { key: '', resolved: null };
-    }
-    return explorationRef.current;
-  }, []);
+  const ensureExploration = useCallback(
+    (data) => {
+      if (!data?.maze) return null;
+      if (
+        !explorationRef.current ||
+        explorationRef.current.runKey !== data.runKey
+      ) {
+        const nextExp = createExplorationState(data.maze);
+        nextExp.runKey = data.runKey;
+        explorationRef.current = nextExp;
+        const seedCell = data.playerCell || data.maze.start || null;
+        liveMotionRef.current.runKey = data.runKey;
+        if (seedCell && Number.isInteger(seedCell.row) && Number.isInteger(seedCell.col)) {
+          liveMotionRef.current.cell.row = seedCell.row;
+          liveMotionRef.current.cell.col = seedCell.col;
+          liveMotionRef.current.hasCell = true;
+        } else {
+          liveMotionRef.current.hasCell = false;
+        }
+        liveMotionRef.current.hasWorldPos = false;
+        liveMotionRef.current.yaw = 0;
+        liveMotionRef.current.enemies = null;
+        liveMotionRef.current.hazards = null;
+        resetInstanceCaches();
+      }
+      return explorationRef.current;
+    },
+    [resetInstanceCaches]
+  );
 
   const syncMinimapVisuals = useCallback(
     (force = false) => {
@@ -1049,29 +1604,77 @@ const Minimap3D = forwardRef(function Minimap3D(
       const exploration = ensureExploration(data);
       if (!exploration) return;
 
+      if (!coordsScratchRef.current) {
+        coordsScratchRef.current = createMinimapPlayerCoordsScratch();
+      }
+      if (!projectionScratchRef.current) {
+        projectionScratchRef.current = createMinimapProjectionScratch();
+      }
+
       const motion = liveMotionRef.current;
+      const inputCell = motion.hasCell ? motion.cell : data.maze.start;
+      const inputWorldPos = motion.hasWorldPos ? motion.worldPos : null;
       const coords = computeMinimapPlayerCoords(
         data.maze,
-        motion.cell || data.maze.start,
-        motion.worldPos,
-        motion.yaw
+        inputCell,
+        inputWorldPos,
+        motion.yaw,
+        coordsScratchRef.current
       );
-      const activeCell = { row: coords.row, col: coords.col };
-      motion.cell = activeCell;
+      motion.cell.row = coords.row;
+      motion.cell.col = coords.col;
+      motion.hasCell = true;
+      const activeCell = motion.cell;
 
-      const revealSig = `${data.runKey}|${activeCell.row},${activeCell.col}|${data.spiritLanternActive ? 1 : 0}${data.echoRevealActive ? 1 : 0}${data.spectralCompassActive ? 1 : 0}|${data.items.length}|${data.keycards.length}|${data.echoPath?.length || 0}`;
-      if (force || revealSig !== lastRevealSigRef.current) {
-        lastRevealSigRef.current = revealSig;
-        applyMinimapRevealEffects(exploration, data.maze, {
-          playerCell: activeCell,
-          activeEffects: data.activeEffects,
-          echoPath: data.echoPath,
-          items: data.items,
-          keycards: data.keycards,
-          spiritLanternActive: data.spiritLanternActive,
-          echoRevealActive: data.echoRevealActive,
-          spectralCompassActive: data.spectralCompassActive,
-        });
+      const itemsList = Array.isArray(data.items) ? data.items : EMPTY_ARRAY;
+      const keycardsList = Array.isArray(data.keycards)
+        ? data.keycards
+        : EMPTY_ARRAY;
+      const echoPathList = Array.isArray(data.echoPath)
+        ? data.echoPath
+        : EMPTY_ARRAY;
+
+      const lastReveal = lastRevealStateRef.current;
+      const revealDirty =
+        force ||
+        lastReveal.runKey !== data.runKey ||
+        lastReveal.row !== activeCell.row ||
+        lastReveal.col !== activeCell.col ||
+        lastReveal.spiritLantern !== data.spiritLanternActive ||
+        lastReveal.echoReveal !== data.echoRevealActive ||
+        lastReveal.spectralCompass !== data.spectralCompassActive ||
+        lastReveal.itemsRef !== itemsList ||
+        lastReveal.itemsLen !== itemsList.length ||
+        lastReveal.keycardsRef !== keycardsList ||
+        lastReveal.keycardsLen !== keycardsList.length ||
+        lastReveal.echoRef !== echoPathList ||
+        lastReveal.echoLen !== echoPathList.length;
+
+      if (revealDirty) {
+        lastReveal.runKey = data.runKey;
+        lastReveal.row = activeCell.row;
+        lastReveal.col = activeCell.col;
+        lastReveal.spiritLantern = data.spiritLanternActive;
+        lastReveal.echoReveal = data.echoRevealActive;
+        lastReveal.spectralCompass = data.spectralCompassActive;
+        lastReveal.itemsRef = itemsList;
+        lastReveal.itemsLen = itemsList.length;
+        lastReveal.keycardsRef = keycardsList;
+        lastReveal.keycardsLen = keycardsList.length;
+        lastReveal.echoRef = echoPathList;
+        lastReveal.echoLen = echoPathList.length;
+
+        const revealOpts = revealOptionsScratchRef.current;
+        revealOpts.playerCell = activeCell;
+        revealOpts.activeEffects = data.activeEffects;
+        revealOpts.echoPath = echoPathList;
+        revealOpts.items = itemsList;
+        revealOpts.keycards = keycardsList;
+        revealOpts.spiritLanternActive = data.spiritLanternActive;
+        revealOpts.echoRevealActive = data.echoRevealActive;
+        revealOpts.spectralCompassActive = data.spectralCompassActive;
+        revealOpts.out = revealResultScratchRef.current;
+        applyMinimapRevealEffects(exploration, data.maze, revealOpts);
       }
 
       const logicalWidth = Math.max(
@@ -1082,50 +1685,91 @@ const Minimap3D = forwardRef(function Minimap3D(
         1,
         Math.round(canvasSizeRef.current.height || MINIMAP_DEFAULT_HEIGHT)
       );
-      const projection = computeMinimapProjection(
+      const scratchProjection = computeMinimapProjection(
         data.maze,
         logicalWidth,
         logicalHeight,
-        MINIMAP_PADDING
+        MINIMAP_PADDING,
+        projectionScratchRef.current
       );
-      if (!projection) return;
+      if (!scratchProjection) return;
 
-      // Update imperative 60fps player translation & heading angle immediately (zero React re-render)
-      const px = projection.offsetX + coords.colFrac * projection.cellSize;
-      const py = projection.offsetY + coords.rowFrac * projection.cellSize;
-      playerXAnim.setValue(px);
-      playerYAnim.setValue(py);
-      playerYawDegAnim.setValue(normalizeYawDegrees(coords.yaw));
+      // Update imperative player translation & heading angle only when changed beyond epsilon
+      const px =
+        scratchProjection.offsetX + coords.colFrac * scratchProjection.cellSize;
+      const py =
+        scratchProjection.offsetY + coords.rowFrac * scratchProjection.cellSize;
+      const yawDeg = normalizeYawDegrees(coords.yaw);
+      const lastAnim = lastAnimValuesRef.current;
+      if (force || !(Math.abs(px - lastAnim.x) < MINIMAP_ANIM_POS_EPSILON_PX)) {
+        lastAnim.x = px;
+        playerXAnim.setValue(px);
+      }
+      if (force || !(Math.abs(py - lastAnim.y) < MINIMAP_ANIM_POS_EPSILON_PX)) {
+        lastAnim.y = py;
+        playerYAnim.setValue(py);
+      }
+      if (
+        force ||
+        !(Math.abs(yawDeg - lastAnim.yawDeg) < MINIMAP_ANIM_YAW_EPSILON_DEG)
+      ) {
+        lastAnim.yawDeg = yawDeg;
+        playerYawDegAnim.setValue(yawDeg);
+      }
 
       let currentWayfinder = null;
       if (data.wayfinderEnabled) {
-        const keycardList = Array.isArray(data.keycards) ? data.keycards : [];
-        let kSig = String(keycardList.length);
-        for (let i = 0; i < keycardList.length; i += 1) {
-          const k = keycardList[i];
-          kSig += `,${k?.row ?? ''}:${k?.col ?? ''}`;
-        }
-        const routeKey = `${data.runKey}|${activeCell.row},${activeCell.col}|${Boolean(data.objectivesEnabled)}|${Boolean(data.isExitLocked)}|${kSig}`;
-        let resolvedRoute = wayfinderRouteCacheRef.current.resolved;
-        if (wayfinderRouteCacheRef.current.key !== routeKey || !resolvedRoute) {
-          resolvedRoute = resolveWayfinderObjectiveTarget({
+        const wfCache = wayfinderRouteCacheRef.current;
+        const objectivesEnabledBool = Boolean(data.objectivesEnabled);
+        const isExitLockedBool = Boolean(data.isExitLocked);
+        const routeChanged =
+          !wfCache.resolved ||
+          !wfCache.formatted ||
+          wfCache.runKey !== data.runKey ||
+          wfCache.row !== activeCell.row ||
+          wfCache.col !== activeCell.col ||
+          wfCache.objectivesEnabled !== objectivesEnabledBool ||
+          wfCache.isExitLocked !== isExitLockedBool ||
+          wfCache.keycardsLen !== keycardsList.length ||
+          (wfCache.keycardsRef !== keycardsList &&
+            wfCache.keycardsHash !== data.keycardsHash);
+
+        if (routeChanged) {
+          if (!wayfinderScratchRef.current) {
+            wayfinderScratchRef.current = createWayfinderFormatScratch();
+          }
+          const resolvedRoute = resolveWayfinderObjectiveTarget({
             maze: data.maze,
             playerCell: activeCell,
-            keycards: keycardList,
-            objectivesEnabled: data.objectivesEnabled,
-            isExitLocked: data.isExitLocked,
+            keycards: keycardsList,
+            objectivesEnabled: objectivesEnabledBool,
+            isExitLocked: isExitLockedBool,
           });
-          wayfinderRouteCacheRef.current.key = routeKey;
-          wayfinderRouteCacheRef.current.resolved = resolvedRoute;
+          const wfFormatOpts = wayfinderFormatOptionsScratchRef.current;
+          wfFormatOpts.maze = data.maze;
+          wfFormatOpts.playerCell = activeCell;
+          wfFormatOpts.playerWorldPos = null;
+          wfFormatOpts.yaw = 0;
+          wfFormatOpts.objectivesEnabled = objectivesEnabledBool;
+          wfFormatOpts.isExitLocked = isExitLockedBool;
+          wfFormatOpts.includeRelative = false;
+          wfFormatOpts.scratch = wayfinderScratchRef.current;
+          const formatted = formatWayfinderHintFromResolved(
+            resolvedRoute,
+            wfFormatOpts
+          );
+          wfCache.runKey = data.runKey;
+          wfCache.row = activeCell.row;
+          wfCache.col = activeCell.col;
+          wfCache.objectivesEnabled = objectivesEnabledBool;
+          wfCache.isExitLocked = isExitLockedBool;
+          wfCache.keycardsRef = keycardsList;
+          wfCache.keycardsLen = keycardsList.length;
+          wfCache.keycardsHash = data.keycardsHash;
+          wfCache.resolved = resolvedRoute;
+          wfCache.formatted = formatted;
         }
-        currentWayfinder = formatWayfinderHintFromResolved(resolvedRoute, {
-          maze: data.maze,
-          playerCell: activeCell,
-          playerWorldPos: motion.worldPos,
-          yaw: coords.yaw,
-          objectivesEnabled: data.objectivesEnabled,
-          isExitLocked: data.isExitLocked,
-        });
+        currentWayfinder = wfCache.formatted;
       }
 
       const activeEnemies = motion.enemies ?? data.enemies;
@@ -1137,7 +1781,10 @@ const Minimap3D = forwardRef(function Minimap3D(
             : (activeEnemies.size || 0) > 0)
       );
 
-      let enemyBucket = 'ne';
+      let enemyBucket = -1;
+      let enemyRow = -1;
+      let enemyCol = -1;
+      let enemyEye = false;
       if (hasEnemies) {
         const nowMs = Date.now();
         if (
@@ -1146,10 +1793,14 @@ const Minimap3D = forwardRef(function Minimap3D(
         ) {
           lastEnemyRedrawMsRef.current = nowMs;
         }
-        enemyBucket = `${data.watchersEyeActive ? 'eye' : 'los'}:${Math.floor(lastEnemyRedrawMsRef.current / ENEMY_ANIMATION_REDRAW_MS)}:${activeCell.row},${activeCell.col}`;
+        enemyBucket = Math.floor(
+          lastEnemyRedrawMsRef.current / ENEMY_ANIMATION_REDRAW_MS
+        );
+        enemyRow = activeCell.row;
+        enemyCol = activeCell.col;
+        enemyEye = Boolean(data.watchersEyeActive);
       }
 
-      const dpr = resolveMinimapDpr(PixelRatio.get());
       const resolvedWayfinder =
         data.activeHint || (data.wayfinderEnabled ? currentWayfinder : null);
       const isBeaconActive = Boolean(data.activeHint);
@@ -1159,107 +1810,333 @@ const Minimap3D = forwardRef(function Minimap3D(
             ? currentWayfinder.label
             : data.activeHint?.label || null
           : null;
-      const wfSig = resolvedWayfinder
-        ? `${resolvedWayfinder.direction || 'here'}:${resolvedWayfinder.targetType || ''}:${isBeaconActive ? 1 : 0}:${activeHintLabel || ''}`
-        : 'none';
-      const effectSig = `${data.spiritLanternActive ? 1 : 0}${data.echoRevealActive ? 1 : 0}${data.watchersEyeActive ? 1 : 0}${data.spectralCompassActive ? 1 : 0}`;
+      const wfDirection = resolvedWayfinder
+        ? resolvedWayfinder.direction || 'here'
+        : '';
+      const wfTargetType = resolvedWayfinder
+        ? resolvedWayfinder.targetType || ''
+        : '';
 
-      const sceneSig = `${data.runKey}|${logicalWidth}x${logicalHeight}@${dpr}|${exploration.discoveredCount}|${data.items.length}|${data.keycards.length}|${data.echoPath?.length || 0}|${data.objectivesEnabled ? 1 : 0}|${data.isExitLocked ? 1 : 0}|${effectSig}|${wfSig}|${enemyBucket}`;
+      const lastScene = lastSceneStateRef.current;
+      const sceneUnchanged =
+        !force &&
+        lastScene.runKey === data.runKey &&
+        lastScene.width === logicalWidth &&
+        lastScene.height === logicalHeight &&
+        lastScene.dpr === data.dpr &&
+        lastScene.discoveredCount === exploration.discoveredCount &&
+        lastScene.itemsRef === itemsList &&
+        lastScene.itemsLen === itemsList.length &&
+        lastScene.keycardsRef === keycardsList &&
+        lastScene.keycardsLen === keycardsList.length &&
+        lastScene.keycardsHash === data.keycardsHash &&
+        lastScene.echoRef === echoPathList &&
+        lastScene.echoLen === echoPathList.length &&
+        lastScene.objectivesEnabled === Boolean(data.objectivesEnabled) &&
+        lastScene.isExitLocked === Boolean(data.isExitLocked) &&
+        lastScene.spiritLantern === data.spiritLanternActive &&
+        lastScene.echoReveal === data.echoRevealActive &&
+        lastScene.watchersEye === data.watchersEyeActive &&
+        lastScene.spectralCompass === data.spectralCompassActive &&
+        lastScene.wfDirection === wfDirection &&
+        lastScene.wfTargetType === wfTargetType &&
+        lastScene.wfBeacon === isBeaconActive &&
+        lastScene.wfLabel === activeHintLabel &&
+        lastScene.hasEnemies === hasEnemies &&
+        lastScene.enemyBucket === enemyBucket &&
+        lastScene.enemyRow === enemyRow &&
+        lastScene.enemyCol === enemyCol &&
+        lastScene.enemyEye === enemyEye &&
+        lastScene.hazardsRef === activeHazards;
 
-      if (!force && sceneSig === lastSceneSigRef.current) {
+      if (sceneUnchanged) {
         return;
       }
-      lastSceneSigRef.current = sceneSig;
 
-      const terrainRuns = buildDiscoveredTerrainRuns(data.maze, exploration);
+      lastScene.runKey = data.runKey;
+      lastScene.width = logicalWidth;
+      lastScene.height = logicalHeight;
+      lastScene.dpr = data.dpr;
+      lastScene.discoveredCount = exploration.discoveredCount;
+      lastScene.itemsRef = itemsList;
+      lastScene.itemsLen = itemsList.length;
+      lastScene.keycardsRef = keycardsList;
+      lastScene.keycardsLen = keycardsList.length;
+      lastScene.keycardsHash = data.keycardsHash;
+      lastScene.echoRef = echoPathList;
+      lastScene.echoLen = echoPathList.length;
+      lastScene.objectivesEnabled = Boolean(data.objectivesEnabled);
+      lastScene.isExitLocked = Boolean(data.isExitLocked);
+      lastScene.spiritLantern = data.spiritLanternActive;
+      lastScene.echoReveal = data.echoRevealActive;
+      lastScene.watchersEye = data.watchersEyeActive;
+      lastScene.spectralCompass = data.spectralCompassActive;
+      lastScene.wfDirection = wfDirection;
+      lastScene.wfTargetType = wfTargetType;
+      lastScene.wfBeacon = isBeaconActive;
+      lastScene.wfLabel = activeHintLabel;
+      lastScene.hasEnemies = hasEnemies;
+      lastScene.enemyBucket = enemyBucket;
+      lastScene.enemyRow = enemyRow;
+      lastScene.enemyCol = enemyCol;
+      lastScene.enemyEye = enemyEye;
+      lastScene.hazardsRef = activeHazards;
 
+      const projCache = projectionCacheRef.current;
+      let stableProjection = projCache.value;
+      if (
+        !stableProjection ||
+        projCache.rows !== scratchProjection.rows ||
+        projCache.cols !== scratchProjection.cols ||
+        projCache.width !== scratchProjection.width ||
+        projCache.height !== scratchProjection.height
+      ) {
+        stableProjection = {
+          rows: scratchProjection.rows,
+          cols: scratchProjection.cols,
+          width: scratchProjection.width,
+          height: scratchProjection.height,
+          cellSize: scratchProjection.cellSize,
+          offsetX: scratchProjection.offsetX,
+          offsetY: scratchProjection.offsetY,
+        };
+        projCache.rows = scratchProjection.rows;
+        projCache.cols = scratchProjection.cols;
+        projCache.width = scratchProjection.width;
+        projCache.height = scratchProjection.height;
+        projCache.value = stableProjection;
+      }
+
+      const terrainCache = terrainCacheRef.current;
+      if (
+        terrainCache.runKey !== data.runKey ||
+        terrainCache.discoveredCount !== exploration.discoveredCount
+      ) {
+        terrainCache.runKey = data.runKey;
+        terrainCache.discoveredCount = exploration.discoveredCount;
+        terrainCache.runs = buildDiscoveredTerrainRuns(data.maze, exploration);
+      }
+      const terrainRuns = terrainCache.runs;
+
+      const layerCache = layerCacheRef.current;
       const isEchoActive = Boolean(data.echoRevealActive);
-      const echoDots = [];
-      if (isEchoActive && Array.isArray(data.echoPath) && data.echoPath.length > 0) {
-        for (let i = 0; i < data.echoPath.length; i += 1) {
-          const step = data.echoPath[i];
-          if (!step || !isCellDiscovered(exploration, step.row, step.col)) {
-            continue;
+      if (
+        layerCache.echoRunKey !== data.runKey ||
+        layerCache.echoDiscoveredCount !== exploration.discoveredCount ||
+        layerCache.echoActive !== isEchoActive ||
+        layerCache.echoPathRef !== echoPathList ||
+        layerCache.echoPathLen !== echoPathList.length
+      ) {
+        layerCache.echoRunKey = data.runKey;
+        layerCache.echoDiscoveredCount = exploration.discoveredCount;
+        layerCache.echoActive = isEchoActive;
+        layerCache.echoPathRef = echoPathList;
+        layerCache.echoPathLen = echoPathList.length;
+        if (isEchoActive && echoPathList.length > 0) {
+          const nextEchoDots = [];
+          for (let i = 0; i < echoPathList.length; i += 1) {
+            const step = echoPathList[i];
+            if (!step || !isCellDiscovered(exploration, step.row, step.col)) {
+              continue;
+            }
+            nextEchoDots.push({
+              key: `echo-${i}-${step.row}-${step.col}`,
+              row: step.row,
+              col: step.col,
+            });
           }
-          echoDots.push({
-            key: `echo-${i}-${step.row}-${step.col}`,
-            row: step.row,
-            col: step.col,
-          });
+          layerCache.echoDots =
+            nextEchoDots.length > 0 ? nextEchoDots : EMPTY_ARRAY;
+        } else {
+          layerCache.echoDots = EMPTY_ARRAY;
         }
       }
 
-      const startMarker =
+      const startDiscovered = Boolean(
         data.maze.start &&
-        isCellDiscovered(exploration, data.maze.start.row, data.maze.start.col)
+          isCellDiscovered(
+            exploration,
+            data.maze.start.row,
+            data.maze.start.col
+          )
+      );
+      if (
+        layerCache.startRunKey !== data.runKey ||
+        layerCache.startDiscovered !== startDiscovered
+      ) {
+        layerCache.startRunKey = data.runKey;
+        layerCache.startDiscovered = startDiscovered;
+        layerCache.startMarker = startDiscovered
           ? { row: data.maze.start.row, col: data.maze.start.col }
           : null;
+      }
 
-      const exitMarker =
+      const exitDiscovered = Boolean(
         data.maze.exit &&
-        isCellDiscovered(exploration, data.maze.exit.row, data.maze.exit.col)
+          isCellDiscovered(exploration, data.maze.exit.row, data.maze.exit.col)
+      );
+      const exitLocked = Boolean(data.objectivesEnabled && data.isExitLocked);
+      if (
+        layerCache.exitRunKey !== data.runKey ||
+        layerCache.exitDiscovered !== exitDiscovered ||
+        layerCache.exitLocked !== exitLocked
+      ) {
+        layerCache.exitRunKey = data.runKey;
+        layerCache.exitDiscovered = exitDiscovered;
+        layerCache.exitLocked = exitLocked;
+        layerCache.exitMarker = exitDiscovered
           ? {
               row: data.maze.exit.row,
               col: data.maze.exit.col,
-              locked: Boolean(data.objectivesEnabled && data.isExitLocked),
+              locked: exitLocked,
             }
           : null;
+      }
 
-      const visibleHazards = activeHazards
-        ? resolveVisibleMinimapHazards({
+      if (
+        layerCache.hazardsRunKey !== data.runKey ||
+        layerCache.hazardsDiscoveredCount !== exploration.discoveredCount ||
+        layerCache.hazardsRef !== activeHazards
+      ) {
+        layerCache.hazardsRunKey = data.runKey;
+        layerCache.hazardsDiscoveredCount = exploration.discoveredCount;
+        layerCache.hazardsRef = activeHazards;
+        if (activeHazards) {
+          const nextHazards = resolveVisibleMinimapHazards({
             maze: data.maze,
             exploration,
             hazards: activeHazards,
-          })
-        : [];
+          });
+          layerCache.visibleHazards =
+            nextHazards.length > 0 ? nextHazards : EMPTY_ARRAY;
+        } else {
+          layerCache.visibleHazards = EMPTY_ARRAY;
+        }
+      }
 
-      const visibleItems = Array.isArray(data.items)
-        ? data.items.filter(
-            (item) => item && isCellDiscovered(exploration, item.row, item.col)
-          )
-        : [];
+      if (
+        layerCache.itemsRunKey !== data.runKey ||
+        layerCache.itemsDiscoveredCount !== exploration.discoveredCount ||
+        layerCache.itemsRef !== itemsList ||
+        layerCache.itemsLen !== itemsList.length
+      ) {
+        layerCache.itemsRunKey = data.runKey;
+        layerCache.itemsDiscoveredCount = exploration.discoveredCount;
+        layerCache.itemsRef = itemsList;
+        layerCache.itemsLen = itemsList.length;
+        if (itemsList.length > 0) {
+          const nextItems = [];
+          for (let i = 0; i < itemsList.length; i += 1) {
+            const item = itemsList[i];
+            if (item && isCellDiscovered(exploration, item.row, item.col)) {
+              nextItems.push(item);
+            }
+          }
+          layerCache.visibleItems =
+            nextItems.length > 0 ? nextItems : EMPTY_ARRAY;
+        } else {
+          layerCache.visibleItems = EMPTY_ARRAY;
+        }
+      }
 
-      const visibleKeycards =
-        data.objectivesEnabled && Array.isArray(data.keycards)
-          ? data.keycards.filter(
-              (k) => k && isCellDiscovered(exploration, k.row, k.col)
-            )
-          : [];
+      const objectivesEnabledBool = Boolean(data.objectivesEnabled);
+      if (
+        layerCache.keycardsRunKey !== data.runKey ||
+        layerCache.keycardsDiscoveredCount !== exploration.discoveredCount ||
+        layerCache.keycardsObjectives !== objectivesEnabledBool ||
+        layerCache.keycardsRef !== keycardsList ||
+        layerCache.keycardsLen !== keycardsList.length
+      ) {
+        layerCache.keycardsRunKey = data.runKey;
+        layerCache.keycardsDiscoveredCount = exploration.discoveredCount;
+        layerCache.keycardsObjectives = objectivesEnabledBool;
+        layerCache.keycardsRef = keycardsList;
+        layerCache.keycardsLen = keycardsList.length;
+        if (objectivesEnabledBool && keycardsList.length > 0) {
+          const nextKeycards = [];
+          for (let i = 0; i < keycardsList.length; i += 1) {
+            const k = keycardsList[i];
+            if (k && isCellDiscovered(exploration, k.row, k.col)) {
+              nextKeycards.push(k);
+            }
+          }
+          layerCache.visibleKeycards =
+            nextKeycards.length > 0 ? nextKeycards : EMPTY_ARRAY;
+        } else {
+          layerCache.visibleKeycards = EMPTY_ARRAY;
+        }
+      }
 
-      const visibleEnemies = activeEnemies
-        ? resolveVisibleMinimapEnemies({
+      if (
+        layerCache.enemiesRunKey !== data.runKey ||
+        layerCache.enemiesDiscoveredCount !== exploration.discoveredCount ||
+        layerCache.enemiesRef !== activeEnemies ||
+        layerCache.enemiesBucket !== enemyBucket ||
+        layerCache.enemiesRow !== enemyRow ||
+        layerCache.enemiesCol !== enemyCol ||
+        layerCache.enemiesEye !== enemyEye
+      ) {
+        layerCache.enemiesRunKey = data.runKey;
+        layerCache.enemiesDiscoveredCount = exploration.discoveredCount;
+        layerCache.enemiesRef = activeEnemies;
+        layerCache.enemiesBucket = enemyBucket;
+        layerCache.enemiesRow = enemyRow;
+        layerCache.enemiesCol = enemyCol;
+        layerCache.enemiesEye = enemyEye;
+        if (hasEnemies) {
+          const nextEnemies = resolveVisibleMinimapEnemies({
             maze: data.maze,
             exploration,
             enemies: activeEnemies,
             playerCell: activeCell,
-            playerWorldPos: motion.worldPos,
+            playerWorldPos: inputWorldPos,
             watchersEyeActive: data.watchersEyeActive,
             activeEffects: data.activeEffects,
-          })
-        : [];
+          });
+          layerCache.visibleEnemies =
+            nextEnemies.length > 0 ? nextEnemies : EMPTY_ARRAY;
+        } else {
+          layerCache.visibleEnemies = EMPTY_ARRAY;
+        }
+      }
 
-      const wayfinderOverlay =
+      const hasWayfinderOverlay = Boolean(
         resolvedWayfinder &&
-        resolvedWayfinder.direction &&
-        resolvedWayfinder.direction !== 'here'
+          resolvedWayfinder.direction &&
+          resolvedWayfinder.direction !== 'here'
+      );
+      const nextWfDir = hasWayfinderOverlay ? resolvedWayfinder.direction : '';
+      const nextWfType = hasWayfinderOverlay
+        ? resolvedWayfinder.targetType || 'exit'
+        : '';
+      if (
+        layerCache.wfDirection !== nextWfDir ||
+        layerCache.wfTargetType !== nextWfType ||
+        layerCache.wfBeacon !== isBeaconActive
+      ) {
+        layerCache.wfDirection = nextWfDir;
+        layerCache.wfTargetType = nextWfType;
+        layerCache.wfBeacon = isBeaconActive;
+        layerCache.wayfinderOverlay = hasWayfinderOverlay
           ? {
-              direction: resolvedWayfinder.direction,
-              targetType: resolvedWayfinder.targetType || 'exit',
+              direction: nextWfDir,
+              targetType: nextWfType,
               isBeaconActive,
             }
           : null;
+      }
 
       setSceneSnapshot({
-        projection,
+        projection: stableProjection,
         terrainRuns,
-        echoDots,
-        startMarker,
-        exitMarker,
-        visibleHazards,
-        visibleItems,
-        visibleKeycards,
-        visibleEnemies,
-        wayfinderOverlay,
+        echoDots: layerCache.echoDots,
+        startMarker: layerCache.startMarker,
+        exitMarker: layerCache.exitMarker,
+        visibleHazards: layerCache.visibleHazards,
+        visibleItems: layerCache.visibleItems,
+        visibleKeycards: layerCache.visibleKeycards,
+        visibleEnemies: layerCache.visibleEnemies,
+        wayfinderOverlay: layerCache.wayfinderOverlay,
         activeHintLabel,
         isEchoActive,
         isCompassActive: Boolean(data.spectralCompassActive),
@@ -1272,14 +2149,21 @@ const Minimap3D = forwardRef(function Minimap3D(
   useEffect(() => {
     const isRunChange = liveMotionRef.current.runKey !== runKey;
     if (isRunChange) {
-      liveMotionRef.current = {
-        runKey,
-        cell: playerCell || maze?.start || null,
-        worldPos: null,
-        yaw: 0,
-        enemies: null,
-        hazards: null,
-      };
+      const seedCell = playerCell || maze?.start || null;
+      liveMotionRef.current.runKey = runKey;
+      if (seedCell && Number.isInteger(seedCell.row) && Number.isInteger(seedCell.col)) {
+        liveMotionRef.current.cell.row = seedCell.row;
+        liveMotionRef.current.cell.col = seedCell.col;
+        liveMotionRef.current.hasCell = true;
+      } else {
+        liveMotionRef.current.hasCell = false;
+      }
+      liveMotionRef.current.hasWorldPos = false;
+      liveMotionRef.current.yaw = 0;
+      liveMotionRef.current.enemies = null;
+      liveMotionRef.current.hazards = null;
+      resetInstanceCaches();
+
       if (hintTimeoutRef.current) {
         clearTimeout(hintTimeoutRef.current);
         hintTimeoutRef.current = null;
@@ -1294,8 +2178,14 @@ const Minimap3D = forwardRef(function Minimap3D(
         isOpen: false,
         activeHint: null,
       });
-    } else if (playerCell) {
-      liveMotionRef.current.cell = playerCell;
+    } else if (
+      playerCell &&
+      Number.isInteger(playerCell.row) &&
+      Number.isInteger(playerCell.col)
+    ) {
+      liveMotionRef.current.cell.row = playerCell.row;
+      liveMotionRef.current.cell.col = playerCell.col;
+      liveMotionRef.current.hasCell = true;
     }
     syncMinimapVisuals(isRunChange);
   }, [
@@ -1316,6 +2206,7 @@ const Minimap3D = forwardRef(function Minimap3D(
     resolvedEchoReveal,
     resolvedWatchersEye,
     resolvedSpectralCompass,
+    resetInstanceCaches,
     syncMinimapVisuals,
   ]);
 
@@ -1331,7 +2222,8 @@ const Minimap3D = forwardRef(function Minimap3D(
       ) {
         return;
       }
-      canvasSizeRef.current = { width: w, height: h };
+      canvasSizeRef.current.width = w;
+      canvasSizeRef.current.height = h;
       syncMinimapVisuals(true);
     },
     [syncMinimapVisuals]
@@ -1354,13 +2246,15 @@ const Minimap3D = forwardRef(function Minimap3D(
       return null;
     }
 
-    const currentCell =
-      liveMotionRef.current.cell || playerCell || data.maze.start;
+    const motion = liveMotionRef.current;
+    const currentCell = motion.hasCell
+      ? motion.cell
+      : playerCell || data.maze.start;
     const hint = computeWayfinderHint({
       maze: data.maze,
       playerCell: currentCell,
-      playerWorldPos: liveMotionRef.current.worldPos,
-      yaw: liveMotionRef.current.yaw,
+      playerWorldPos: motion.hasWorldPos ? motion.worldPos : null,
+      yaw: motion.yaw,
       keycards: data.keycards,
       objectivesEnabled: data.objectivesEnabled,
       isExitLocked: data.isExitLocked,
@@ -1397,31 +2291,91 @@ const Minimap3D = forwardRef(function Minimap3D(
     return hint;
   }, [controlsEnabled, wayfinderEnabled, playerCell]);
 
+  const resolveOnDemandWayfinderTarget = useCallback((data) => {
+    if (!data?.wayfinderEnabled || !data?.maze) return null;
+    if (data.liveWayfinderTarget) return data.liveWayfinderTarget;
+    const motion = liveMotionRef.current;
+    const cell = motion.hasCell
+      ? motion.cell
+      : data.playerCell || data.maze.start;
+    if (!cell) return null;
+    return computeWayfinderHint({
+      maze: data.maze,
+      playerCell: cell,
+      playerWorldPos: motion.hasWorldPos ? motion.worldPos : null,
+      yaw: motion.yaw,
+      keycards: data.keycards,
+      objectivesEnabled: data.objectivesEnabled,
+      isExitLocked: data.isExitLocked,
+    });
+  }, []);
+
   useImperativeHandle(
     ref,
     () => ({
       syncFrame(frameData) {
         if (!frameData) return;
-        if (frameData.playerGridCell) {
-          liveMotionRef.current.cell = frameData.playerGridCell;
+        const motion = liveMotionRef.current;
+        let discreteChange = Boolean(frameData.force);
+
+        if (
+          frameData.playerGridCell &&
+          Number.isInteger(frameData.playerGridCell.row) &&
+          Number.isInteger(frameData.playerGridCell.col)
+        ) {
+          if (
+            !motion.hasCell ||
+            motion.cell.row !== frameData.playerGridCell.row ||
+            motion.cell.col !== frameData.playerGridCell.col
+          ) {
+            discreteChange = true;
+          }
+          motion.cell.row = frameData.playerGridCell.row;
+          motion.cell.col = frameData.playerGridCell.col;
+          motion.hasCell = true;
         }
-        if (frameData.playerWorldPos) {
-          liveMotionRef.current.worldPos = frameData.playerWorldPos;
+        if (
+          frameData.playerWorldPos &&
+          Number.isFinite(frameData.playerWorldPos.x) &&
+          Number.isFinite(frameData.playerWorldPos.z)
+        ) {
+          motion.worldPos.x = frameData.playerWorldPos.x;
+          motion.worldPos.y = Number.isFinite(frameData.playerWorldPos.y)
+            ? frameData.playerWorldPos.y
+            : 0;
+          motion.worldPos.z = frameData.playerWorldPos.z;
+          motion.hasWorldPos = true;
         }
         if (Number.isFinite(frameData.yaw)) {
-          liveMotionRef.current.yaw = frameData.yaw;
+          motion.yaw = frameData.yaw;
         }
         if (frameData.enemies !== undefined) {
-          liveMotionRef.current.enemies = frameData.enemies;
+          if (motion.enemies !== frameData.enemies) discreteChange = true;
+          motion.enemies = frameData.enemies;
         } else if (frameData.enemyManager?.enemies) {
-          liveMotionRef.current.enemies = frameData.enemyManager.enemies;
+          if (motion.enemies !== frameData.enemyManager.enemies) {
+            discreteChange = true;
+          }
+          motion.enemies = frameData.enemyManager.enemies;
         }
         if (frameData.hazards !== undefined) {
-          liveMotionRef.current.hazards = frameData.hazards;
+          if (motion.hazards !== frameData.hazards) discreteChange = true;
+          motion.hazards = frameData.hazards;
         } else if (frameData.hazardManager?.hazards) {
-          liveMotionRef.current.hazards = frameData.hazardManager.hazards;
+          if (motion.hazards !== frameData.hazardManager.hazards) {
+            discreteChange = true;
+          }
+          motion.hazards = frameData.hazardManager.hazards;
         }
 
+        const nowMs = Date.now();
+        if (
+          !discreteChange &&
+          nowMs - lastSyncFrameMsRef.current < MINIMAP_SYNC_FRAME_MIN_INTERVAL_MS
+        ) {
+          return;
+        }
+        lastSyncFrameMsRef.current = nowMs;
         syncMinimapVisuals(false);
       },
       triggerHint,
@@ -1433,11 +2387,13 @@ const Minimap3D = forwardRef(function Minimap3D(
         const exploration = ensureExploration(data);
         if (!data.maze || !exploration) return null;
         const motion = liveMotionRef.current;
+        const resolvedHint =
+          data.activeHint || resolveOnDemandWayfinderTarget(data);
         return buildMinimapSnapshot({
           maze: data.maze,
           exploration,
-          playerCell: motion.cell || data.maze.start,
-          playerWorldPos: motion.worldPos,
+          playerCell: motion.hasCell ? motion.cell : data.maze.start,
+          playerWorldPos: motion.hasWorldPos ? motion.worldPos : null,
           yaw: motion.yaw,
           items: data.items,
           keycards: data.keycards,
@@ -1451,7 +2407,7 @@ const Minimap3D = forwardRef(function Minimap3D(
           includeThreatVisibility: Boolean(options.includeThreatVisibility),
           objectivesEnabled: data.objectivesEnabled,
           isExitLocked: data.isExitLocked,
-          activeHint: data.activeHint || data.liveWayfinderTarget,
+          activeHint: resolvedHint,
         });
       },
       getWayfinderState() {
@@ -1464,7 +2420,7 @@ const Minimap3D = forwardRef(function Minimap3D(
           wayfinderEnabled: Boolean(data.wayfinderEnabled),
           remainingHints: currentRemaining,
           activeHint: data.activeHint,
-          target: data.liveWayfinderTarget,
+          target: resolveOnDemandWayfinderTarget(data),
         };
       },
     }),
@@ -1472,6 +2428,7 @@ const Minimap3D = forwardRef(function Minimap3D(
       ensureExploration,
       hintState.remaining,
       hintState.runKey,
+      resolveOnDemandWayfinderTarget,
       syncMinimapVisuals,
       triggerHint,
     ]
@@ -1516,13 +2473,6 @@ const Minimap3D = forwardRef(function Minimap3D(
   const arrowInnerHalf = arrowSize * 0.85;
   const arrowInnerH = arrowSize * 2.15;
   const arrowInnerTop = -arrowSize * 1.35;
-
-  const startR = Math.max(2, cellSize * 0.24);
-  const exitR = Math.max(2.6, cellSize * 0.34);
-  const exitInnerR = Math.max(1.1, exitR * 0.45);
-  const echoR = Math.max(1.1, cellSize * 0.16);
-  const hazR = Math.max(1.9, cellSize * 0.24);
-  const keyR = Math.max(2.3, cellSize * 0.28);
 
   return (
     <View
@@ -1578,226 +2528,53 @@ const Minimap3D = forwardRef(function Minimap3D(
           />
 
           {/* Layer 3: Echo Reveal Path Dots */}
-          {cellSize > 0 &&
-            echoDots.map((dot) => {
-              const ex = offsetX + (dot.col + 0.5) * cellSize;
-              const ey = offsetY + (dot.row + 0.5) * cellSize;
-              return (
-                <View
-                  key={dot.key}
-                  pointerEvents="none"
-                  style={{
-                    position: 'absolute',
-                    left: ex - echoR,
-                    top: ey - echoR,
-                    width: echoR * 2,
-                    height: echoR * 2,
-                    borderRadius: echoR,
-                    backgroundColor: MINIMAP_COLORS.echoDot,
-                  }}
-                />
-              );
-            })}
+          <EchoDotsLayer
+            echoDots={echoDots}
+            cellSize={cellSize}
+            offsetX={offsetX}
+            offsetY={offsetY}
+          />
 
-          {/* Layer 4: Discovered Start Elevator */}
-          {cellSize > 0 && startMarker ? (
-            <View
-              pointerEvents="none"
-              style={{
-                position: 'absolute',
-                left: offsetX + (startMarker.col + 0.5) * cellSize - startR,
-                top: offsetY + (startMarker.row + 0.5) * cellSize - startR,
-                width: startR * 2,
-                height: startR * 2,
-                borderWidth: 1.25,
-                borderColor: MINIMAP_COLORS.startBorder,
-              }}
-              testID="minimap-start-marker"
-            />
-          ) : null}
+          {/* Layer 4 & 5: Discovered Start Elevator & Exit Gate */}
+          <ObjectivesMarkersLayer
+            startMarker={startMarker}
+            exitMarker={exitMarker}
+            cellSize={cellSize}
+            offsetX={offsetX}
+            offsetY={offsetY}
+          />
 
-          {/* Layer 5: Discovered Exit Gate (Locked/Unlocked with non-color symbol) */}
-          {cellSize > 0 && exitMarker ? (
-            <View
-              pointerEvents="none"
-              style={{
-                position: 'absolute',
-                left: offsetX + (exitMarker.col + 0.5) * cellSize - exitR,
-                top: offsetY + (exitMarker.row + 0.5) * cellSize - exitR,
-                width: exitR * 2,
-                height: exitR * 2,
-                backgroundColor: exitMarker.locked
-                  ? MINIMAP_COLORS.exitLockedFill
-                  : MINIMAP_COLORS.exitUnlockedFill,
-                borderWidth: 1,
-                borderColor: exitMarker.locked
-                  ? MINIMAP_COLORS.exitLockedBorder
-                  : MINIMAP_COLORS.exitUnlockedBorder,
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-              testID="minimap-exit-marker"
-            >
-              {exitMarker.locked ? (
-                <View
-                  style={{
-                    width: exitR * 1.1,
-                    height: 1,
-                    backgroundColor: MINIMAP_COLORS.exitLockedBorder,
-                  }}
-                />
-              ) : (
-                <View
-                  style={{
-                    width: exitInnerR * 2,
-                    height: exitInnerR * 2,
-                    borderRadius: exitInnerR,
-                    borderWidth: 1,
-                    borderColor: MINIMAP_COLORS.exitUnlockedBorder,
-                  }}
-                />
-              )}
-            </View>
-          ) : null}
-
-          {/* Layer 6: Discovered Hazards (Inverted Warning Triangle) */}
-          {cellSize > 0 &&
-            visibleHazards.map((haz) => {
-              const hx = offsetX + (haz.col + 0.5) * cellSize;
-              const hy = offsetY + (haz.row + 0.5) * cellSize;
-              const isDisabled = haz.state === 'disabled';
-              const outerW = hazR * 0.85 + 0.8;
-              const outerH = hazR * 1.6 + 1.2;
-              const innerW = hazR * 0.85;
-              const innerH = hazR * 1.6;
-              return (
-                <View
-                  key={haz.id}
-                  pointerEvents="none"
-                  style={{
-                    position: 'absolute',
-                    left: hx,
-                    top: hy,
-                    width: 0,
-                    height: 0,
-                  }}
-                >
-                  <View
-                    style={{
-                      position: 'absolute',
-                      left: -outerW,
-                      top: -hazR * 0.7 - 0.5,
-                      width: 0,
-                      height: 0,
-                      borderLeftWidth: outerW,
-                      borderRightWidth: outerW,
-                      borderTopWidth: outerH,
-                      borderLeftColor: 'transparent',
-                      borderRightColor: 'transparent',
-                      borderTopColor: isDisabled
-                        ? MINIMAP_COLORS.hazardDisabledBorder
-                        : MINIMAP_COLORS.hazardActiveBorder,
-                    }}
-                  />
-                  <View
-                    style={{
-                      position: 'absolute',
-                      left: -innerW,
-                      top: -hazR * 0.7,
-                      width: 0,
-                      height: 0,
-                      borderLeftWidth: innerW,
-                      borderRightWidth: innerW,
-                      borderTopWidth: innerH,
-                      borderLeftColor: 'transparent',
-                      borderRightColor: 'transparent',
-                      borderTopColor: isDisabled
-                        ? MINIMAP_COLORS.hazardDisabledFill
-                        : MINIMAP_COLORS.hazardActiveFill,
-                    }}
-                  />
-                </View>
-              );
-            })}
+          {/* Layer 6: Discovered Hazards */}
+          <HazardsLayer
+            visibleHazards={visibleHazards}
+            cellSize={cellSize}
+            offsetX={offsetX}
+            offsetY={offsetY}
+          />
 
           {/* Layer 7: Discovered Collectibles */}
-          {cellSize > 0 &&
-            visibleItems.map((item, idx) => (
-              <CollectibleMarker
-                key={item.id || `item-${item.row}-${item.col}-${idx}`}
-                item={item}
-                x={offsetX + (item.col + 0.5) * cellSize}
-                y={offsetY + (item.row + 0.5) * cellSize}
-                cellSize={cellSize}
-              />
-            ))}
+          <CollectiblesLayer
+            visibleItems={visibleItems}
+            cellSize={cellSize}
+            offsetX={offsetX}
+            offsetY={offsetY}
+          />
 
-          {/* Layer 8: Discovered Keycards (Upward Cyan Triangle) */}
-          {cellSize > 0 &&
-            visibleKeycards.map((keycard, idx) => {
-              const kx = offsetX + (keycard.col + 0.5) * cellSize;
-              const ky = offsetY + (keycard.row + 0.5) * cellSize;
-              const outerW = keyR * 0.9 + 0.85;
-              const outerH = keyR * 1.8 + 1.3;
-              const innerW = keyR * 0.9;
-              const innerH = keyR * 1.8;
-              return (
-                <View
-                  key={keycard.id || `key-${keycard.row}-${keycard.col}-${idx}`}
-                  pointerEvents="none"
-                  style={{
-                    position: 'absolute',
-                    left: kx,
-                    top: ky,
-                    width: 0,
-                    height: 0,
-                  }}
-                >
-                  <View
-                    style={{
-                      position: 'absolute',
-                      left: -outerW,
-                      top: -keyR - 0.8,
-                      width: 0,
-                      height: 0,
-                      borderLeftWidth: outerW,
-                      borderRightWidth: outerW,
-                      borderBottomWidth: outerH,
-                      borderLeftColor: 'transparent',
-                      borderRightColor: 'transparent',
-                      borderBottomColor: MINIMAP_COLORS.keycardBorder,
-                    }}
-                  />
-                  <View
-                    style={{
-                      position: 'absolute',
-                      left: -innerW,
-                      top: -keyR,
-                      width: 0,
-                      height: 0,
-                      borderLeftWidth: innerW,
-                      borderRightWidth: innerW,
-                      borderBottomWidth: innerH,
-                      borderLeftColor: 'transparent',
-                      borderRightColor: 'transparent',
-                      borderBottomColor: MINIMAP_COLORS.keycardFill,
-                    }}
-                  />
-                </View>
-              );
-            })}
+          {/* Layer 8: Discovered Keycards */}
+          <KeycardsLayer
+            visibleKeycards={visibleKeycards}
+            cellSize={cellSize}
+            offsetX={offsetX}
+            offsetY={offsetY}
+          />
 
           {/* Layer 9: Visibility-Filtered Enemies */}
-          {cellSize > 0 &&
-            visibleEnemies.map((enemy) => (
-              <EnemyMarker
-                key={enemy.id}
-                enemy={enemy}
-                x={offsetX + enemy.colFrac * cellSize}
-                y={offsetY + enemy.rowFrac * cellSize}
-                cellSize={cellSize}
-              />
-            ))}
+          <EnemiesLayer
+            visibleEnemies={visibleEnemies}
+            cellSize={cellSize}
+            offsetX={offsetX}
+            offsetY={offsetY}
+          />
 
           {/* Layers 10–14: Player-Centered Rings, Wayfinder, Heading Cone & Arrow */}
           {cellSize > 0 ? (

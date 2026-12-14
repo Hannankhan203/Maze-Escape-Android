@@ -12,8 +12,11 @@ import {
 import {
   buildCeilingVents,
   disposeCeilingVents,
+  getGalvanizedMetalTextureSet,
+  isCeilingVentPresetCached,
   pruneUnusedCeilingVentPools,
   syncCeilingVentsQuality,
+  warmGalvanizedMetalTextureSetAsync,
 } from './buildCeilingVents';
 import {
   buildCeilingLights,
@@ -24,10 +27,13 @@ import {
 import {
   buildElevatorScenery,
   disposeElevatorScenery,
+  getElevatorTextureSet,
+  isElevatorSceneryPresetCached,
   pruneUnusedElevatorSceneryPools,
   resolveElevatorShaftCutouts,
   setElevatorExitLockedState,
   syncElevatorSceneryQuality,
+  warmElevatorTextureSetAsync,
 } from './buildElevatorScenery';
 import { CollectibleManager } from './CollectibleManager';
 import { applyHighContrastToScene } from './highContrastOutlines';
@@ -40,22 +46,31 @@ import {
 import { PlayerAnimator } from './PlayerAnimator';
 import {
   PLAYER_TEXTURE_KEYS,
+  getPlayerTextureSet,
+  isPlayerTexturePresetCached,
   pruneUnusedPlayerTexturePools,
-  warmPlayerTextureFamily,
+  warmPlayerTextureFamilyAsync,
 } from './playerTextures';
 import { createMazeChunkLayout } from './spatialChunking';
 import {
   getMazeSurfaceTextureSet,
+  isMazeSurfacePresetCached,
   pruneUnusedMazeSurfacePools,
   syncMazeGroupSurfaceTextures,
   syncMazeSurfaceTextureAnisotropy,
-  warmMazeSurfaceTexturePart,
+  warmMazeSurfaceTexturePartAsync,
 } from './mazeSurfaceTextures';
 import {
   CAMERA_RIG_DEFAULTS,
   DEFAULT_RENDER_QUALITY_PRESET,
+  normalizeQualityPreset,
   resolveRenderConfig,
 } from './renderConfig';
+import {
+  MAX_CACHED_QUALITY_PRESETS,
+  nowMs,
+  yieldToEventLoop,
+} from './sharedResources';
 import { FirstPersonWeaponRig } from './FirstPersonWeaponRig';
 import {
   FLARE_PROJECTILE_GRAVITY,
@@ -263,10 +278,76 @@ export function computeMazeCorridorCameraPose(maze, playerOrientation = null) {
   };
 }
 
-function yieldToEventLoop() {
-  return new Promise((resolve) => {
-    setTimeout(resolve, 0);
+const CONCRETE_SURFACE_PARTS = Object.freeze(['floor', 'wall', 'cap', 'ceiling']);
+
+export function areMazeScenePresetTexturesCached(
+  qualityPreset = DEFAULT_RENDER_QUALITY_PRESET
+) {
+  const presetId = normalizeQualityPreset(qualityPreset);
+  return Boolean(
+    isMazeSurfacePresetCached(presetId) &&
+      isElevatorSceneryPresetCached(presetId) &&
+      isCeilingVentPresetCached(presetId) &&
+      isPlayerTexturePresetCached(presetId)
+  );
+}
+
+/**
+ * Cooperatively warms every procedural DataTexture family required by
+ * `qualityPreset` in bounded, cancellable slices without mutating any live
+ * scene materials or pruning existing texture pools.
+ *
+ * Returns `true` when all texture families are ready in cache, or `false` if
+ * cancelled before completion.
+ */
+export async function prepareMazeScenePresetResourcesAsync(
+  qualityPreset = DEFAULT_RENDER_QUALITY_PRESET,
+  { shouldCancel = null, budgetMs = 8 } = {}
+) {
+  const presetId = normalizeQualityPreset(qualityPreset);
+  const isCancelled = () =>
+    typeof shouldCancel === 'function' && Boolean(shouldCancel());
+
+  if (isCancelled()) return false;
+  if (areMazeScenePresetTexturesCached(presetId)) {
+    return true;
+  }
+
+  for (let i = 0; i < CONCRETE_SURFACE_PARTS.length; i += 1) {
+    if (isCancelled()) return false;
+    const bundle = await warmMazeSurfaceTexturePartAsync(CONCRETE_SURFACE_PARTS[i], {
+      qualityPreset: presetId,
+      shouldCancel: isCancelled,
+      budgetMs,
+    });
+    if (!bundle || isCancelled()) return false;
+  }
+
+  if (isCancelled()) return false;
+  const elevBundle = await warmElevatorTextureSetAsync(presetId, {
+    shouldCancel: isCancelled,
+    budgetMs,
   });
+  if (!elevBundle || isCancelled()) return false;
+
+  if (isCancelled()) return false;
+  const ventBundle = await warmGalvanizedMetalTextureSetAsync(presetId, {
+    shouldCancel: isCancelled,
+    budgetMs,
+  });
+  if (!ventBundle || isCancelled()) return false;
+
+  for (let i = 0; i < PLAYER_TEXTURE_KEYS.length; i += 1) {
+    if (isCancelled()) return false;
+    const playerBundle = await warmPlayerTextureFamilyAsync(PLAYER_TEXTURE_KEYS[i], {
+      qualityPreset: presetId,
+      shouldCancel: isCancelled,
+      budgetMs,
+    });
+    if (!playerBundle || isCancelled()) return false;
+  }
+
+  return !isCancelled();
 }
 
 function disposePartialSceneSubsystems(parts, scene) {
@@ -707,12 +788,17 @@ function createMazeSceneController({
       if (fpWeaponRig && !fpWeaponRig.isDisposed) {
         fpWeaponRig.syncQualityPreset(nextPreset);
       }
-      // Dispose previous quality-tier DataTextures once all materials have
-      // rebound to nextPreset so switching presets never stacks GPU memory.
-      pruneUnusedMazeSurfacePools(nextPreset);
-      pruneUnusedCeilingVentPools(nextPreset);
-      pruneUnusedElevatorSceneryPools(nextPreset);
-      pruneUnusedPlayerTexturePools(nextPreset);
+      if (parts.collectibleManager && !parts.collectibleManager.isDisposed) {
+        parts.collectibleManager.setQualityPreset(nextPreset);
+      }
+      // Bounded LRU pool retention: keep up to MAX_CACHED_QUALITY_PRESETS
+      // (default 2) so toggling between two presets avoids full texture
+      // regeneration while keeping GPU/JS memory strictly capped.
+      const pruneOptions = { maxPresets: MAX_CACHED_QUALITY_PRESETS };
+      pruneUnusedMazeSurfacePools(nextPreset, pruneOptions);
+      pruneUnusedCeilingVentPools(nextPreset, pruneOptions);
+      pruneUnusedElevatorSceneryPools(nextPreset, pruneOptions);
+      pruneUnusedPlayerTexturePools(nextPreset, pruneOptions);
     }
 
     if ((activeConfig?.environment?.maxDynamicLights || 0) <= 0) {
@@ -740,6 +826,27 @@ function createMazeSceneController({
   };
 
   syncAllSubsystemsToConfig(activeConfig, renderer);
+
+  // Controller-owned per-frame options scratch objects (zero allocations in update())
+  const collectibleStepOptions = { evaluatePickups: false };
+  const ceilingLightsStepOptions = {
+    focusWorldPos: null,
+    reducedMotion: false,
+    highContrast: false,
+    qualityPreset: activeQualityPreset,
+    paused: false,
+  };
+  const envAtmosphereStepOptions = {
+    reducedMotion: false,
+    paused: false,
+    qualityPreset: activeQualityPreset,
+  };
+  const spiritLanternStepOptions = {
+    active: false,
+    playerPosition: null,
+    dt: 0,
+    reducedMotion: false,
+  };
 
   return {
     root,
@@ -818,6 +925,70 @@ function createMazeSceneController({
       playerAnchor: cameraPose.playerAnchor,
       followDistance: cameraPose.followDistance,
     },
+    isPresetResourcesCached(targetPreset) {
+      if (disposed) return false;
+      return areMazeScenePresetTexturesCached(
+        targetPreset || activeQualityPreset
+      );
+    },
+    collectPresetTextures(targetPreset) {
+      if (disposed) return [];
+      const resolvedPreset = normalizeQualityPreset(
+        targetPreset || activeQualityPreset
+      );
+      const unique = new Set();
+      const addTex = (tex) => {
+        if (tex && tex.isTexture && !tex.userData?.isDisposed) {
+          unique.add(tex);
+        }
+      };
+      const addBundle = (bundle) => {
+        if (!bundle || bundle.disposed) return;
+        addTex(bundle.map);
+        addTex(bundle.roughnessMap);
+        addTex(bundle.bumpMap);
+        addTex(bundle.panelMap);
+        addTex(bundle.panelBump);
+        addTex(bundle.hazardMap);
+      };
+      if (isMazeSurfacePresetCached(resolvedPreset)) {
+        const surf = getMazeSurfaceTextureSet({ qualityPreset: resolvedPreset });
+        addBundle(surf?.floor);
+        addBundle(surf?.wall);
+        addBundle(surf?.cap);
+        addBundle(surf?.ceiling);
+      }
+      if (
+        isElevatorSceneryPresetCached(resolvedPreset) &&
+        typeof getElevatorTextureSet === 'function'
+      ) {
+        addBundle(getElevatorTextureSet(resolvedPreset));
+      }
+      if (isCeilingVentPresetCached(resolvedPreset)) {
+        addBundle(getGalvanizedMetalTextureSet(resolvedPreset));
+      }
+      if (isPlayerTexturePresetCached(resolvedPreset)) {
+        const playerSet = getPlayerTextureSet({ qualityPreset: resolvedPreset });
+        for (let i = 0; i < PLAYER_TEXTURE_KEYS.length; i += 1) {
+          addBundle(playerSet?.[PLAYER_TEXTURE_KEYS[i]]);
+        }
+      }
+      return Array.from(unique);
+    },
+    async preparePresetResourcesAsync(targetPreset, prepOptions = {}) {
+      if (disposed) return false;
+      const shouldCancel = () =>
+        disposed ||
+        (typeof prepOptions?.shouldCancel === 'function' &&
+          Boolean(prepOptions.shouldCancel()));
+      return prepareMazeScenePresetResourcesAsync(
+        targetPreset || activeQualityPreset,
+        {
+          shouldCancel,
+          budgetMs: prepOptions?.budgetMs ?? 8,
+        }
+      );
+    },
     applyConfig(nextConfig, applyOptions = {}) {
       if (disposed || !nextConfig) return;
       syncAllSubsystemsToConfig(nextConfig, applyOptions?.renderer || null);
@@ -854,37 +1025,48 @@ function createMazeSceneController({
           frameOptions.playerPosition || null,
           frameOptions.activeEffects || null,
           null,
-          { evaluatePickups: false }
+          collectibleStepOptions
         );
       }
 
       if (parts.ceilingLightsGroup) {
-        stepCeilingLights(parts.ceilingLightsGroup, elapsedSec, {
-          focusWorldPos,
-          reducedMotion,
-          highContrast,
-          qualityPreset,
-          paused: false,
-        });
+        ceilingLightsStepOptions.focusWorldPos = focusWorldPos;
+        ceilingLightsStepOptions.reducedMotion = reducedMotion;
+        ceilingLightsStepOptions.highContrast = highContrast;
+        ceilingLightsStepOptions.qualityPreset = qualityPreset;
+        ceilingLightsStepOptions.paused = false;
+        stepCeilingLights(
+          parts.ceilingLightsGroup,
+          elapsedSec,
+          ceilingLightsStepOptions
+        );
       }
 
       if (parts.environmentGroup) {
-        stepEnvironmentAtmosphere(parts.environmentGroup, elapsedSec, {
-          reducedMotion,
-          paused: false,
-          qualityPreset,
-        });
-        stepSpiritLanternLighting(parts.environmentGroup, scene, {
-          active: Boolean(frameOptions.spiritLanternActive),
-          playerPosition: frameOptions.playerPosition,
-          dt,
-          reducedMotion,
-        });
+        envAtmosphereStepOptions.reducedMotion = reducedMotion;
+        envAtmosphereStepOptions.paused = false;
+        envAtmosphereStepOptions.qualityPreset = qualityPreset;
+        stepEnvironmentAtmosphere(
+          parts.environmentGroup,
+          elapsedSec,
+          envAtmosphereStepOptions
+        );
+        spiritLanternStepOptions.active = Boolean(frameOptions.spiritLanternActive);
+        spiritLanternStepOptions.playerPosition = frameOptions.playerPosition || null;
+        spiritLanternStepOptions.dt = dt;
+        spiritLanternStepOptions.reducedMotion = reducedMotion;
+        stepSpiritLanternLighting(
+          parts.environmentGroup,
+          scene,
+          spiritLanternStepOptions
+        );
       }
     },
     dispose() {
       if (disposed) return;
       disposed = true;
+      ceilingLightsStepOptions.focusWorldPos = null;
+      spiritLanternStepOptions.playerPosition = null;
 
       if (spotlight) {
         spotlight.intensity = 0;
@@ -1068,6 +1250,7 @@ export function buildMazeScene(
     // 6. Collectible Items, Resonance Keycards, Echo Reveal Markers & Particle Bursts
     if (maze) {
       parts.collectibleManager = new CollectibleManager(null);
+      parts.collectibleManager.setQualityPreset(activeQualityPreset);
       parts.collectibleManager.setHighContrastEnabled(activeConfig.highContrast);
       if (parts.collectibleManager.rootGroup) {
         root.add(parts.collectibleManager.rootGroup);
@@ -1147,11 +1330,20 @@ export async function buildMazeSceneAsync(
     playerGroup: null,
   };
 
-  const checkpoint = async () => {
-    await yieldToEventLoop();
+  let lastYieldAtMs = nowMs();
+  const checkpoint = async (forceYield = false) => {
     if (isCancelled()) {
       disposePartialSceneSubsystems(parts, scene);
       return false;
+    }
+    const elapsedSinceYield = nowMs() - lastYieldAtMs;
+    if (forceYield || elapsedSinceYield >= 8) {
+      await yieldToEventLoop();
+      lastYieldAtMs = nowMs();
+      if (isCancelled()) {
+        disposePartialSceneSubsystems(parts, scene);
+        return false;
+      }
     }
     return true;
   };
@@ -1165,14 +1357,22 @@ export async function buildMazeSceneAsync(
     const chunkLayout = maze ? createMazeChunkLayout(maze) : null;
     const shaftCutouts = maze ? resolveElevatorShaftCutouts(maze) : [];
 
-    // Warm concrete surface texture families one at a time, yielding between each
-    // pixel pass so StartTransitionOverlay stage timers remain responsive on Hermes.
-    const concreteParts = ['floor', 'wall', 'cap', 'ceiling'];
-    for (let i = 0; i < concreteParts.length; i += 1) {
+    // Warm concrete surface texture families in bounded row slices so
+    // StartTransitionOverlay timers remain responsive on Hermes.
+    for (let i = 0; i < CONCRETE_SURFACE_PARTS.length; i += 1) {
       if (!(await checkpoint())) return null;
-      warmMazeSurfaceTexturePart(concreteParts[i], {
-        qualityPreset: activeQualityPreset,
-      });
+      const warmed = await warmMazeSurfaceTexturePartAsync(
+        CONCRETE_SURFACE_PARTS[i],
+        {
+          qualityPreset: activeQualityPreset,
+          shouldCancel: isCancelled,
+          budgetMs: 8,
+        }
+      );
+      if (!warmed || isCancelled()) {
+        disposePartialSceneSubsystems(parts, scene);
+        return null;
+      }
     }
 
     if (!(await checkpoint())) return null;
@@ -1206,6 +1406,14 @@ export async function buildMazeSceneAsync(
     // 3. Static Architectural Start/Exit Elevator Portals & Vertical Shafts
     if (maze) {
       if (!(await checkpoint())) return null;
+      const elevWarmed = await warmElevatorTextureSetAsync(activeQualityPreset, {
+        shouldCancel: isCancelled,
+        budgetMs: 8,
+      });
+      if (!elevWarmed || isCancelled()) {
+        disposePartialSceneSubsystems(parts, scene);
+        return null;
+      }
       parts.elevatorSceneryGroup = buildElevatorScenery(maze, {
         qualityPreset: activeQualityPreset,
         shaftCutouts,
@@ -1220,6 +1428,17 @@ export async function buildMazeSceneAsync(
     // 4. Ceiling Ventilation Grilles & Overhead HVAC Ductwork
     if (maze) {
       if (!(await checkpoint())) return null;
+      const ventWarmed = await warmGalvanizedMetalTextureSetAsync(
+        activeQualityPreset,
+        {
+          shouldCancel: isCancelled,
+          budgetMs: 8,
+        }
+      );
+      if (!ventWarmed || isCancelled()) {
+        disposePartialSceneSubsystems(parts, scene);
+        return null;
+      }
       parts.ceilingVentsGroup = buildCeilingVents(maze, {
         qualityPreset: activeQualityPreset,
         chunkLayout,
@@ -1249,6 +1468,7 @@ export async function buildMazeSceneAsync(
     if (maze) {
       if (!(await checkpoint())) return null;
       parts.collectibleManager = new CollectibleManager(null);
+      parts.collectibleManager.setQualityPreset(activeQualityPreset);
       parts.collectibleManager.setHighContrastEnabled(activeConfig.highContrast);
       if (parts.collectibleManager.rootGroup) {
         root.add(parts.collectibleManager.rootGroup);
@@ -1263,13 +1483,22 @@ export async function buildMazeSceneAsync(
       });
     }
 
-    // 7. Warm player procedural texture families one at a time, then build player geometry
+    // 7. Warm player procedural texture families in bounded row slices, then build player geometry
     if (maze && startCell) {
       for (let i = 0; i < PLAYER_TEXTURE_KEYS.length; i += 1) {
         if (!(await checkpoint())) return null;
-        warmPlayerTextureFamily(PLAYER_TEXTURE_KEYS[i], {
-          qualityPreset: activeQualityPreset,
-        });
+        const playerWarmed = await warmPlayerTextureFamilyAsync(
+          PLAYER_TEXTURE_KEYS[i],
+          {
+            qualityPreset: activeQualityPreset,
+            shouldCancel: isCancelled,
+            budgetMs: 8,
+          }
+        );
+        if (!playerWarmed || isCancelled()) {
+          disposePartialSceneSubsystems(parts, scene);
+          return null;
+        }
       }
 
       if (!(await checkpoint())) return null;

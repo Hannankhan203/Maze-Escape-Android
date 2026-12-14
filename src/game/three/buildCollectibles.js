@@ -1,10 +1,18 @@
 import * as THREE from 'three';
 import { COLLECTIBLE_TYPES } from '../mechanics/collectiblesConfig';
 import {
+  applyMaterialTierToObject3D,
+  disposeMaterialWithTierPeer,
+  getMaterialForQualityTier,
   isSharedResource,
   markSharedResource,
   registerSharedPoolClearer,
 } from './sharedResources';
+import {
+  DEFAULT_RENDER_QUALITY_PRESET,
+  normalizeQualityPreset,
+} from './renderConfig';
+import { mergeIndexedGeometries } from './geometryOptimization';
 
 export const COLLECTIBLE_PALETTE = {
   healthPrimary: 0xf43f5e,
@@ -38,6 +46,18 @@ export const COLLECTIBLE_PALETTE = {
 
 const collectibleGeoPool = new Map();
 const collectibleMatPool = new Map();
+
+function bakeGeo(geo, pos = null, rot = null) {
+  if (rot) {
+    if (rot[0]) geo.rotateX(rot[0]);
+    if (rot[1]) geo.rotateY(rot[1]);
+    if (rot[2]) geo.rotateZ(rot[2]);
+  }
+  if (pos) {
+    geo.translate(pos[0], pos[1], pos[2]);
+  }
+  return geo;
+}
 
 function getPooledGeometry(key, factory) {
   let geo = collectibleGeoPool.get(key);
@@ -85,9 +105,23 @@ function disposeMaterialDirect(material) {
     }
   }
 
-  if (typeof material.dispose === 'function') {
-    material.dispose();
+  disposeMaterialWithTierPeer(material, { allowShared: true });
+}
+
+export function syncCollectibleObjectQuality(
+  root,
+  qualityPreset = DEFAULT_RENDER_QUALITY_PRESET
+) {
+  if (!root) return false;
+  const useLambert = normalizeQualityPreset(qualityPreset) === 'performance';
+  const changed = applyMaterialTierToObject3D(root, useLambert);
+  if (root.userData?.coreMat) {
+    root.userData.coreMat = getMaterialForQualityTier(
+      root.userData.coreMat,
+      useLambert
+    );
   }
+  return changed;
 }
 
 export function disposeCollectiblePools() {
@@ -199,9 +233,21 @@ function buildHealthCapsuleParts(group, id, row, col) {
   glassMesh.name = 'health-capsule-vial';
   group.add(glassMesh);
 
-  const capGeo = getPooledGeometry(
-    'item:health_capsule:cap',
-    () => new THREE.SphereGeometry(0.156, 16, 10, 0, Math.PI * 2, 0, Math.PI / 2)
+  const capsGeo = getPooledGeometry('item:health_capsule:caps-merged', () =>
+    mergeIndexedGeometries(
+      [
+        bakeGeo(
+          new THREE.SphereGeometry(0.156, 16, 10, 0, Math.PI * 2, 0, Math.PI / 2),
+          [0, 0.165, 0]
+        ),
+        bakeGeo(
+          new THREE.SphereGeometry(0.156, 16, 10, 0, Math.PI * 2, 0, Math.PI / 2),
+          [0, -0.165, 0],
+          [Math.PI, 0, 0]
+        ),
+      ],
+      { includeVertexColors: false, disposeInputs: true }
+    )
   );
   const capMat = getPooledMaterial(
     'item:health_capsule:cap',
@@ -214,39 +260,37 @@ function buildHealthCapsuleParts(group, id, row, col) {
         metalness: 0.85,
       })
   );
-  const topCap = new THREE.Mesh(capGeo, capMat);
-  topCap.position.y = 0.165;
-  topCap.name = 'health-capsule-top-cap';
-  group.add(topCap);
-
-  const bottomCap = new THREE.Mesh(capGeo, capMat);
-  bottomCap.position.y = -0.165;
-  bottomCap.rotation.x = Math.PI;
-  bottomCap.name = 'health-capsule-bottom-cap';
-  group.add(bottomCap);
+  const capsMesh = new THREE.Mesh(capsGeo, capMat);
+  capsMesh.name = 'health-capsule-caps';
+  group.add(capsMesh);
 
   const coreGeo = getPooledGeometry(
     'item:health_capsule:core',
     () => new THREE.CylinderGeometry(0.088, 0.088, 0.25, 12)
   );
-  const coreMat = new THREE.MeshStandardMaterial({
-    color: 0xffe4e6,
-    emissive: COLLECTIBLE_PALETTE.healthPrimary,
-    emissiveIntensity: 0.92,
-    roughness: 0.12,
-    metalness: 0.15,
-  });
+  const coreMat = getPooledMaterial(
+    'item:health_capsule:core',
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: 0xffe4e6,
+        emissive: COLLECTIBLE_PALETTE.healthPrimary,
+        emissiveIntensity: 0.92,
+        roughness: 0.12,
+        metalness: 0.15,
+      })
+  );
   const coreMesh = new THREE.Mesh(coreGeo, coreMat);
   coreMesh.name = 'health-capsule-core';
   group.add(coreMesh);
 
-  const crossHGeo = getPooledGeometry(
-    'item:health_capsule:cross-h',
-    () => new THREE.BoxGeometry(0.18, 0.056, 0.335)
-  );
-  const crossVGeo = getPooledGeometry(
-    'item:health_capsule:cross-v',
-    () => new THREE.BoxGeometry(0.056, 0.18, 0.335)
+  const crossGeo = getPooledGeometry('item:health_capsule:cross-merged', () =>
+    mergeIndexedGeometries(
+      [
+        new THREE.BoxGeometry(0.18, 0.056, 0.335),
+        new THREE.BoxGeometry(0.056, 0.18, 0.335),
+      ],
+      { includeVertexColors: false, disposeInputs: true }
+    )
   );
   const crossMat = getPooledMaterial(
     'item:health_capsule:cross',
@@ -259,11 +303,9 @@ function buildHealthCapsuleParts(group, id, row, col) {
         metalness: 0.2,
       })
   );
-  const crossH = new THREE.Mesh(crossHGeo, crossMat);
-  crossH.name = 'health-capsule-cross-h';
-  const crossV = new THREE.Mesh(crossVGeo, crossMat);
-  crossV.name = 'health-capsule-cross-v';
-  group.add(crossH, crossV);
+  const crossMesh = new THREE.Mesh(crossGeo, crossMat);
+  crossMesh.name = 'health-capsule-cross';
+  group.add(crossMesh);
 
   const haloGeo = getPooledGeometry(
     'item:halo',
@@ -305,13 +347,24 @@ function buildHealthCapsuleParts(group, id, row, col) {
 }
 
 function buildSoulShardParts(group, id, row, col) {
-  const spireTopGeo = getPooledGeometry(
-    'item:soul_shards:spire-top',
-    () => new THREE.ConeGeometry(0.145, 0.44, 6)
-  );
-  const spireBottomGeo = getPooledGeometry(
-    'item:soul_shards:spire-bottom',
-    () => new THREE.ConeGeometry(0.145, 0.24, 6)
+  const crystalsGeo = getPooledGeometry('item:soul_shards:crystals-merged', () =>
+    mergeIndexedGeometries(
+      [
+        bakeGeo(new THREE.ConeGeometry(0.145, 0.44, 6), [0, 0.16, 0]),
+        bakeGeo(new THREE.ConeGeometry(0.145, 0.24, 6), [0, -0.18, 0], [Math.PI, 0, 0]),
+        bakeGeo(
+          new THREE.ConeGeometry(0.072, 0.28, 5),
+          [-0.14, -0.02, 0.05],
+          [0.16, 0.2, 0.48]
+        ),
+        bakeGeo(
+          new THREE.ConeGeometry(0.072, 0.28, 5),
+          [0.14, 0.01, -0.05],
+          [-0.14, -0.25, -0.44]
+        ),
+      ],
+      { includeVertexColors: false, disposeInputs: true }
+    )
   );
   const crystalMat = getPooledMaterial(
     'item:soul_shards:crystal',
@@ -327,44 +380,25 @@ function buildSoulShardParts(group, id, row, col) {
       })
   );
 
-  const topSpire = new THREE.Mesh(spireTopGeo, crystalMat);
-  topSpire.position.y = 0.16;
-  topSpire.name = 'soul-shard-main-spire';
-  group.add(topSpire);
-
-  const bottomSpire = new THREE.Mesh(spireBottomGeo, crystalMat);
-  bottomSpire.position.y = -0.18;
-  bottomSpire.rotation.x = Math.PI;
-  bottomSpire.name = 'soul-shard-bottom-taper';
-  group.add(bottomSpire);
-
-  const subSpireGeo = getPooledGeometry(
-    'item:soul_shards:sub-spire',
-    () => new THREE.ConeGeometry(0.072, 0.28, 5)
-  );
-  const leftShard = new THREE.Mesh(subSpireGeo, crystalMat);
-  leftShard.position.set(-0.14, -0.02, 0.05);
-  leftShard.rotation.set(0.16, 0.2, 0.48);
-  leftShard.name = 'soul-shard-satellite-left';
-  group.add(leftShard);
-
-  const rightShard = new THREE.Mesh(subSpireGeo, crystalMat);
-  rightShard.position.set(0.14, 0.01, -0.05);
-  rightShard.rotation.set(-0.14, -0.25, -0.44);
-  rightShard.name = 'soul-shard-satellite-right';
-  group.add(rightShard);
+  const crystalsMesh = new THREE.Mesh(crystalsGeo, crystalMat);
+  crystalsMesh.name = 'soul-shard-crystals';
+  group.add(crystalsMesh);
 
   const coreGeo = getPooledGeometry(
     'item:soul_shards:core',
     () => new THREE.OctahedronGeometry(0.105, 0)
   );
-  const coreMat = new THREE.MeshStandardMaterial({
-    color: COLLECTIBLE_PALETTE.soulCore,
-    emissive: COLLECTIBLE_PALETTE.soulCore,
-    emissiveIntensity: 0.95,
-    roughness: 0.08,
-    metalness: 0.2,
-  });
+  const coreMat = getPooledMaterial(
+    'item:soul_shards:core',
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: COLLECTIBLE_PALETTE.soulCore,
+        emissive: COLLECTIBLE_PALETTE.soulCore,
+        emissiveIntensity: 0.95,
+        roughness: 0.08,
+        metalness: 0.2,
+      })
+  );
   const coreMesh = new THREE.Mesh(coreGeo, coreMat);
   coreMesh.position.y = 0.02;
   coreMesh.name = 'soul-shard-core';
@@ -414,13 +448,17 @@ function buildEnergyCellParts(group, id, row, col) {
     'item:energy_cell:chamber',
     () => new THREE.CylinderGeometry(0.145, 0.145, 0.34, 8)
   );
-  const coreMat = new THREE.MeshStandardMaterial({
-    color: 0xa7f3d0,
-    emissive: COLLECTIBLE_PALETTE.energyPrimary,
-    emissiveIntensity: 0.92,
-    roughness: 0.14,
-    metalness: 0.25,
-  });
+  const coreMat = getPooledMaterial(
+    'item:energy_cell:core',
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: 0xa7f3d0,
+        emissive: COLLECTIBLE_PALETTE.energyPrimary,
+        emissiveIntensity: 0.92,
+        roughness: 0.14,
+        metalness: 0.25,
+      })
+  );
   const coreMesh = new THREE.Mesh(coreChamberGeo, coreMat);
   coreMesh.name = 'energy-cell-plasma-core';
   group.add(coreMesh);
@@ -436,19 +474,19 @@ function buildEnergyCellParts(group, id, row, col) {
         metalness: 0.88,
       })
   );
-  const capRingGeo = getPooledGeometry(
-    'item:energy_cell:cap-ring',
-    () => new THREE.CylinderGeometry(0.185, 0.185, 0.085, 6)
+  const casingGeo = getPooledGeometry('item:energy_cell:casing-merged', () =>
+    mergeIndexedGeometries(
+      [
+        bakeGeo(new THREE.CylinderGeometry(0.185, 0.185, 0.085, 6), [0, 0.19, 0]),
+        bakeGeo(new THREE.CylinderGeometry(0.185, 0.185, 0.085, 6), [0, -0.19, 0]),
+        bakeGeo(new THREE.TorusGeometry(0.165, 0.018, 6, 6), null, [Math.PI / 2, 0, 0]),
+      ],
+      { includeVertexColors: false, disposeInputs: true }
+    )
   );
-  const topCap = new THREE.Mesh(capRingGeo, casingMat);
-  topCap.position.y = 0.19;
-  topCap.name = 'energy-cell-top-cap';
-  group.add(topCap);
-
-  const bottomCap = new THREE.Mesh(capRingGeo, casingMat);
-  bottomCap.position.y = -0.19;
-  bottomCap.name = 'energy-cell-bottom-cap';
-  group.add(bottomCap);
+  const casingMesh = new THREE.Mesh(casingGeo, casingMat);
+  casingMesh.name = 'energy-cell-casing';
+  group.add(casingMesh);
 
   const terminalGeo = getPooledGeometry(
     'item:energy_cell:terminal',
@@ -469,15 +507,6 @@ function buildEnergyCellParts(group, id, row, col) {
   terminal.position.y = 0.26;
   terminal.name = 'energy-cell-terminal';
   group.add(terminal);
-
-  const ribGeo = getPooledGeometry(
-    'item:energy_cell:rib',
-    () => new THREE.TorusGeometry(0.165, 0.018, 6, 6)
-  );
-  const midRib = new THREE.Mesh(ribGeo, casingMat);
-  midRib.rotation.x = Math.PI / 2;
-  midRib.name = 'energy-cell-center-rib';
-  group.add(midRib);
 
   const haloGeo = getPooledGeometry(
     'item:halo',
@@ -544,13 +573,17 @@ function buildEchoRevealParts(group, id, row, col) {
     'item:echo_reveal:core',
     () => new THREE.SphereGeometry(0.11, 14, 12)
   );
-  const coreMat = new THREE.MeshStandardMaterial({
-    color: 0xe0f2fe,
-    emissive: COLLECTIBLE_PALETTE.echoPulsePrimary,
-    emissiveIntensity: 0.95,
-    roughness: 0.1,
-    metalness: 0.2,
-  });
+  const coreMat = getPooledMaterial(
+    'item:echo_reveal:core',
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: 0xe0f2fe,
+        emissive: COLLECTIBLE_PALETTE.echoPulsePrimary,
+        emissiveIntensity: 0.95,
+        roughness: 0.1,
+        metalness: 0.2,
+      })
+  );
   const coreMesh = new THREE.Mesh(coreGeo, coreMat);
   coreMesh.name = 'echo-reveal-eye';
   group.add(coreMesh);
@@ -617,9 +650,14 @@ function buildTimeFragmentParts(group, id, row, col) {
   gearMesh.name = 'time-fragment-chronos-ring';
   group.add(gearMesh);
 
-  const glassConeGeo = getPooledGeometry(
-    'item:time_fragment:cone',
-    () => new THREE.ConeGeometry(0.12, 0.22, 6)
+  const hourglassGeo = getPooledGeometry('item:time_fragment:hourglass-merged', () =>
+    mergeIndexedGeometries(
+      [
+        bakeGeo(new THREE.ConeGeometry(0.12, 0.22, 6), [0, 0.11, 0]),
+        bakeGeo(new THREE.ConeGeometry(0.12, 0.22, 6), [0, -0.11, 0], [Math.PI, 0, 0]),
+      ],
+      { includeVertexColors: false, disposeInputs: true }
+    )
   );
   const glassMat = getPooledMaterial(
     'item:time_fragment:glass',
@@ -634,26 +672,25 @@ function buildTimeFragmentParts(group, id, row, col) {
         opacity: 0.85,
       })
   );
-  const topHourglass = new THREE.Mesh(glassConeGeo, glassMat);
-  topHourglass.position.y = 0.11;
-  topHourglass.name = 'time-fragment-glass-top';
-  const bottomHourglass = new THREE.Mesh(glassConeGeo, glassMat);
-  bottomHourglass.position.y = -0.11;
-  bottomHourglass.rotation.x = Math.PI;
-  bottomHourglass.name = 'time-fragment-glass-bottom';
-  group.add(topHourglass, bottomHourglass);
+  const hourglassMesh = new THREE.Mesh(hourglassGeo, glassMat);
+  hourglassMesh.name = 'time-fragment-hourglass';
+  group.add(hourglassMesh);
 
   const coreGeo = getPooledGeometry(
     'item:time_fragment:core',
     () => new THREE.OctahedronGeometry(0.09, 0)
   );
-  const coreMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    emissive: COLLECTIBLE_PALETTE.timePrimary,
-    emissiveIntensity: 0.95,
-    roughness: 0.1,
-    metalness: 0.2,
-  });
+  const coreMat = getPooledMaterial(
+    'item:time_fragment:core',
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        emissive: COLLECTIBLE_PALETTE.timePrimary,
+        emissiveIntensity: 0.95,
+        roughness: 0.1,
+        metalness: 0.2,
+      })
+  );
   const coreMesh = new THREE.Mesh(coreGeo, coreMat);
   coreMesh.name = 'time-fragment-temporal-core';
   group.add(coreMesh);
@@ -722,13 +759,17 @@ function buildWatchersEyeParts(group, id, row, col) {
     'item:watchers_eye:pupil',
     () => new THREE.OctahedronGeometry(0.13, 0)
   );
-  const pupilMat = new THREE.MeshStandardMaterial({
-    color: 0xf3e8ff,
-    emissive: COLLECTIBLE_PALETTE.watchersPrimary,
-    emissiveIntensity: 0.98,
-    roughness: 0.08,
-    metalness: 0.3,
-  });
+  const pupilMat = getPooledMaterial(
+    'item:watchers_eye:core',
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: 0xf3e8ff,
+        emissive: COLLECTIBLE_PALETTE.watchersPrimary,
+        emissiveIntensity: 0.98,
+        roughness: 0.08,
+        metalness: 0.3,
+      })
+  );
   const pupilMesh = new THREE.Mesh(pupilGeo, pupilMat);
   pupilMesh.name = 'watchers-eye-pupil';
   group.add(pupilMesh);
@@ -780,13 +821,17 @@ function buildEchoPulseParts(group, id, row, col) {
     'item:echo_pulse:sphere',
     () => new THREE.SphereGeometry(0.14, 16, 14)
   );
-  const sphereMat = new THREE.MeshStandardMaterial({
-    color: 0xe0f2fe,
-    emissive: COLLECTIBLE_PALETTE.echoPulsePrimary,
-    emissiveIntensity: 0.95,
-    roughness: 0.12,
-    metalness: 0.25,
-  });
+  const sphereMat = getPooledMaterial(
+    'item:echo_pulse:core',
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: 0xe0f2fe,
+        emissive: COLLECTIBLE_PALETTE.echoPulsePrimary,
+        emissiveIntensity: 0.95,
+        roughness: 0.12,
+        metalness: 0.25,
+      })
+  );
   const coreMesh = new THREE.Mesh(sphereGeo, sphereMat);
   coreMesh.name = 'echo-pulse-core';
   group.add(coreMesh);
@@ -849,57 +894,50 @@ function buildSpiritLanternParts(group, id, row, col) {
         metalness: 0.85,
       })
   );
-  const baseTrayGeo = getPooledGeometry(
-    'item:spirit_lantern:base',
-    () => new THREE.CylinderGeometry(0.16, 0.18, 0.06, 6)
-  );
-  const baseTray = new THREE.Mesh(baseTrayGeo, cageMat);
-  baseTray.position.y = -0.16;
-  baseTray.name = 'spirit-lantern-base';
-  group.add(baseTray);
-
-  const roofGeo = getPooledGeometry(
-    'item:spirit_lantern:roof',
-    () => new THREE.ConeGeometry(0.18, 0.14, 6)
-  );
-  const roofMesh = new THREE.Mesh(roofGeo, cageMat);
-  roofMesh.position.y = 0.18;
-  roofMesh.name = 'spirit-lantern-roof';
-  group.add(roofMesh);
-
-  const strutGeo = getPooledGeometry(
-    'item:spirit_lantern:strut',
-    () => new THREE.CylinderGeometry(0.015, 0.015, 0.28, 6)
-  );
-  for (let i = 0; i < 4; i += 1) {
-    const angle = (i / 4) * Math.PI * 2;
-    const strut = new THREE.Mesh(strutGeo, cageMat);
-    strut.position.set(Math.cos(angle) * 0.13, 0.01, Math.sin(angle) * 0.13);
-    strut.name = `spirit-lantern-strut-${i}`;
-    group.add(strut);
-  }
-
-  const ringHandleGeo = getPooledGeometry(
-    'item:spirit_lantern:handle',
-    () => new THREE.TorusGeometry(0.065, 0.016, 6, 12)
-  );
-  const handle = new THREE.Mesh(ringHandleGeo, cageMat);
-  handle.position.y = 0.28;
-  handle.rotation.x = Math.PI / 2;
-  handle.name = 'spirit-lantern-handle';
-  group.add(handle);
+  const cageGeo = getPooledGeometry('item:spirit_lantern:cage-merged', () => {
+    const parts = [
+      bakeGeo(new THREE.CylinderGeometry(0.16, 0.18, 0.06, 6), [0, -0.16, 0]),
+      bakeGeo(new THREE.ConeGeometry(0.18, 0.14, 6), [0, 0.18, 0]),
+      bakeGeo(
+        new THREE.TorusGeometry(0.065, 0.016, 6, 12),
+        [0, 0.28, 0],
+        [Math.PI / 2, 0, 0]
+      ),
+    ];
+    for (let i = 0; i < 4; i += 1) {
+      const angle = (i / 4) * Math.PI * 2;
+      parts.push(
+        bakeGeo(new THREE.CylinderGeometry(0.015, 0.015, 0.28, 6), [
+          Math.cos(angle) * 0.13,
+          0.01,
+          Math.sin(angle) * 0.13,
+        ])
+      );
+    }
+    return mergeIndexedGeometries(parts, {
+      includeVertexColors: false,
+      disposeInputs: true,
+    });
+  });
+  const cageMesh = new THREE.Mesh(cageGeo, cageMat);
+  cageMesh.name = 'spirit-lantern-cage';
+  group.add(cageMesh);
 
   const emberGeo = getPooledGeometry(
     'item:spirit_lantern:ember',
     () => new THREE.OctahedronGeometry(0.095, 0)
   );
-  const emberMat = new THREE.MeshStandardMaterial({
-    color: 0xfef08a,
-    emissive: COLLECTIBLE_PALETTE.spiritLanternPrimary,
-    emissiveIntensity: 0.98,
-    roughness: 0.1,
-    metalness: 0.25,
-  });
+  const emberMat = getPooledMaterial(
+    'item:spirit_lantern:core',
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: 0xfef08a,
+        emissive: COLLECTIBLE_PALETTE.spiritLanternPrimary,
+        emissiveIntensity: 0.98,
+        roughness: 0.1,
+        metalness: 0.25,
+      })
+  );
   const coreMesh = new THREE.Mesh(emberGeo, emberMat);
   coreMesh.position.y = 0.01;
   coreMesh.name = 'spirit-lantern-ember';
@@ -989,13 +1027,17 @@ function buildFlareAmmoParts(group, id, row, col) {
         metalness: 0.86,
       })
   );
-  const phosphorMat = new THREE.MeshStandardMaterial({
-    color: COLLECTIBLE_PALETTE.flareAmmoEmber,
-    emissive: 0xd9480f,
-    emissiveIntensity: 0.58,
-    roughness: 0.28,
-    metalness: 0.22,
-  });
+  const phosphorMat = getPooledMaterial(
+    'item:flare_ammo:core',
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: COLLECTIBLE_PALETTE.flareAmmoEmber,
+        emissive: 0xd9480f,
+        emissiveIntensity: 0.58,
+        roughness: 0.28,
+        metalness: 0.22,
+      })
+  );
 
   const trayGeo = getPooledGeometry(
     'item:flare_ammo:tray',
@@ -1006,74 +1048,86 @@ function buildFlareAmmoParts(group, id, row, col) {
   trayMesh.name = 'flare-ammo-tray';
   carrierGroup.add(trayMesh);
 
-  const railGeo = getPooledGeometry(
-    'item:flare_ammo:rail',
-    () => new THREE.BoxGeometry(0.032, 0.11, 0.23)
-  );
-  const railLeft = new THREE.Mesh(railGeo, trimMat);
-  railLeft.position.set(-0.132, -0.055, 0);
-  railLeft.name = 'flare-ammo-rail-left';
-  const railRight = new THREE.Mesh(railGeo, trimMat);
-  railRight.position.set(0.132, -0.055, 0);
-  railRight.name = 'flare-ammo-rail-right';
-  carrierGroup.add(railLeft, railRight);
-
-  const strapGeo = getPooledGeometry(
-    'item:flare_ammo:strap',
-    () => new THREE.BoxGeometry(0.29, 0.024, 0.052)
-  );
-  const strapMesh = new THREE.Mesh(strapGeo, trimMat);
-  strapMesh.position.set(0, 0.04, 0);
-  strapMesh.name = 'flare-ammo-strap';
-  carrierGroup.add(strapMesh);
-
-  const shellGeo = getPooledGeometry(
-    'item:flare_ammo:shell',
-    () => new THREE.CylinderGeometry(0.052, 0.052, 0.29, 14)
-  );
-  const brassHeadGeo = getPooledGeometry(
-    'item:flare_ammo:brass_head',
-    () => new THREE.CylinderGeometry(0.056, 0.058, 0.072, 14)
-  );
-  const crimpCapGeo = getPooledGeometry(
-    'item:flare_ammo:crimp_cap',
-    () => new THREE.CylinderGeometry(0.048, 0.053, 0.032, 14)
-  );
-  const phosphorBandGeo = getPooledGeometry(
-    'item:flare_ammo:phosphor_band',
-    () => new THREE.CylinderGeometry(0.0545, 0.0545, 0.036, 14)
-  );
-
-  let primaryTipMesh = null;
   const shellOffsets = [-0.062, 0.062];
-  for (let i = 0; i < shellOffsets.length; i += 1) {
-    const shellAssembly = new THREE.Group();
-    shellAssembly.name = `flare-ammo-shell-${i}`;
-    shellAssembly.position.set(shellOffsets[i], 0.025, 0);
-    shellAssembly.rotation.x = Math.PI / 2;
 
-    const body = new THREE.Mesh(shellGeo, casingMat);
-    body.name = `flare-ammo-shell-body-${i}`;
-    shellAssembly.add(body);
+  // Merge all trim parts (2 rails + strap + 2 shell crimp caps -> 1 mesh)
+  const trimMergedGeo = getPooledGeometry('item:flare_ammo:trim-merged', () => {
+    const parts = [
+      bakeGeo(new THREE.BoxGeometry(0.032, 0.11, 0.23), [-0.132, -0.055, 0]),
+      bakeGeo(new THREE.BoxGeometry(0.032, 0.11, 0.23), [0.132, -0.055, 0]),
+      bakeGeo(new THREE.BoxGeometry(0.29, 0.024, 0.052), [0, 0.04, 0]),
+    ];
+    for (let i = 0; i < shellOffsets.length; i += 1) {
+      const cap = new THREE.CylinderGeometry(0.048, 0.053, 0.032, 14);
+      cap.translate(0, 0.148, 0);
+      cap.rotateX(Math.PI / 2);
+      cap.translate(shellOffsets[i], 0.025, 0);
+      parts.push(cap);
+    }
+    return mergeIndexedGeometries(parts, {
+      includeVertexColors: false,
+      disposeInputs: true,
+    });
+  });
+  const trimMesh = new THREE.Mesh(trimMergedGeo, trimMat);
+  trimMesh.name = 'flare-ammo-trim';
+  carrierGroup.add(trimMesh);
 
-    const brassHead = new THREE.Mesh(brassHeadGeo, brassMat);
-    brassHead.position.y = -0.118;
-    brassHead.name = `flare-ammo-shell-brass-${i}`;
-    shellAssembly.add(brassHead);
+  // Merge both shell bodies -> 1 mesh
+  const shellsMergedGeo = getPooledGeometry('item:flare_ammo:shells-merged', () => {
+    const parts = [];
+    for (let i = 0; i < shellOffsets.length; i += 1) {
+      const body = new THREE.CylinderGeometry(0.052, 0.052, 0.29, 14);
+      body.rotateX(Math.PI / 2);
+      body.translate(shellOffsets[i], 0.025, 0);
+      parts.push(body);
+    }
+    return mergeIndexedGeometries(parts, {
+      includeVertexColors: false,
+      disposeInputs: true,
+    });
+  });
+  const shellsMesh = new THREE.Mesh(shellsMergedGeo, casingMat);
+  shellsMesh.name = 'flare-ammo-shells';
+  carrierGroup.add(shellsMesh);
 
-    const crimpCap = new THREE.Mesh(crimpCapGeo, trimMat);
-    crimpCap.position.y = 0.148;
-    crimpCap.name = `flare-ammo-shell-cap-${i}`;
-    shellAssembly.add(crimpCap);
+  // Merge both brass heads -> 1 mesh
+  const brassMergedGeo = getPooledGeometry('item:flare_ammo:brass-merged', () => {
+    const parts = [];
+    for (let i = 0; i < shellOffsets.length; i += 1) {
+      const head = new THREE.CylinderGeometry(0.056, 0.058, 0.072, 14);
+      head.translate(0, -0.118, 0);
+      head.rotateX(Math.PI / 2);
+      head.translate(shellOffsets[i], 0.025, 0);
+      parts.push(head);
+    }
+    return mergeIndexedGeometries(parts, {
+      includeVertexColors: false,
+      disposeInputs: true,
+    });
+  });
+  const brassMesh = new THREE.Mesh(brassMergedGeo, brassMat);
+  brassMesh.name = 'flare-ammo-brass';
+  carrierGroup.add(brassMesh);
 
-    const phosphorBand = new THREE.Mesh(phosphorBandGeo, phosphorMat);
-    phosphorBand.position.y = 0.095;
-    phosphorBand.name = `flare-ammo-shell-band-${i}`;
-    shellAssembly.add(phosphorBand);
-
-    if (i === 0) primaryTipMesh = phosphorBand;
-    carrierGroup.add(shellAssembly);
-  }
+  // Merge both glowing phosphor bands -> 1 mesh
+  const phosphorMergedGeo = getPooledGeometry('item:flare_ammo:phosphor-merged', () => {
+    const parts = [];
+    for (let i = 0; i < shellOffsets.length; i += 1) {
+      const band = new THREE.CylinderGeometry(0.0545, 0.0545, 0.036, 14);
+      band.translate(0, 0.095, 0);
+      band.rotateX(Math.PI / 2);
+      band.translate(shellOffsets[i], 0.025, 0);
+      parts.push(band);
+    }
+    return mergeIndexedGeometries(parts, {
+      includeVertexColors: false,
+      disposeInputs: true,
+    });
+  });
+  const primaryTipMesh = new THREE.Mesh(phosphorMergedGeo, phosphorMat);
+  primaryTipMesh.name = 'flare-ammo-phosphor-bands';
+  carrierGroup.add(primaryTipMesh);
 
   group.add(carrierGroup);
 
@@ -1200,13 +1254,17 @@ export function buildCollectibleItemMesh(itemData = {}) {
     `item:${type}:core`,
     () => new THREE.OctahedronGeometry(0.12, 0)
   );
-  const coreMat = new THREE.MeshStandardMaterial({
-    color: coreColor,
-    emissive: coreColor,
-    emissiveIntensity: 0.85,
-    roughness: 0.1,
-    metalness: 0.2,
-  });
+  const coreMat = getPooledMaterial(
+    `item:${type}:core`,
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: coreColor,
+        emissive: coreColor,
+        emissiveIntensity: 0.85,
+        roughness: 0.1,
+        metalness: 0.2,
+      })
+  );
   const coreMesh = new THREE.Mesh(coreGeo, coreMat);
   coreMesh.name = 'item-core';
   group.add(coreMesh);
@@ -1260,22 +1318,27 @@ export function buildEchoMarkerMesh(cell = {}, index = 0, total = 1) {
   const group = new THREE.Group();
   group.name = `echo-marker-${cell.row ?? 0}-${cell.col ?? 0}`;
 
+  const roleKey = isGoal ? 'goal' : 'step';
   const moteGeo = getPooledGeometry(
-    'echo:mote',
+    `echo:mote:${roleKey}`,
     () => new THREE.SphereGeometry(isGoal ? 0.2 : 0.14, 16, 16)
   );
   const color = isGoal
     ? COLLECTIBLE_PALETTE.echoPathFinal
     : COLLECTIBLE_PALETTE.echoPathStep;
-  const moteMat = new THREE.MeshStandardMaterial({
-    color,
-    emissive: color,
-    emissiveIntensity: isGoal ? 0.95 : 0.75,
-    roughness: 0.15,
-    metalness: 0.2,
-    transparent: true,
-    opacity: 0.9,
-  });
+  const moteMat = getPooledMaterial(
+    `echo:mote:${roleKey}`,
+    () =>
+      new THREE.MeshStandardMaterial({
+        color,
+        emissive: color,
+        emissiveIntensity: isGoal ? 0.95 : 0.75,
+        roughness: 0.15,
+        metalness: 0.2,
+        transparent: true,
+        opacity: 0.9,
+      })
+  );
   const moteMesh = new THREE.Mesh(moteGeo, moteMat);
   moteMesh.position.y = 0.28;
   group.add(moteMesh);
@@ -1284,12 +1347,16 @@ export function buildEchoMarkerMesh(cell = {}, index = 0, total = 1) {
     'echo:ring',
     () => new THREE.RingGeometry(0.25, 0.32, 24)
   );
-  const ringMat = new THREE.MeshBasicMaterial({
-    color,
-    side: THREE.DoubleSide,
-    transparent: true,
-    opacity: 0.85,
-  });
+  const ringMat = getPooledMaterial(
+    `echo:ring:${roleKey}`,
+    () =>
+      new THREE.MeshBasicMaterial({
+        color,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.85,
+      })
+  );
   const ringMesh = new THREE.Mesh(ringGeo, ringMat);
   ringMesh.rotation.x = -Math.PI / 2;
   ringMesh.position.y = 0.05;
@@ -1357,13 +1424,17 @@ export function buildKeycardMesh(keycardData = {}) {
     'keycard:core',
     () => new THREE.OctahedronGeometry(0.145, 0)
   );
-  const coreMat = new THREE.MeshStandardMaterial({
-    color: 0xe0f2fe,
-    emissive: COLLECTIBLE_PALETTE.keycardCore,
-    emissiveIntensity: 0.95,
-    roughness: 0.12,
-    metalness: 0.2,
-  });
+  const coreMat = getPooledMaterial(
+    'keycard:core',
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: 0xe0f2fe,
+        emissive: COLLECTIBLE_PALETTE.keycardCore,
+        emissiveIntensity: 0.95,
+        roughness: 0.12,
+        metalness: 0.2,
+      })
+  );
   const coreMesh = new THREE.Mesh(coreGeo, coreMat);
   coreMesh.scale.set(0.9, 1.15, 0.7);
   coreMesh.position.y = 0.05;

@@ -899,7 +899,7 @@ export const LevelCompleteModal = memo(function LevelCompleteModal({
                 onPress={onAdvanceLevel}
                 testID="victory-next-level-btn"
               >
-                Next Level ({level + 1})
+                {`Next Level (${level + 1})`}
               </Button>
             ) : null}
 

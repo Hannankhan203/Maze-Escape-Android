@@ -151,6 +151,7 @@ export class PlayerAnimator {
     this._restLeftLegY = 0;
     this._restRightLegY = 0;
     this._tpReloadSample = {};
+    this._tpWeaponNeedsReset = true;
 
     if (playerGroup) {
       this.initialize(playerGroup, config);
@@ -471,6 +472,16 @@ export class PlayerAnimator {
     const crouchW = this.crouchWeight;
     const interactionArmW = this.interactionArmWeight;
 
+    // When the entire player mesh is hidden (e.g. hiding during TP handoff),
+    // locomotion phase & weights above have already advanced so FirstPersonWeaponRig
+    // bobbing and 3P restoration stay continuous; skip all 16 pivot writes.
+    if (motionState?.skipAllPivots) {
+      return;
+    }
+
+    const skipArms = Boolean(motionState?.skipArms);
+    const skipHeadAndNeck = Boolean(motionState?.skipHeadAndNeck);
+
     const fpEmbodiedActive = Boolean(motionState?.fpEmbodiedActive);
     const activeLeanScale = fpEmbodiedActive
       ? Number.isFinite(motionState?.fpLeanScale)
@@ -505,13 +516,15 @@ export class PlayerAnimator {
       secondaryScale;
     const idleShift = Math.sin(this._idleWeightPhase + 0.6) * secondaryScale;
     const idleMicro = Math.sin(this._idleMicroPhase + 1.4) * secondaryScale;
-    const idleHeadScan =
-      (Math.sin(this._idleScanPhase) * 0.025 +
-        Math.sin(this._idleMicroPhase * 2 + 0.5) * 0.006) *
-      idleWeight *
-      secondaryScale;
-    const idleHeadTilt =
-      (idleShift * 0.012 + idleMicro * 0.004) * idleWeight * secondaryScale;
+    const idleHeadScan = skipHeadAndNeck
+      ? 0
+      : (Math.sin(this._idleScanPhase) * 0.025 +
+          Math.sin(this._idleMicroPhase * 2 + 0.5) * 0.006) *
+        idleWeight *
+        secondaryScale;
+    const idleHeadTilt = skipHeadAndNeck
+      ? 0
+      : (idleShift * 0.012 + idleMicro * 0.004) * idleWeight * secondaryScale;
 
     const pelvis = rig.pelvisPivot;
     const spine = rig.spinePivot || rig.upperBodyPivot;
@@ -780,63 +793,20 @@ export class PlayerAnimator {
       rightAnkle.rotation.z = 0;
     }
 
-    // --- Arm Kinematics (Shoulder -> Elbow -> Wrist) ---
-    const armAmp =
-      lerp(cfg.walkArmSwing, cfg.sprintArmSwing, sprintRatio) * loco * gaitScale;
-    const armForwardBias =
-      cfg.sprintArmBendPitch * this.sprintWeight * gaitScale;
-    const shoulderAbduct =
-      (0.044 * (1 - this.sprintWeight) + 0.084 * this.sprintWeight) * gaitScale;
-    const locoElbowBase =
-      lerp(cfg.walkElbowBaseBend, cfg.sprintElbowBaseBend, sprintRatio) *
-      gaitScale;
-    const locoElbowSwing =
-      lerp(cfg.walkElbowSwingBend, cfg.sprintElbowSwingBend, sprintRatio) *
-      gaitScale;
-    const elbowInwardYaw =
-      (0.045 * this.walkWeight + 0.145 * this.sprintWeight) * gaitScale;
-    const wristInwardRoll = (0.052 + 0.018 * this.sprintWeight) * gaitScale;
-
-    const leftArmSwing = -strideSin;
-    const rightArmSwing = strideSin;
-    const leftArmLag = -Math.sin(leftPhase - 0.22);
-    const rightArmLag = Math.sin(leftPhase - 0.22);
-    const leftWristLag = -Math.sin(leftPhase - 0.38);
-    const rightWristLag = Math.sin(leftPhase - 0.38);
-
+    // --- Arm Kinematics (Shoulder -> Elbow -> Wrist) & 3P Weapon Action Sync ---
     // Weapon telemetry for third-person carry, ADS aim, recoil, and 7-phase reload
     const weaponState = motionState?.weaponState || WEAPON_STATES.EMPTY_HANDS;
     const tpWeaponVisible = Boolean(
       !fpEmbodiedActive && motionState?.tpWeaponActive
     );
-    const weaponTransitionProgress = Number.isFinite(
-      motionState?.weaponTransitionProgress
-    )
-      ? clamp(motionState.weaponTransitionProgress, 0, 1)
-      : 0;
-    let tpDrawBlend = 0;
-    if (tpWeaponVisible) {
-      if (weaponState === WEAPON_STATES.DRAWING) {
-        tpDrawBlend = smoothUnitBell(weaponTransitionProgress);
-      } else if (weaponState === WEAPON_STATES.HOLSTERING) {
-        tpDrawBlend = 1 - smoothUnitBell(weaponTransitionProgress);
-      } else if (
-        weaponState === WEAPON_STATES.READY ||
-        weaponState === WEAPON_STATES.AIMING ||
-        weaponState === WEAPON_STATES.RELOADING
-      ) {
-        tpDrawBlend = 1;
-      }
-    }
-    const weaponAimWeight = tpWeaponVisible
-      ? clamp(
-          Number.isFinite(motionState?.weaponAimWeight)
-            ? motionState.weaponAimWeight
-            : 0,
-          0,
-          1
-        )
-      : 0;
+    const chamberLoaded =
+      typeof motionState?.chamberLoaded === 'boolean'
+        ? motionState.chamberLoaded
+        : true;
+    const isTpReloading =
+      tpWeaponVisible &&
+      (weaponState === WEAPON_STATES.RELOADING ||
+        Boolean(motionState?.weaponReloading));
     const weaponRecoilWeight = tpWeaponVisible
       ? clamp(
           Number.isFinite(motionState?.weaponRecoilWeight)
@@ -846,17 +816,7 @@ export class PlayerAnimator {
           1
         )
       : 0;
-    const tpLookPitch = Number.isFinite(motionState?.weaponLookPitch)
-      ? clamp(motionState.weaponLookPitch, -0.85, 0.85)
-      : 0;
-    const chamberLoaded =
-      typeof motionState?.chamberLoaded === 'boolean'
-        ? motionState.chamberLoaded
-        : true;
-    const isTpReloading =
-      tpWeaponVisible &&
-      (weaponState === WEAPON_STATES.RELOADING ||
-        Boolean(motionState?.weaponReloading));
+
     let tpReloadSample = null;
     if (isTpReloading) {
       const reloadProgress = Number.isFinite(motionState?.weaponReloadProgress)
@@ -874,232 +834,302 @@ export class PlayerAnimator {
             : 0,
           0
         );
+        this._tpWeaponNeedsReset = true;
       }
-    } else if (rig.flareGun && !rig.flareGun.isDisposed) {
+    } else if (tpWeaponVisible) {
+      if (rig.flareGun && !rig.flareGun.isDisposed) {
+        rig.flareGun.resetReloadVisuals(chamberLoaded);
+        const triggerPull = clamp(weaponRecoilWeight * 1.4, 0, 1);
+        const hammerCock = chamberLoaded
+          ? (1 - clamp(weaponRecoilWeight * 1.6, 0, 1)) * 0.65
+          : 0;
+        rig.flareGun.setActionState(hammerCock, triggerPull);
+        this._tpWeaponNeedsReset = true;
+      }
+    } else if (
+      this._tpWeaponNeedsReset &&
+      rig.flareGun &&
+      !rig.flareGun.isDisposed
+    ) {
+      // Reset hidden 3P weapon once on transition instead of every frame in 1P
       rig.flareGun.resetReloadVisuals(chamberLoaded);
-      const triggerPull = clamp(weaponRecoilWeight * 1.4, 0, 1);
-      const hammerCock = chamberLoaded
-        ? (1 - clamp(weaponRecoilWeight * 1.6, 0, 1)) * 0.65
-        : 0;
-      rig.flareGun.setActionState(hammerCock, triggerPull);
+      rig.flareGun.setActionState(0, 0);
+      this._tpWeaponNeedsReset = false;
     }
 
-    const tpReloadEnv =
-      tpReloadSample && Number.isFinite(tpReloadSample.reloadEnvelope)
-        ? clamp(tpReloadSample.reloadEnvelope, 0, 1)
+    if (!skipArms) {
+      const armAmp =
+        lerp(cfg.walkArmSwing, cfg.sprintArmSwing, sprintRatio) * loco * gaitScale;
+      const armForwardBias =
+        cfg.sprintArmBendPitch * this.sprintWeight * gaitScale;
+      const shoulderAbduct =
+        (0.044 * (1 - this.sprintWeight) + 0.084 * this.sprintWeight) * gaitScale;
+      const locoElbowBase =
+        lerp(cfg.walkElbowBaseBend, cfg.sprintElbowBaseBend, sprintRatio) *
+        gaitScale;
+      const locoElbowSwing =
+        lerp(cfg.walkElbowSwingBend, cfg.sprintElbowSwingBend, sprintRatio) *
+        gaitScale;
+      const elbowInwardYaw =
+        (0.045 * this.walkWeight + 0.145 * this.sprintWeight) * gaitScale;
+      const wristInwardRoll = (0.052 + 0.018 * this.sprintWeight) * gaitScale;
+
+      const leftArmSwing = -strideSin;
+      const rightArmSwing = strideSin;
+      const leftArmLag = -Math.sin(leftPhase - 0.22);
+      const rightArmLag = Math.sin(leftPhase - 0.22);
+      const leftWristLag = -Math.sin(leftPhase - 0.38);
+      const rightWristLag = Math.sin(leftPhase - 0.38);
+
+      const weaponTransitionProgress = Number.isFinite(
+        motionState?.weaponTransitionProgress
+      )
+        ? clamp(motionState.weaponTransitionProgress, 0, 1)
+        : 0;
+      let tpDrawBlend = 0;
+      if (tpWeaponVisible) {
+        if (weaponState === WEAPON_STATES.DRAWING) {
+          tpDrawBlend = smoothUnitBell(weaponTransitionProgress);
+        } else if (weaponState === WEAPON_STATES.HOLSTERING) {
+          tpDrawBlend = 1 - smoothUnitBell(weaponTransitionProgress);
+        } else if (
+          weaponState === WEAPON_STATES.READY ||
+          weaponState === WEAPON_STATES.AIMING ||
+          weaponState === WEAPON_STATES.RELOADING
+        ) {
+          tpDrawBlend = 1;
+        }
+      }
+      const weaponAimWeight = tpWeaponVisible
+        ? clamp(
+            Number.isFinite(motionState?.weaponAimWeight)
+              ? motionState.weaponAimWeight
+              : 0,
+            0,
+            1
+          )
+        : 0;
+      const tpLookPitch = Number.isFinite(motionState?.weaponLookPitch)
+        ? clamp(motionState.weaponLookPitch, -0.85, 0.85)
         : 0;
 
-    // Base locomotion arm angles
-    let lShoulderX =
-      (leftArmSwing * armAmp * 1.02 +
-        armForwardBias +
-        (idleBreathChest * cfg.idleArmSway + idleMicro * 0.005) * idleWeight) ||
-      0;
-    let lShoulderY =
-      ((-Math.max(0, leftArmSwing) * (0.045 + 0.065 * sprintRatio) +
-        spineTwist * 0.18) *
-        loco) ||
-      0;
-    let lShoulderZ =
-      -(
-        shoulderAbduct +
-        idleBreathChest * 0.006 * idleWeight +
-        doubleBounce * 0.008 * loco * secondaryScale
-      ) || 0;
+      const tpReloadEnv =
+        tpReloadSample && Number.isFinite(tpReloadSample.reloadEnvelope)
+          ? clamp(tpReloadSample.reloadEnvelope, 0, 1)
+          : 0;
 
-    const leftIdleElbow =
-      cfg.idleElbowBend * secondaryScale +
-      0.024 * secondaryScale +
-      idleBreathChest * 0.017;
-    const leftLocoElbow = clamp(
-      locoElbowBase + locoElbowSwing * leftArmLag,
-      0.1,
-      1.75
-    );
-    let lElbowX = lerp(leftIdleElbow, leftLocoElbow, loco) || 0;
-    let lElbowY = -elbowInwardYaw * loco;
+      // Base locomotion arm angles
+      let lShoulderX =
+        (leftArmSwing * armAmp * 1.02 +
+          armForwardBias +
+          (idleBreathChest * cfg.idleArmSway + idleMicro * 0.005) * idleWeight) ||
+        0;
+      let lShoulderY =
+        ((-Math.max(0, leftArmSwing) * (0.045 + 0.065 * sprintRatio) +
+          spineTwist * 0.18) *
+          loco) ||
+        0;
+      let lShoulderZ =
+        -(
+          shoulderAbduct +
+          idleBreathChest * 0.006 * idleWeight +
+          doubleBounce * 0.008 * loco * secondaryScale
+        ) || 0;
 
-    const leftIdleWrist = (-0.044 + idleBreathChest * 0.015) * secondaryScale;
-    const leftLocoWrist = lerp(
-      -0.038 - leftWristLag * 0.095,
-      0.042 - leftWristLag * 0.06,
-      sprintRatio
-    );
-    let lWristX = lerp(leftIdleWrist, leftLocoWrist, loco) || 0;
-    let lWristY = (-leftWristLag * 0.035 * loco) || 0;
-    let lWristZ = (wristInwardRoll + idleMicro * 0.008 * idleWeight) || 0;
-
-    let rShoulderX =
-      (rightArmSwing * armAmp * 0.97 +
-        armForwardBias -
-        (idleBreathChest * (cfg.idleArmSway * 0.9) - idleMicro * 0.004) *
-          idleWeight) ||
-      0;
-    let rShoulderY =
-      ((Math.max(0, rightArmSwing) * (0.045 + 0.065 * sprintRatio) +
-        spineTwist * 0.18) *
-        loco) ||
-      0;
-    let rShoulderZ =
-      (shoulderAbduct +
-        idleBreathChest * 0.006 * idleWeight +
-        doubleBounce * 0.008 * loco * secondaryScale) ||
-      0;
-
-    const rightIdleElbow =
-      cfg.idleElbowBend * secondaryScale -
-      0.016 * secondaryScale -
-      idleBreathChest * 0.013;
-    const rightLocoElbow = clamp(
-      locoElbowBase + locoElbowSwing * rightArmLag,
-      0.1,
-      1.75
-    );
-    let rElbowX = lerp(rightIdleElbow, rightLocoElbow, loco) || 0;
-    let rElbowY = elbowInwardYaw * loco;
-
-    const rightIdleWrist = (-0.036 - idleBreathChest * 0.013) * secondaryScale;
-    const rightLocoWrist = lerp(
-      -0.038 - rightWristLag * 0.095,
-      0.042 - rightWristLag * 0.06,
-      sprintRatio
-    );
-    let rWristX = lerp(rightIdleWrist, rightLocoWrist, loco) || 0;
-    let rWristY = (rightWristLag * 0.035 * loco) || 0;
-    let rWristZ = (-wristInwardRoll + idleMicro * 0.006 * idleWeight) || 0;
-
-    // Third-person weapon overlay: ready carry, ADS two-hand aim, firing recoil, 7-phase reload
-    if (tpDrawBlend > 1e-4) {
-      const recoilScale = this.reducedMotion ? 0.45 : 1.0;
-      const recoilPitch = weaponRecoilWeight * 0.28 * recoilScale;
-
-      let wRShoulderX = lerp(0.56, 1.38 + tpLookPitch * 0.92, weaponAimWeight) + recoilPitch;
-      let wRShoulderY = lerp(-0.1, -0.18, weaponAimWeight);
-      let wRShoulderZ = lerp(0.14, 0.08, weaponAimWeight);
-      let wRElbowX = lerp(0.92, 0.28, weaponAimWeight) + weaponRecoilWeight * 0.18 * recoilScale;
-      let wRElbowY = lerp(0.12, 0.06, weaponAimWeight);
-      let wRWristX = lerp(-0.26, -0.14, weaponAimWeight) + weaponRecoilWeight * 0.12 * recoilScale;
-      const wRWristY = 0;
-      let wRWristZ = lerp(-0.08, -0.02, weaponAimWeight);
-
-      if (tpReloadEnv > 1e-4 && tpReloadSample) {
-        const bOpen = tpReloadSample.barrelBreak || 0;
-        const lockSnap = tpReloadSample.lockSnap || 0;
-        wRShoulderX = lerp(wRShoulderX, 0.88 - bOpen * 0.06 + lockSnap * 0.1, tpReloadEnv);
-        wRShoulderY = lerp(wRShoulderY, 0.26, tpReloadEnv);
-        wRShoulderZ = lerp(wRShoulderZ, -0.14, tpReloadEnv);
-        wRElbowX = lerp(wRElbowX, 1.24, tpReloadEnv);
-        wRElbowY = lerp(wRElbowY, 0.24, tpReloadEnv);
-        wRWristX = lerp(wRWristX, -0.22 + lockSnap * 0.14, tpReloadEnv);
-        wRWristZ = lerp(wRWristZ, 0.28, tpReloadEnv);
-      }
-
-      rShoulderX = lerp(rShoulderX, wRShoulderX, tpDrawBlend);
-      rShoulderY = lerp(rShoulderY, wRShoulderY, tpDrawBlend);
-      rShoulderZ = lerp(rShoulderZ, wRShoulderZ, tpDrawBlend);
-      rElbowX = lerp(rElbowX, wRElbowX, tpDrawBlend);
-      rElbowY = lerp(rElbowY, wRElbowY, tpDrawBlend);
-      rWristX = lerp(rWristX, wRWristX, tpDrawBlend);
-      rWristY = lerp(rWristY, wRWristY, tpDrawBlend);
-      rWristZ = lerp(rWristZ, wRWristZ, tpDrawBlend);
-
-      const leftSupportBlend = clamp(
-        tpDrawBlend * Math.max(weaponAimWeight * 0.95, tpReloadEnv),
-        0,
-        1
+      const leftIdleElbow =
+        cfg.idleElbowBend * secondaryScale +
+        0.024 * secondaryScale +
+        idleBreathChest * 0.017;
+      const leftLocoElbow = clamp(
+        locoElbowBase + locoElbowSwing * leftArmLag,
+        0.1,
+        1.75
       );
-      if (leftSupportBlend > 1e-4) {
-        let wLShoulderX = 1.12 + tpLookPitch * 0.72 + recoilPitch * 0.65;
-        let wLShoulderY = 0.42;
-        let wLShoulderZ = -0.16;
-        let wLElbowX = 0.92;
-        let wLElbowY = -0.18;
-        let wLWristX = -0.12;
-        let wLWristZ = 0.26;
+      let lElbowX = lerp(leftIdleElbow, leftLocoElbow, loco) || 0;
+      let lElbowY = -elbowInwardYaw * loco;
+
+      const leftIdleWrist = (-0.044 + idleBreathChest * 0.015) * secondaryScale;
+      const leftLocoWrist = lerp(
+        -0.038 - leftWristLag * 0.095,
+        0.042 - leftWristLag * 0.06,
+        sprintRatio
+      );
+      let lWristX = lerp(leftIdleWrist, leftLocoWrist, loco) || 0;
+      let lWristY = (-leftWristLag * 0.035 * loco) || 0;
+      let lWristZ = (wristInwardRoll + idleMicro * 0.008 * idleWeight) || 0;
+
+      let rShoulderX =
+        (rightArmSwing * armAmp * 0.97 +
+          armForwardBias -
+          (idleBreathChest * (cfg.idleArmSway * 0.9) - idleMicro * 0.004) *
+            idleWeight) ||
+        0;
+      let rShoulderY =
+        ((Math.max(0, rightArmSwing) * (0.045 + 0.065 * sprintRatio) +
+          spineTwist * 0.18) *
+          loco) ||
+        0;
+      let rShoulderZ =
+        (shoulderAbduct +
+          idleBreathChest * 0.006 * idleWeight +
+          doubleBounce * 0.008 * loco * secondaryScale) ||
+        0;
+
+      const rightIdleElbow =
+        cfg.idleElbowBend * secondaryScale -
+        0.016 * secondaryScale -
+        idleBreathChest * 0.013;
+      const rightLocoElbow = clamp(
+        locoElbowBase + locoElbowSwing * rightArmLag,
+        0.1,
+        1.75
+      );
+      let rElbowX = lerp(rightIdleElbow, rightLocoElbow, loco) || 0;
+      let rElbowY = elbowInwardYaw * loco;
+
+      const rightIdleWrist = (-0.036 - idleBreathChest * 0.013) * secondaryScale;
+      const rightLocoWrist = lerp(
+        -0.038 - rightWristLag * 0.095,
+        0.042 - rightWristLag * 0.06,
+        sprintRatio
+      );
+      let rWristX = lerp(rightIdleWrist, rightLocoWrist, loco) || 0;
+      let rWristY = (rightWristLag * 0.035 * loco) || 0;
+      let rWristZ = (-wristInwardRoll + idleMicro * 0.006 * idleWeight) || 0;
+
+      // Third-person weapon overlay: ready carry, ADS two-hand aim, firing recoil, 7-phase reload
+      if (tpDrawBlend > 1e-4) {
+        const recoilScale = this.reducedMotion ? 0.45 : 1.0;
+        const recoilPitch = weaponRecoilWeight * 0.28 * recoilScale;
+
+        let wRShoulderX = lerp(0.56, 1.38 + tpLookPitch * 0.92, weaponAimWeight) + recoilPitch;
+        let wRShoulderY = lerp(-0.1, -0.18, weaponAimWeight);
+        let wRShoulderZ = lerp(0.14, 0.08, weaponAimWeight);
+        let wRElbowX = lerp(0.92, 0.28, weaponAimWeight) + weaponRecoilWeight * 0.18 * recoilScale;
+        let wRElbowY = lerp(0.12, 0.06, weaponAimWeight);
+        let wRWristX = lerp(-0.26, -0.14, weaponAimWeight) + weaponRecoilWeight * 0.12 * recoilScale;
+        const wRWristY = 0;
+        let wRWristZ = lerp(-0.08, -0.02, weaponAimWeight);
 
         if (tpReloadEnv > 1e-4 && tpReloadSample) {
-          const t = tpReloadSample.progress || 0;
-          const pouchDip = t >= 0.44 && t < 0.58 ? Math.sin(((t - 0.44) / 0.14) * Math.PI) : 0;
-          const breechPush = t >= 0.58 && t < 0.72 ? Math.sin(((t - 0.58) / 0.14) * Math.PI) : 0;
-          wLShoulderX = lerp(wLShoulderX, 0.86 - pouchDip * 0.45 + breechPush * 0.18, tpReloadEnv);
-          wLShoulderY = lerp(wLShoulderY, 0.48 - pouchDip * 0.18, tpReloadEnv);
-          wLShoulderZ = lerp(wLShoulderZ, -0.12 - pouchDip * 0.14, tpReloadEnv);
-          wLElbowX = lerp(wLElbowX, 1.32 - pouchDip * 0.32 + breechPush * 0.15, tpReloadEnv);
-          wLElbowY = lerp(wLElbowY, -0.28, tpReloadEnv);
-          wLWristX = lerp(wLWristX, 0.08 - pouchDip * 0.25, tpReloadEnv);
-          wLWristZ = lerp(wLWristZ, 0.42, tpReloadEnv);
+          const bOpen = tpReloadSample.barrelBreak || 0;
+          const lockSnap = tpReloadSample.lockSnap || 0;
+          wRShoulderX = lerp(wRShoulderX, 0.88 - bOpen * 0.06 + lockSnap * 0.1, tpReloadEnv);
+          wRShoulderY = lerp(wRShoulderY, 0.26, tpReloadEnv);
+          wRShoulderZ = lerp(wRShoulderZ, -0.14, tpReloadEnv);
+          wRElbowX = lerp(wRElbowX, 1.24, tpReloadEnv);
+          wRElbowY = lerp(wRElbowY, 0.24, tpReloadEnv);
+          wRWristX = lerp(wRWristX, -0.22 + lockSnap * 0.14, tpReloadEnv);
+          wRWristZ = lerp(wRWristZ, 0.28, tpReloadEnv);
         }
 
-        lShoulderX = lerp(lShoulderX, wLShoulderX, leftSupportBlend);
-        lShoulderY = lerp(lShoulderY, wLShoulderY, leftSupportBlend);
-        lShoulderZ = lerp(lShoulderZ, wLShoulderZ, leftSupportBlend);
-        lElbowX = lerp(lElbowX, wLElbowX, leftSupportBlend);
-        lElbowY = lerp(lElbowY, wLElbowY, leftSupportBlend);
-        lWristX = lerp(lWristX, wLWristX, leftSupportBlend);
-        lWristZ = lerp(lWristZ, wLWristZ, leftSupportBlend);
+        rShoulderX = lerp(rShoulderX, wRShoulderX, tpDrawBlend);
+        rShoulderY = lerp(rShoulderY, wRShoulderY, tpDrawBlend);
+        rShoulderZ = lerp(rShoulderZ, wRShoulderZ, tpDrawBlend);
+        rElbowX = lerp(rElbowX, wRElbowX, tpDrawBlend);
+        rElbowY = lerp(rElbowY, wRElbowY, tpDrawBlend);
+        rWristX = lerp(rWristX, wRWristX, tpDrawBlend);
+        rWristY = lerp(rWristY, wRWristY, tpDrawBlend);
+        rWristZ = lerp(rWristZ, wRWristZ, tpDrawBlend);
+
+        const leftSupportBlend = clamp(
+          tpDrawBlend * Math.max(weaponAimWeight * 0.95, tpReloadEnv),
+          0,
+          1
+        );
+        if (leftSupportBlend > 1e-4) {
+          let wLShoulderX = 1.12 + tpLookPitch * 0.72 + recoilPitch * 0.65;
+          let wLShoulderY = 0.42;
+          let wLShoulderZ = -0.16;
+          let wLElbowX = 0.92;
+          let wLElbowY = -0.18;
+          let wLWristX = -0.12;
+          let wLWristZ = 0.26;
+
+          if (tpReloadEnv > 1e-4 && tpReloadSample) {
+            const t = tpReloadSample.progress || 0;
+            const pouchDip = t >= 0.44 && t < 0.58 ? Math.sin(((t - 0.44) / 0.14) * Math.PI) : 0;
+            const breechPush = t >= 0.58 && t < 0.72 ? Math.sin(((t - 0.58) / 0.14) * Math.PI) : 0;
+            wLShoulderX = lerp(wLShoulderX, 0.86 - pouchDip * 0.45 + breechPush * 0.18, tpReloadEnv);
+            wLShoulderY = lerp(wLShoulderY, 0.48 - pouchDip * 0.18, tpReloadEnv);
+            wLShoulderZ = lerp(wLShoulderZ, -0.12 - pouchDip * 0.14, tpReloadEnv);
+            wLElbowX = lerp(wLElbowX, 1.32 - pouchDip * 0.32 + breechPush * 0.15, tpReloadEnv);
+            wLElbowY = lerp(wLElbowY, -0.28, tpReloadEnv);
+            wLWristX = lerp(wLWristX, 0.08 - pouchDip * 0.25, tpReloadEnv);
+            wLWristZ = lerp(wLWristZ, 0.42, tpReloadEnv);
+          }
+
+          lShoulderX = lerp(lShoulderX, wLShoulderX, leftSupportBlend);
+          lShoulderY = lerp(lShoulderY, wLShoulderY, leftSupportBlend);
+          lShoulderZ = lerp(lShoulderZ, wLShoulderZ, leftSupportBlend);
+          lElbowX = lerp(lElbowX, wLElbowX, leftSupportBlend);
+          lElbowY = lerp(lElbowY, wLElbowY, leftSupportBlend);
+          lWristX = lerp(lWristX, wLWristX, leftSupportBlend);
+          lWristZ = lerp(lWristZ, wLWristZ, leftSupportBlend);
+        }
       }
-    }
 
-    // World-space interaction arm pose (FP_INTERACTION_ARMS / hazard handling when no TP weapon out)
-    if (interactionArmW > 1e-4 && tpDrawBlend <= 1e-4) {
-      const workWave =
-        (Math.sin(this.idlePhase * 1.45) * 0.045) *
-        (this.reducedMotion ? 0 : 1);
-      lShoulderX = lerp(lShoulderX, 1.04 + workWave, interactionArmW);
-      lShoulderY = lerp(lShoulderY, 0.22, interactionArmW);
-      lShoulderZ = lerp(lShoulderZ, -0.06, interactionArmW);
-      lElbowX = lerp(lElbowX, 0.56 - workWave * 0.5, interactionArmW);
-      lElbowY = lerp(lElbowY, -0.14, interactionArmW);
-      lWristX = lerp(lWristX, -0.1, interactionArmW);
-      lWristZ = lerp(lWristZ, 0.22, interactionArmW);
+      // World-space interaction arm pose (FP_INTERACTION_ARMS / hazard handling when no TP weapon out)
+      if (interactionArmW > 1e-4 && tpDrawBlend <= 1e-4) {
+        const workWave =
+          (Math.sin(this.idlePhase * 1.45) * 0.045) *
+          (this.reducedMotion ? 0 : 1);
+        lShoulderX = lerp(lShoulderX, 1.04 + workWave, interactionArmW);
+        lShoulderY = lerp(lShoulderY, 0.22, interactionArmW);
+        lShoulderZ = lerp(lShoulderZ, -0.06, interactionArmW);
+        lElbowX = lerp(lElbowX, 0.56 - workWave * 0.5, interactionArmW);
+        lElbowY = lerp(lElbowY, -0.14, interactionArmW);
+        lWristX = lerp(lWristX, -0.1, interactionArmW);
+        lWristZ = lerp(lWristZ, 0.22, interactionArmW);
 
-      rShoulderX = lerp(rShoulderX, 1.06 - workWave, interactionArmW);
-      rShoulderY = lerp(rShoulderY, -0.22, interactionArmW);
-      rShoulderZ = lerp(rShoulderZ, 0.06, interactionArmW);
-      rElbowX = lerp(rElbowX, 0.54 + workWave * 0.5, interactionArmW);
-      rElbowY = lerp(rElbowY, 0.14, interactionArmW);
-      rWristX = lerp(rWristX, -0.1, interactionArmW);
-      rWristZ = lerp(rWristZ, -0.22, interactionArmW);
-    }
-
-    if (leftShoulder) {
-      if (leftShoulder.position) {
-        leftShoulder.position.x = this._restLeftShoulderX;
-        leftShoulder.position.y = this._restLeftShoulderY;
-        leftShoulder.position.z = 0;
+        rShoulderX = lerp(rShoulderX, 1.06 - workWave, interactionArmW);
+        rShoulderY = lerp(rShoulderY, -0.22, interactionArmW);
+        rShoulderZ = lerp(rShoulderZ, 0.06, interactionArmW);
+        rElbowX = lerp(rElbowX, 0.54 + workWave * 0.5, interactionArmW);
+        rElbowY = lerp(rElbowY, 0.14, interactionArmW);
+        rWristX = lerp(rWristX, -0.1, interactionArmW);
+        rWristZ = lerp(rWristZ, -0.22, interactionArmW);
       }
-      leftShoulder.rotation.x = lShoulderX;
-      leftShoulder.rotation.y = lShoulderY;
-      leftShoulder.rotation.z = lShoulderZ;
-    }
-    if (leftElbow) {
-      leftElbow.rotation.x = lElbowX;
-      leftElbow.rotation.y = lElbowY;
-    }
-    if (leftWrist) {
-      leftWrist.rotation.x = lWristX;
-      leftWrist.rotation.y = lWristY;
-      leftWrist.rotation.z = lWristZ;
-    }
 
-    if (rightShoulder) {
-      if (rightShoulder.position) {
-        rightShoulder.position.x = this._restRightShoulderX;
-        rightShoulder.position.y = this._restRightShoulderY;
-        rightShoulder.position.z = 0;
+      if (leftShoulder) {
+        if (leftShoulder.position) {
+          leftShoulder.position.x = this._restLeftShoulderX;
+          leftShoulder.position.y = this._restLeftShoulderY;
+          leftShoulder.position.z = 0;
+        }
+        leftShoulder.rotation.x = lShoulderX;
+        leftShoulder.rotation.y = lShoulderY;
+        leftShoulder.rotation.z = lShoulderZ;
       }
-      rightShoulder.rotation.x = rShoulderX;
-      rightShoulder.rotation.y = rShoulderY;
-      rightShoulder.rotation.z = rShoulderZ;
-    }
-    if (rightElbow) {
-      rightElbow.rotation.x = rElbowX;
-      rightElbow.rotation.y = rElbowY;
-    }
-    if (rightWrist) {
-      rightWrist.rotation.x = rWristX;
-      rightWrist.rotation.y = rWristY;
-      rightWrist.rotation.z = rWristZ;
+      if (leftElbow) {
+        leftElbow.rotation.x = lElbowX;
+        leftElbow.rotation.y = lElbowY;
+      }
+      if (leftWrist) {
+        leftWrist.rotation.x = lWristX;
+        leftWrist.rotation.y = lWristY;
+        leftWrist.rotation.z = lWristZ;
+      }
+
+      if (rightShoulder) {
+        if (rightShoulder.position) {
+          rightShoulder.position.x = this._restRightShoulderX;
+          rightShoulder.position.y = this._restRightShoulderY;
+          rightShoulder.position.z = 0;
+        }
+        rightShoulder.rotation.x = rShoulderX;
+        rightShoulder.rotation.y = rShoulderY;
+        rightShoulder.rotation.z = rShoulderZ;
+      }
+      if (rightElbow) {
+        rightElbow.rotation.x = rElbowX;
+        rightElbow.rotation.y = rElbowY;
+      }
+      if (rightWrist) {
+        rightWrist.rotation.x = rWristX;
+        rightWrist.rotation.y = rWristY;
+        rightWrist.rotation.z = rWristZ;
+      }
     }
 
     // --- Spine, Neck & Head Stabilization ---
@@ -1115,32 +1145,34 @@ export class PlayerAnimator {
       spine.rotation.z = spineRoll;
     }
 
-    const totalLean = pelvisX + crouchedSpineLean;
-    const totalYaw = pelvisY + locoSpineTwist;
-    const totalRoll = pelvisZ + spineRoll;
-    const fpNeckLookFollow = fpEmbodiedActive ? fpLookYawDelta * 0.25 : 0;
-    const stepNod =
-      doubleBounce * lerp(0.008, 0.012, sprintRatio) * loco * secondaryScale;
+    if (!skipHeadAndNeck) {
+      const totalLean = pelvisX + crouchedSpineLean;
+      const totalYaw = pelvisY + locoSpineTwist;
+      const totalRoll = pelvisZ + spineRoll;
+      const fpNeckLookFollow = fpEmbodiedActive ? fpLookYawDelta * 0.25 : 0;
+      const stepNod =
+        doubleBounce * lerp(0.008, 0.012, sprintRatio) * loco * secondaryScale;
 
-    if (neck) {
-      neck.rotation.x =
-        (-totalLean * 0.42 -
-          idleBreathChest * 0.008 * idleWeight +
-          stepNod * 0.4 +
-          0.05 * crouchW) ||
-        0;
-      neck.rotation.y = (-totalYaw * 0.46 + fpNeckLookFollow) || 0;
-      neck.rotation.z = (-totalRoll * 0.46) || 0;
-    }
-    if (head) {
-      head.rotation.x =
-        (-totalLean * (cfg.headCounterPitchFactor * 0.85) +
-          idleBreathChest * 0.006 * idleWeight +
-          stepNod * 0.6 +
-          0.04 * crouchW) ||
-        0;
-      head.rotation.y = (-totalYaw * 0.46 + idleHeadScan + fpNeckLookFollow) || 0;
-      head.rotation.z = (-totalRoll * 0.46 + idleHeadTilt) || 0;
+      if (neck) {
+        neck.rotation.x =
+          (-totalLean * 0.42 -
+            idleBreathChest * 0.008 * idleWeight +
+            stepNod * 0.4 +
+            0.05 * crouchW) ||
+          0;
+        neck.rotation.y = (-totalYaw * 0.46 + fpNeckLookFollow) || 0;
+        neck.rotation.z = (-totalRoll * 0.46) || 0;
+      }
+      if (head) {
+        head.rotation.x =
+          (-totalLean * (cfg.headCounterPitchFactor * 0.85) +
+            idleBreathChest * 0.006 * idleWeight +
+            stepNod * 0.6 +
+            0.04 * crouchW) ||
+          0;
+        head.rotation.y = (-totalYaw * 0.46 + idleHeadScan + fpNeckLookFollow) || 0;
+        head.rotation.z = (-totalRoll * 0.46 + idleHeadTilt) || 0;
+      }
     }
   }
 

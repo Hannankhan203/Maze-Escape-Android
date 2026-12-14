@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { buildArmSegmentGeometries } from './playerGeometry';
+import { getPooledPlayerArmGeometries } from './playerGeometry';
 import {
   PLAYER_MATERIAL_SPECS,
   getPlayerTextureSet,
@@ -8,6 +8,13 @@ import {
   retainPlayerTexturePreset,
 } from './playerTextures';
 import { DEFAULT_RENDER_QUALITY_PRESET, RENDER_QUALITY_PRESETS } from './renderConfig';
+import {
+  applyMaterialTierToObject3D,
+  createTieredMaterial,
+  disposeMaterialWithTierPeer,
+  getMaterialForQualityTier,
+  isSharedResource,
+} from './sharedResources';
 import { buildFlareGun } from './buildFlareGun';
 import {
   FP_WEAPON_CAMERA_SCALE,
@@ -52,7 +59,9 @@ function getPresetMaterialFlags(qualityPreset) {
 }
 
 function createRigSurfaceMaterial(spec, textureSet, qualityPreset) {
-  const flags = getPresetMaterialFlags(qualityPreset);
+  const preset = resolvePlayerTextureQualityPreset(qualityPreset);
+  const useLambert = preset === 'performance';
+  const flags = getPresetMaterialFlags(preset);
   const texEntry =
     spec.textureKey && textureSet ? textureSet[spec.textureKey] : null;
   const params = {
@@ -63,15 +72,15 @@ function createRigSurfaceMaterial(spec, textureSet, qualityPreset) {
   };
   if (texEntry) {
     params.map = texEntry.map;
-    if (flags.enableBumpMap && (spec.bumpScale || 0) > 0 && texEntry.bumpMap) {
+    if (!useLambert && flags.enableBumpMap && (spec.bumpScale || 0) > 0 && texEntry.bumpMap) {
       params.bumpMap = texEntry.bumpMap;
       params.bumpScale = spec.bumpScale;
     }
-    if (flags.enableRoughnessMap && texEntry.roughnessMap) {
+    if (!useLambert && flags.enableRoughnessMap && texEntry.roughnessMap) {
       params.roughnessMap = texEntry.roughnessMap;
     }
   }
-  const mat = new THREE.MeshStandardMaterial(params);
+  const mat = createTieredMaterial(params, { useLambert });
   mat.userData = {
     ...(mat.userData || {}),
     textureKey: spec.textureKey || null,
@@ -127,20 +136,9 @@ export class FirstPersonWeaponRig {
     this.root.scale.setScalar(FP_WEAPON_CAMERA_SCALE);
     this.root.visible = false;
 
-    // Build exact explorer arm geometries matching buildPlayer.js
-    const rightSegs = buildArmSegmentGeometries(1);
-    const leftSegs = buildArmSegmentGeometries(-1);
-    // Dispose unused upper-arm (& optional hardware) segments immediately
-    rightSegs.upperArm?.dispose?.();
-    rightSegs.hardware?.dispose?.();
-    leftSegs.upperArm?.dispose?.();
-    leftSegs.hardware?.dispose?.();
-    this._ownedGeometries.push(
-      rightSegs.forearm,
-      rightSegs.hand,
-      leftSegs.forearm,
-      leftSegs.hand
-    );
+    // Share exact explorer arm geometries with buildPlayer.js via the shared pool
+    const rightSegs = getPooledPlayerArmGeometries(1);
+    const leftSegs = getPooledPlayerArmGeometries(-1);
 
     // --- Right Arm + Weapon Anchor (wrist-centered) ---
     this.rightArmPivot = new THREE.Group();
@@ -185,6 +183,7 @@ export class FirstPersonWeaponRig {
       castShadow: false,
       receiveShadow: true,
       chamberShellVisible: true,
+      qualityPreset: this._qualityPreset,
     });
     this.flareGun.root.traverse((obj) => {
       if (obj && obj.isMesh) {
@@ -249,20 +248,56 @@ export class FirstPersonWeaponRig {
     this._qualityPreset = nextPreset;
     const textureSet = getPlayerTextureSet({ qualityPreset: nextPreset });
     const flags = getPresetMaterialFlags(nextPreset);
+    const useLambert = nextPreset === 'performance';
+
+    if (this.root) {
+      applyMaterialTierToObject3D(this.root, useLambert);
+    }
+    this._jacketMaterial = getMaterialForQualityTier(
+      this._jacketMaterial,
+      useLambert
+    );
+    this._gloveMaterial = getMaterialForQualityTier(
+      this._gloveMaterial,
+      useLambert
+    );
+    this.flareGun?.syncQualityPreset?.(nextPreset);
 
     const applyEntry = (mat, spec) => {
       const entry = spec.textureKey ? textureSet[spec.textureKey] : null;
       if (!mat || !entry) return;
       const baseBumpScale = spec.bumpScale || 0;
+      const supportsDetail = !mat.isMeshLambertMaterial;
       const nextBump =
-        flags.enableBumpMap && baseBumpScale > 0 ? entry.bumpMap : null;
-      const nextRough = flags.enableRoughnessMap ? entry.roughnessMap : null;
+        supportsDetail && flags.enableBumpMap && baseBumpScale > 0
+          ? entry.bumpMap
+          : null;
+      const nextRough =
+        supportsDetail && flags.enableRoughnessMap ? entry.roughnessMap : null;
 
-      mat.map = entry.map;
-      mat.bumpMap = nextBump;
-      mat.bumpScale = nextBump ? baseBumpScale : 0;
-      mat.roughnessMap = nextRough;
-      mat.needsUpdate = true;
+      let defineChanged = false;
+      if (mat.map !== entry.map) {
+        if (Boolean(mat.map) !== Boolean(entry.map)) {
+          defineChanged = true;
+        }
+        mat.map = entry.map;
+      }
+      if ('bumpMap' in mat && mat.bumpMap !== nextBump) {
+        if (Boolean(mat.bumpMap) !== Boolean(nextBump)) {
+          defineChanged = true;
+        }
+        mat.bumpMap = nextBump;
+        mat.bumpScale = nextBump ? baseBumpScale : 0;
+      }
+      if ('roughnessMap' in mat && mat.roughnessMap !== nextRough) {
+        if (Boolean(mat.roughnessMap) !== Boolean(nextRough)) {
+          defineChanged = true;
+        }
+        mat.roughnessMap = nextRough;
+      }
+      if (defineChanged) {
+        mat.needsUpdate = true;
+      }
     };
 
     applyEntry(this._jacketMaterial, PLAYER_MATERIAL_SPECS.jacket);
@@ -688,12 +723,18 @@ export class FirstPersonWeaponRig {
     this.flareGun = null;
 
     for (let i = 0; i < this._ownedGeometries.length; i += 1) {
-      this._ownedGeometries[i]?.dispose?.();
+      const geo = this._ownedGeometries[i];
+      if (geo && !isSharedResource(geo)) {
+        geo.dispose?.();
+      }
     }
     this._ownedGeometries.length = 0;
 
     for (let i = 0; i < this._ownedMaterials.length; i += 1) {
-      this._ownedMaterials[i]?.dispose?.();
+      const mat = this._ownedMaterials[i];
+      if (mat && !isSharedResource(mat)) {
+        disposeMaterialWithTierPeer(mat);
+      }
     }
     this._ownedMaterials.length = 0;
 

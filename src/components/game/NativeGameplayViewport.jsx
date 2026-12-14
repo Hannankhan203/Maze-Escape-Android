@@ -1,5 +1,6 @@
 import React, {
   forwardRef,
+  memo,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -8,6 +9,7 @@ import React, {
   useState,
 } from 'react';
 import {
+  ActivityIndicator,
   AppState,
   Platform,
   StyleSheet,
@@ -111,6 +113,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
 
   const [surfaceKey, setSurfaceKey] = useState(0);
   const [viewportError, setViewportError] = useState(null);
+  const [isViewportFrameReady, setIsViewportFrameReady] = useState(false);
   const [isAppActive, setIsAppActive] = useState(
     () => !AppState.currentState || AppState.currentState === 'active'
   );
@@ -118,6 +121,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   const isMountedRef = useRef(true);
   const sessionRef = useRef(null);
   const persistedStateRef = useRef(initialPersistenceSnapshot || null);
+  const hasEverRenderedFrameRef = useRef(false);
   const internalMovementInputRef = useRef({
     forward: 0,
     strafe: 0,
@@ -718,7 +722,12 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       initTokenRef.current += 1;
       resetCameraGesture();
       const activeSession = sessionRef.current;
-      if (preserveState && activeSession && !activeSession.isDisposed) {
+      if (
+        preserveState &&
+        activeSession &&
+        !activeSession.isDisposed &&
+        activeSession.hasRenderedFirstFrame?.()
+      ) {
         const snapshot = activeSession.getPersistenceSnapshot();
         if (snapshot) {
           persistedStateRef.current = snapshot;
@@ -893,6 +902,44 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     }
   }, [interactionBlocked, resetCameraGesture, resetMovementInput]);
 
+  // Sync render and camera configuration updates before pause/resume transitions
+  // so deferred preset changes made while Settings is open coalesce cleanly and
+  // flush on resume without blocking the Pause/Settings UI thread.
+  useEffect(() => {
+    const session = sessionRef.current;
+    if (!session || session.isDisposed) return;
+
+    const explicitDistancePreset =
+      renderConfigInput?.cameraDistancePreset ??
+      renderConfigInput?.cameraRig?.distancePreset;
+    const explicitCameraMode =
+      renderConfigInput?.cameraMode ??
+      renderConfigInput?.mode ??
+      renderConfigInput?.cameraRig?.mode;
+
+    session.updateConfig(
+      {
+        qualityPreset: resolvedConfig.presetId,
+        antialias: resolvedConfig.renderer.antialias,
+        fieldOfView: resolvedConfig.camera.fov,
+        reducedMotion: resolvedConfig.reducedMotion,
+        highContrast: resolvedConfig.highContrast,
+        fogEnabled: resolvedConfig.environment.fogEnabled,
+        particlesEnabled: resolvedConfig.environment.particlesEnabled,
+        invertY: resolvedConfig.cameraRig.invertY,
+        touchLookSensitivityRad: resolvedConfig.cameraRig.touchLookSensitivity,
+        ...(explicitCameraMode !== undefined
+          ? { cameraMode: resolvedConfig.cameraRig.mode }
+          : {}),
+        ...(explicitDistancePreset !== undefined
+          ? { cameraDistancePreset: resolvedConfig.cameraRig.distancePreset }
+          : {}),
+        thirdPersonMode: resolvedConfig.cameraRig.thirdPersonMode,
+      },
+      { deferIfPaused: effectivePausedRef.current }
+    );
+  }, [renderConfigInput, resolvedConfig]);
+
   // Synchronize pause/resume state with the active session and clear movement/gesture state.
   useEffect(() => {
     if (effectivePaused) {
@@ -909,39 +956,6 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       session.resume();
     }
   }, [effectivePaused, resetCameraGesture, resetMovementInput]);
-
-  // Apply live render and camera configuration updates without rebuilding scene geometry.
-  useEffect(() => {
-    const session = sessionRef.current;
-    if (!session || session.isDisposed) return;
-
-    const explicitDistancePreset =
-      renderConfigInput?.cameraDistancePreset ??
-      renderConfigInput?.cameraRig?.distancePreset;
-    const explicitCameraMode =
-      renderConfigInput?.cameraMode ??
-      renderConfigInput?.mode ??
-      renderConfigInput?.cameraRig?.mode;
-
-    session.updateConfig({
-      qualityPreset: resolvedConfig.presetId,
-      antialias: resolvedConfig.renderer.antialias,
-      fieldOfView: resolvedConfig.camera.fov,
-      reducedMotion: resolvedConfig.reducedMotion,
-      highContrast: resolvedConfig.highContrast,
-      fogEnabled: resolvedConfig.environment.fogEnabled,
-      particlesEnabled: resolvedConfig.environment.particlesEnabled,
-      invertY: resolvedConfig.cameraRig.invertY,
-      touchLookSensitivityRad: resolvedConfig.cameraRig.touchLookSensitivity,
-      ...(explicitCameraMode !== undefined
-        ? { cameraMode: resolvedConfig.cameraRig.mode }
-        : {}),
-      ...(explicitDistancePreset !== undefined
-        ? { cameraDistancePreset: resolvedConfig.cameraRig.distancePreset }
-        : {}),
-      thirdPersonMode: resolvedConfig.cameraRig.thirdPersonMode,
-    });
-  }, [renderConfigInput, resolvedConfig]);
 
   const reportViewportFailure = useCallback((error, fallbackMessage) => {
     if (!isMountedRef.current) return;
@@ -968,10 +982,12 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     if (autoRecoveryCountRef.current < MAX_AUTO_CONTEXT_RECOVERIES) {
       autoRecoveryCountRef.current += 1;
       setViewportError(null);
+      setIsViewportFrameReady(false);
       setSurfaceKey((prev) => prev + 1);
       return;
     }
 
+    setIsViewportFrameReady(false);
     reportViewportFailure(
       new Error('The 3D graphics context was lost.'),
       'The 3D graphics context was interrupted. You can retry the viewport or return to the main menu.'
@@ -989,6 +1005,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       disposeActiveSession({ preserveState: Boolean(sessionRef.current) });
       const activeInitToken = initTokenRef.current;
       setViewportError(null);
+      setIsViewportFrameReady(false);
 
       try {
         const { width, height } = layoutSizeRef.current;
@@ -998,6 +1015,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
           gl,
           mazeSceneData: mazeSceneDataRef.current,
           deferSceneBuild: true,
+          initialPaused: effectivePausedRef.current,
           initialSnapshot: persistedStateRef.current,
           movementInputRef: movementInputRefHandle.current,
           renderConfig: {
@@ -1126,6 +1144,8 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
               return;
             }
             autoRecoveryCountRef.current = 0;
+            hasEverRenderedFrameRef.current = true;
+            setIsViewportFrameReady(true);
             if (typeof onReadyRef.current === 'function') {
               onReadyRef.current();
             }
@@ -1135,6 +1155,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
             if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
               return;
             }
+            setIsViewportFrameReady(false);
             disposeActiveSession({ preserveState: true });
             reportViewportFailure(
               runtimeError,
@@ -1169,6 +1190,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
             if (!effectivePausedRef.current) {
               session.start();
             } else {
+              session.pause();
               session.renderSingleFrame?.();
             }
           })
@@ -1214,6 +1236,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   const handleRetryViewport = useCallback(() => {
     disposeActiveSession({ preserveState: true });
     autoRecoveryCountRef.current = 0;
+    setIsViewportFrameReady(false);
     setViewportError(null);
     setSurfaceKey((prev) => prev + 1);
   }, [disposeActiveSession]);
@@ -1273,6 +1296,21 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
             }
             testID="gameplay-camera-gesture-layer"
           />
+          {!isViewportFrameReady ? (
+            <View
+              pointerEvents="none"
+              collapsable={false}
+              style={styles.initializingOverlay}
+              testID="viewport-initializing-overlay"
+            >
+              <ActivityIndicator size="small" color={COLORS.cyan} />
+              <Text style={styles.initializingLabel}>
+                {hasEverRenderedFrameRef.current
+                  ? 'RESTORING 3D VIEWPORT...'
+                  : 'PREPARING 3D VIEWPORT...'}
+              </Text>
+            </View>
+          ) : null}
           {children ? (
             <View
               pointerEvents="box-none"
@@ -1315,7 +1353,10 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   );
 });
 
-export default NativeGameplayViewport;
+const MemoizedNativeGameplayViewport = memo(NativeGameplayViewport);
+MemoizedNativeGameplayViewport.displayName = 'NativeGameplayViewport';
+
+export default MemoizedNativeGameplayViewport;
 
 const styles = StyleSheet.create({
   container: {
@@ -1347,6 +1388,26 @@ const styles = StyleSheet.create({
     bottom: 0,
     left: 0,
     zIndex: 10,
+  },
+  initializingOverlay: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    zIndex: 5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: SPACING[3],
+    backgroundColor: RENDERER_DEFAULTS.backgroundColorCss,
+  },
+  initializingLabel: {
+    fontFamily: FONT_FAMILIES.mono.semiBold,
+    fontWeight: FONT_WEIGHTS.semiBold,
+    fontSize: TYPOGRAPHY.sizes.xs,
+    letterSpacing: 1.4,
+    color: COLORS.textSecondary,
+    includeFontPadding: false,
   },
   errorOverlay: {
     position: 'absolute',

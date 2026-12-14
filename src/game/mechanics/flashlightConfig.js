@@ -129,7 +129,7 @@ export function computeFlashlightIntensity({
   isGameOver = false,
   hasWon = false,
 } = {}) {
-  if (!isFlashlightLit({ active, battery, isGameOver, hasWon })) {
+  if (!(active && Number(battery) > 0 && !isGameOver && !hasWon)) {
     return 0;
   }
   let intensity = ACTIVE_FLASHLIGHT_INTENSITY;

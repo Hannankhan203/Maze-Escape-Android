@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { memo, useEffect, useRef } from 'react';
 import {
   Animated,
   StyleSheet,
@@ -31,7 +31,7 @@ import {
  *
  * Uses `pointerEvents="none"` so it never intercepts camera look gestures.
  */
-export default function FlashlightIndicator({
+function FlashlightIndicator({
   visible = true,
   active = false,
   isLit = false,
@@ -193,6 +193,11 @@ export default function FlashlightIndicator({
     </View>
   );
 }
+
+const MemoizedFlashlightIndicator = memo(FlashlightIndicator);
+MemoizedFlashlightIndicator.displayName = 'FlashlightIndicator';
+
+export default MemoizedFlashlightIndicator;
 
 const styles = StyleSheet.create({
   container: {

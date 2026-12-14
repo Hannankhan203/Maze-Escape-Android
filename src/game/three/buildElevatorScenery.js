@@ -9,6 +9,7 @@ import {
 import {
   getMazeSurfaceTextureSet,
   resolveTextureQualityPreset,
+  shouldUseSurfaceDetailMaps,
 } from './mazeSurfaceTextures';
 import {
   DEFAULT_RENDER_QUALITY_PRESET,
@@ -16,11 +17,19 @@ import {
   normalizeQualityPreset,
 } from './renderConfig';
 import {
+  MAX_CACHED_QUALITY_PRESETS,
+  applyMaterialTierToObject3D,
+  createTieredMaterial,
+  disposeMaterialWithTierPeer,
+  disposeTextureSafely,
   getActiveSharedPoolOwnerCount,
+  getMaterialForQualityTier,
   isSharedResource,
+  isTextureDisposed,
   markSharedResource,
   registerSharedPoolClearer,
   registerTextureAnisotropySyncer,
+  runChunkedRowsAsync,
 } from './sharedResources';
 import { syncExitGateOutlineColor } from './highContrastOutlines';
 
@@ -72,6 +81,33 @@ const ELEVATOR_TEX_SIZES = Object.freeze({
 });
 
 const elevatorTexPool = new Map();
+const elevatorPresetLastUsed = new Map();
+const inFlightElevatorWarmers = new Map();
+let elevatorLruSeq = 0;
+
+function touchElevatorPresetLru(presetId) {
+  elevatorLruSeq += 1;
+  elevatorPresetLastUsed.set(presetId, elevatorLruSeq);
+}
+
+function isElevatorBundleUsable(bundle) {
+  return Boolean(
+    bundle &&
+      !bundle.disposed &&
+      bundle.panelMap &&
+      !isTextureDisposed(bundle.panelMap) &&
+      (!bundle.panelBump || !isTextureDisposed(bundle.panelBump)) &&
+      (!bundle.hazardMap || !isTextureDisposed(bundle.hazardMap))
+  );
+}
+
+function disposeElevatorBundle(bundle) {
+  if (!bundle || bundle.disposed) return;
+  bundle.disposed = true;
+  disposeTextureSafely(bundle.panelMap);
+  disposeTextureSafely(bundle.panelBump);
+  disposeTextureSafely(bundle.hazardMap);
+}
 
 function clamp(v, min, max) {
   return v < min ? min : v > max ? max : v;
@@ -316,85 +352,87 @@ function createElevatorDataTexture(data, size, { srgb, anisotropy, qualityPreset
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.anisotropy = Math.max(1, anisotropy || 1);
   tex.flipY = false;
-  tex.userData = { qualityPreset };
+  tex.userData = { qualityPreset, isDisposed: false };
   tex.needsUpdate = true;
   return markSharedResource(tex);
 }
 
-function getElevatorTextureSet(qualityPreset = DEFAULT_RENDER_QUALITY_PRESET) {
-  const presetId = normalizeQualityPreset(qualityPreset);
-  const key = `elevator-tex:${presetId}`;
-  const cached = elevatorTexPool.get(key);
-  if (cached) return cached;
-
+function createElevatorTextureBuildState(presetId) {
   const size = ELEVATOR_TEX_SIZES[presetId] || 64;
   const anisotropy = RENDER_QUALITY_PRESETS[presetId]?.textures?.anisotropyCap ?? 1;
+  const generateDetailMaps = shouldUseSurfaceDetailMaps(presetId);
 
   // 1. Weathered industrial riveted steel panel texture (used for start & exit bulkheads)
   const panelBytes = new Uint8Array(size * size * 4);
-  const panelBump = new Uint8Array(size * size * 4);
+  const panelBump = generateDetailMaps ? new Uint8Array(size * size * 4) : null;
   // 2. Industrial hazard stripe trim texture (subtle amber/charcoal chevrons)
   const hazardBytes = new Uint8Array(size * size * 4);
 
-  for (let y = 0; y < size; y += 1) {
-    const v = y / size;
-    const seamV = Math.min(v % 0.5, 0.5 - (v % 0.5)) * size;
-    for (let x = 0; x < size; x += 1) {
-      const u = x / size;
-      const seamU = Math.min(u % 0.5, 0.5 - (u % 0.5)) * size;
+  const processRows = (startY, endY) => {
+    for (let y = startY; y < endY; y += 1) {
+      const v = y / size;
+      const seamV = Math.min(v % 0.5, 0.5 - (v % 0.5)) * size;
+      for (let x = 0; x < size; x += 1) {
+        const u = x / size;
+        const seamU = Math.min(u % 0.5, 0.5 - (u % 0.5)) * size;
 
-      const brush = (hash2i(x >> 1, y, 2111) - 0.5) * 0.08;
-      const patch = (hash2i(Math.floor(u * 8), Math.floor(v * 8), 2143) - 0.5) * 0.14;
-      const seam = Math.min(seamU, seamV) < 1.5 ? 0.24 : 0;
+        const brush = (hash2i(x >> 1, y, 2111) - 0.5) * 0.08;
+        const patch = (hash2i(Math.floor(u * 8), Math.floor(v * 8), 2143) - 0.5) * 0.14;
+        const seam = Math.min(seamU, seamV) < 1.5 ? 0.24 : 0;
 
-      // Subtle corner rivets near panel seams
-      const duRivet = Math.abs(((u * 2) % 1) - 0.08) * size;
-      const dvRivet = Math.abs(((v * 2) % 1) - 0.08) * size;
-      const rivet = Math.hypot(duRivet, dvRivet) < 1.8 ? 0.16 : 0;
+        // Subtle corner rivets near panel seams
+        const duRivet = Math.abs(((u * 2) % 1) - 0.08) * size;
+        const dvRivet = Math.abs(((v * 2) % 1) - 0.08) * size;
+        const rivet = Math.hypot(duRivet, dvRivet) < 1.8 ? 0.16 : 0;
 
-      const lum = clamp(0.76 + brush + patch - seam + rivet, 0.34, 0.96);
-      const bVal = clamp(0.55 + brush + rivet * 1.4 - seam * 1.6, 0.1, 0.98);
+        const lum = clamp(0.76 + brush + patch - seam + rivet, 0.34, 0.96);
 
-      const p = (y * size + x) * 4;
-      const cv = Math.round(lum * 255);
-      const bv = Math.round(bVal * 255);
-      panelBytes[p] = cv;
-      panelBytes[p + 1] = cv;
-      panelBytes[p + 2] = cv;
-      panelBytes[p + 3] = 255;
+        const p = (y * size + x) * 4;
+        const cv = Math.round(lum * 255);
+        panelBytes[p] = cv;
+        panelBytes[p + 1] = cv;
+        panelBytes[p + 2] = cv;
+        panelBytes[p + 3] = 255;
 
-      panelBump[p] = bv;
-      panelBump[p + 1] = bv;
-      panelBump[p + 2] = bv;
-      panelBump[p + 3] = 255;
+        if (generateDetailMaps) {
+          const bVal = clamp(0.55 + brush + rivet * 1.4 - seam * 1.6, 0.1, 0.98);
+          const bv = Math.round(bVal * 255);
+          panelBump[p] = bv;
+          panelBump[p + 1] = bv;
+          panelBump[p + 2] = bv;
+          panelBump[p + 3] = 255;
+        }
 
-      // Diagonal muted industrial hazard stripe
-      const stripe = Math.floor((u + v) * 8) % 2 === 0;
-      const grime = 0.78 + patch * 0.65 + brush * 0.6;
-      if (stripe) {
-        hazardBytes[p] = clamp(Math.round(186 * grime), 0, 255);
-        hazardBytes[p + 1] = clamp(Math.round(138 * grime), 0, 255);
-        hazardBytes[p + 2] = clamp(Math.round(44 * grime), 0, 255);
-      } else {
-        hazardBytes[p] = clamp(Math.round(34 * grime), 0, 255);
-        hazardBytes[p + 1] = clamp(Math.round(40 * grime), 0, 255);
-        hazardBytes[p + 2] = clamp(Math.round(48 * grime), 0, 255);
+        // Diagonal muted industrial hazard stripe
+        const stripe = Math.floor((u + v) * 8) % 2 === 0;
+        const grime = 0.78 + patch * 0.65 + brush * 0.6;
+        if (stripe) {
+          hazardBytes[p] = clamp(Math.round(186 * grime), 0, 255);
+          hazardBytes[p + 1] = clamp(Math.round(138 * grime), 0, 255);
+          hazardBytes[p + 2] = clamp(Math.round(44 * grime), 0, 255);
+        } else {
+          hazardBytes[p] = clamp(Math.round(34 * grime), 0, 255);
+          hazardBytes[p + 1] = clamp(Math.round(40 * grime), 0, 255);
+          hazardBytes[p + 2] = clamp(Math.round(48 * grime), 0, 255);
+        }
+        hazardBytes[p + 3] = 255;
       }
-      hazardBytes[p + 3] = 255;
     }
-  }
+  };
 
-  const bundle = {
+  const finalize = () => ({
     panelMap: createElevatorDataTexture(panelBytes, size, {
       srgb: true,
       anisotropy,
       qualityPreset: presetId,
     }),
-    panelBump: createElevatorDataTexture(panelBump, size, {
-      srgb: false,
-      anisotropy,
-      qualityPreset: presetId,
-    }),
+    panelBump: generateDetailMaps
+      ? createElevatorDataTexture(panelBump, size, {
+          srgb: false,
+          anisotropy,
+          qualityPreset: presetId,
+        })
+      : null,
     hazardMap: createElevatorDataTexture(hazardBytes, size, {
       srgb: true,
       anisotropy,
@@ -402,34 +440,151 @@ function getElevatorTextureSet(qualityPreset = DEFAULT_RENDER_QUALITY_PRESET) {
     }),
     size,
     qualityPreset: presetId,
-  };
+    disposed: false,
+  });
+
+  return { size, processRows, finalize };
+}
+
+export function isElevatorSceneryPresetCached(
+  qualityPreset = DEFAULT_RENDER_QUALITY_PRESET
+) {
+  const presetId = normalizeQualityPreset(qualityPreset);
+  const key = `elevator-tex:${presetId}`;
+  return isElevatorBundleUsable(elevatorTexPool.get(key));
+}
+
+export function getElevatorTextureSet(
+  qualityPreset = DEFAULT_RENDER_QUALITY_PRESET
+) {
+  const presetId = normalizeQualityPreset(qualityPreset);
+  const key = `elevator-tex:${presetId}`;
+  const cached = elevatorTexPool.get(key);
+  if (isElevatorBundleUsable(cached)) {
+    touchElevatorPresetLru(presetId);
+    return cached;
+  }
+  if (cached) {
+    disposeElevatorBundle(cached);
+    elevatorTexPool.delete(key);
+  }
+
+  const state = createElevatorTextureBuildState(presetId);
+  state.processRows(0, state.size);
+  const bundle = state.finalize();
 
   elevatorTexPool.set(key, bundle);
+  touchElevatorPresetLru(presetId);
   return bundle;
+}
+
+export const warmElevatorTextureSet = getElevatorTextureSet;
+
+/**
+ * Non-blocking, row-sliced procedural elevator texture builder for smooth
+ * preset switching and scene startup.
+ */
+export async function warmElevatorTextureSetAsync(
+  qualityPreset = DEFAULT_RENDER_QUALITY_PRESET,
+  { shouldCancel = null, budgetMs = 8 } = {}
+) {
+  const presetId = normalizeQualityPreset(qualityPreset);
+  const key = `elevator-tex:${presetId}`;
+
+  while (true) {
+    if (shouldCancel?.()) return null;
+    const cached = elevatorTexPool.get(key);
+    if (isElevatorBundleUsable(cached)) {
+      touchElevatorPresetLru(presetId);
+      return cached;
+    }
+
+    const existingPromise = inFlightElevatorWarmers.get(key);
+    if (!existingPromise) break;
+    const resolved = await existingPromise;
+    if (shouldCancel?.()) return null;
+    if (isElevatorBundleUsable(resolved)) {
+      touchElevatorPresetLru(presetId);
+      return resolved;
+    }
+  }
+
+  const workPromise = (async () => {
+    const state = createElevatorTextureBuildState(presetId);
+    const completed = await runChunkedRowsAsync(state.size, state.processRows, {
+      shouldCancel,
+      budgetMs,
+      maxRowsPerSlice: 32,
+      stepRows: 8,
+    });
+    if (!completed || shouldCancel?.()) return null;
+
+    const alreadyCached = elevatorTexPool.get(key);
+    if (isElevatorBundleUsable(alreadyCached)) {
+      touchElevatorPresetLru(presetId);
+      return alreadyCached;
+    }
+    if (alreadyCached) {
+      disposeElevatorBundle(alreadyCached);
+      elevatorTexPool.delete(key);
+    }
+
+    const bundle = state.finalize();
+    elevatorTexPool.set(key, bundle);
+    touchElevatorPresetLru(presetId);
+    return bundle;
+  })();
+
+  inFlightElevatorWarmers.set(key, workPromise);
+  try {
+    return await workPromise;
+  } finally {
+    if (inFlightElevatorWarmers.get(key) === workPromise) {
+      inFlightElevatorWarmers.delete(key);
+    }
+  }
 }
 
 export function disposeElevatorSceneryPools() {
   for (const bundle of elevatorTexPool.values()) {
-    if (!bundle) continue;
-    bundle.panelMap?.dispose?.();
-    bundle.panelBump?.dispose?.();
-    bundle.hazardMap?.dispose?.();
+    disposeElevatorBundle(bundle);
   }
   elevatorTexPool.clear();
+  elevatorPresetLastUsed.clear();
+  inFlightElevatorWarmers.clear();
 }
 
-export function pruneUnusedElevatorSceneryPools(keepPreset) {
+export function pruneUnusedElevatorSceneryPools(
+  keepPreset,
+  { maxPresets = MAX_CACHED_QUALITY_PRESETS } = {}
+) {
   if (getActiveSharedPoolOwnerCount() > 1) return 0;
-  const keepKey = `elevator-tex:${normalizeQualityPreset(keepPreset)}`;
-  let pruned = 0;
+  const keepPresetId = normalizeQualityPreset(keepPreset);
+  touchElevatorPresetLru(keepPresetId);
+  const safeCap = Math.max(1, Math.floor(maxPresets || MAX_CACHED_QUALITY_PRESETS));
+  if (elevatorTexPool.size <= safeCap) return 0;
+
+  const evictCandidates = [];
   for (const [key, bundle] of elevatorTexPool.entries()) {
-    if (key === keepKey) continue;
-    if (bundle) {
-      bundle.panelMap?.dispose?.();
-      bundle.panelBump?.dispose?.();
-      bundle.hazardMap?.dispose?.();
-    }
-    elevatorTexPool.delete(key);
+    const presetId = bundle?.qualityPreset || key.replace('elevator-tex:', '');
+    if (presetId === keepPresetId) continue;
+    evictCandidates.push({
+      key,
+      presetId,
+      bundle,
+      lastUsed: elevatorPresetLastUsed.get(presetId) || 0,
+    });
+  }
+  evictCandidates.sort((a, b) => a.lastUsed - b.lastUsed);
+
+  let pruned = 0;
+  let remaining = elevatorTexPool.size;
+  for (let i = 0; i < evictCandidates.length && remaining > safeCap; i += 1) {
+    const item = evictCandidates[i];
+    disposeElevatorBundle(item.bundle);
+    elevatorTexPool.delete(item.key);
+    elevatorPresetLastUsed.delete(item.presetId);
+    remaining -= 1;
     pruned += 1;
   }
   return pruned;
@@ -444,7 +599,7 @@ export function getElevatorSceneryPoolStats() {
 registerSharedPoolClearer(disposeElevatorSceneryPools);
 registerTextureAnisotropySyncer((updateTex) => {
   for (const bundle of elevatorTexPool.values()) {
-    if (!bundle) continue;
+    if (!isElevatorBundleUsable(bundle)) continue;
     updateTex(bundle.panelMap);
     updateTex(bundle.panelBump);
     updateTex(bundle.hazardMap);
@@ -921,43 +1076,54 @@ export function buildElevatorScenery(
   const resolvedSurfaceSet =
     surfaceSet || getMazeSurfaceTextureSet({ qualityPreset: preset });
   const elevTex = getElevatorTextureSet(preset);
+  const useDetailMaps = shouldUseSurfaceDetailMaps(preset);
+  const useLambert = !useDetailMaps;
 
-  const startSteelMat = new THREE.MeshStandardMaterial({
-    color: ELEVATOR_SCENERY_PALETTE.startSteel,
-    map: elevTex.panelMap,
-    bumpMap: elevTex.panelBump,
-    bumpScale: 0.025,
-    roughness: 0.82,
-    metalness: 0.42,
-    vertexColors: true,
-    polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
-  });
+  const startSteelMat = createTieredMaterial(
+    {
+      color: ELEVATOR_SCENERY_PALETTE.startSteel,
+      map: elevTex.panelMap,
+      bumpMap: useDetailMaps ? elevTex.panelBump : null,
+      bumpScale: 0.025,
+      roughness: 0.82,
+      metalness: 0.42,
+      vertexColors: true,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    },
+    { useLambert }
+  );
 
-  const exitSteelMat = new THREE.MeshStandardMaterial({
-    color: ELEVATOR_SCENERY_PALETTE.exitSteel,
-    map: elevTex.panelMap,
-    bumpMap: elevTex.panelBump,
-    bumpScale: 0.02,
-    roughness: 0.64,
-    metalness: 0.56,
-    vertexColors: true,
-    polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
-  });
+  const exitSteelMat = createTieredMaterial(
+    {
+      color: ELEVATOR_SCENERY_PALETTE.exitSteel,
+      map: elevTex.panelMap,
+      bumpMap: useDetailMaps ? elevTex.panelBump : null,
+      bumpScale: 0.02,
+      roughness: 0.64,
+      metalness: 0.56,
+      vertexColors: true,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    },
+    { useLambert }
+  );
 
-  const hazardMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    map: elevTex.hazardMap,
-    roughness: 0.78,
-    metalness: 0.14,
-    vertexColors: true,
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
-  });
+  const hazardMat = createTieredMaterial(
+    {
+      color: 0xffffff,
+      map: elevTex.hazardMap,
+      roughness: 0.78,
+      metalness: 0.14,
+      vertexColors: true,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    },
+    { useLambert }
+  );
 
   const startDeadAccentMat = new THREE.MeshBasicMaterial({
     color: ELEVATOR_SCENERY_PALETTE.startDeadLamp,
@@ -969,23 +1135,29 @@ export function buildElevatorScenery(
     fog: true,
   });
 
-  const shaftConcreteMat = new THREE.MeshStandardMaterial({
-    color: ELEVATOR_SCENERY_PALETTE.shaftConcrete,
-    map: resolvedSurfaceSet.wall.map,
-    roughnessMap: resolvedSurfaceSet.wall.roughnessMap,
-    bumpMap: resolvedSurfaceSet.wall.bumpMap,
-    bumpScale: 0.04,
-    roughness: 0.95,
-    metalness: 0.02,
-    vertexColors: true,
-  });
+  const shaftConcreteMat = createTieredMaterial(
+    {
+      color: ELEVATOR_SCENERY_PALETTE.shaftConcrete,
+      map: resolvedSurfaceSet.wall.map,
+      roughnessMap: useDetailMaps ? resolvedSurfaceSet.wall.roughnessMap : null,
+      bumpMap: useDetailMaps ? resolvedSurfaceSet.wall.bumpMap : null,
+      bumpScale: 0.04,
+      roughness: 0.95,
+      metalness: 0.02,
+      vertexColors: true,
+    },
+    { useLambert }
+  );
 
-  const guideRailMat = new THREE.MeshStandardMaterial({
-    color: ELEVATOR_SCENERY_PALETTE.guideRailSteel,
-    roughness: 0.62,
-    metalness: 0.62,
-    vertexColors: true,
-  });
+  const guideRailMat = createTieredMaterial(
+    {
+      color: ELEVATOR_SCENERY_PALETTE.guideRailSteel,
+      roughness: 0.62,
+      metalness: 0.62,
+      vertexColors: true,
+    },
+    { useLambert }
+  );
 
   const crownMat = new THREE.MeshBasicMaterial({
     color: ELEVATOR_SCENERY_PALETTE.shaftCrownVoid,
@@ -1095,51 +1267,95 @@ export function syncElevatorSceneryQuality(
   const preset = resolveTextureQualityPreset(qualityPreset);
   const ud = sceneryGroup.userData;
 
+  const useDetailMaps = shouldUseSurfaceDetailMaps(preset);
+  const useLambert = !useDetailMaps;
+
   if (Array.isArray(ud.detailMeshes)) {
-    const showDetail = preset !== 'performance';
     for (let i = 0; i < ud.detailMeshes.length; i += 1) {
-      ud.detailMeshes[i].visible = showDetail;
+      ud.detailMeshes[i].visible = useDetailMaps;
     }
+  }
+
+  applyMaterialTierToObject3D(sceneryGroup, useLambert);
+  if (ud.startSteelMat) {
+    ud.startSteelMat = getMaterialForQualityTier(ud.startSteelMat, useLambert);
+  }
+  if (ud.exitSteelMat) {
+    ud.exitSteelMat = getMaterialForQualityTier(ud.exitSteelMat, useLambert);
+  }
+  if (ud.hazardMat) {
+    ud.hazardMat = getMaterialForQualityTier(ud.hazardMat, useLambert);
+  }
+  if (ud.shaftConcreteMat) {
+    ud.shaftConcreteMat = getMaterialForQualityTier(ud.shaftConcreteMat, useLambert);
+  }
+  if (ud.guideRailMat) {
+    ud.guideRailMat = getMaterialForQualityTier(ud.guideRailMat, useLambert);
   }
 
   const elevTex = getElevatorTextureSet(preset);
   const syncSteel = (mat) => {
     if (!mat) return;
-    let changed = false;
+    let shaderDefinesChanged = false;
     if (mat.map !== elevTex.panelMap) {
+      if (Boolean(mat.map) !== Boolean(elevTex.panelMap)) shaderDefinesChanged = true;
       mat.map = elevTex.panelMap;
-      changed = true;
     }
-    if (mat.bumpMap !== elevTex.panelBump) {
-      mat.bumpMap = elevTex.panelBump;
-      changed = true;
+    const targetBump =
+      useDetailMaps && !mat.isMeshLambertMaterial ? elevTex.panelBump || null : null;
+    if ('bumpMap' in mat && mat.bumpMap !== targetBump) {
+      if (Boolean(mat.bumpMap) !== Boolean(targetBump)) shaderDefinesChanged = true;
+      mat.bumpMap = targetBump;
     }
-    if (changed) mat.needsUpdate = true;
+    if (shaderDefinesChanged) mat.needsUpdate = true;
   };
   syncSteel(ud.startSteelMat);
   syncSteel(ud.exitSteelMat);
 
   if (ud.hazardMat && ud.hazardMat.map !== elevTex.hazardMap) {
+    const definesChanged = Boolean(ud.hazardMat.map) !== Boolean(elevTex.hazardMap);
     ud.hazardMat.map = elevTex.hazardMap;
-    ud.hazardMat.needsUpdate = true;
+    if (definesChanged) ud.hazardMat.needsUpdate = true;
   }
 
   const surfaceSet = getMazeSurfaceTextureSet({ qualityPreset: preset });
   if (ud.shaftConcreteMat && surfaceSet?.wall) {
-    let changed = false;
+    let shaderDefinesChanged = false;
     if (ud.shaftConcreteMat.map !== surfaceSet.wall.map) {
+      if (Boolean(ud.shaftConcreteMat.map) !== Boolean(surfaceSet.wall.map)) {
+        shaderDefinesChanged = true;
+      }
       ud.shaftConcreteMat.map = surfaceSet.wall.map;
-      changed = true;
     }
-    if (ud.shaftConcreteMat.roughnessMap !== surfaceSet.wall.roughnessMap) {
-      ud.shaftConcreteMat.roughnessMap = surfaceSet.wall.roughnessMap;
-      changed = true;
+    const targetRoughness =
+      useDetailMaps && !ud.shaftConcreteMat.isMeshLambertMaterial
+        ? surfaceSet.wall.roughnessMap || null
+        : null;
+    if (
+      'roughnessMap' in ud.shaftConcreteMat &&
+      ud.shaftConcreteMat.roughnessMap !== targetRoughness
+    ) {
+      if (
+        Boolean(ud.shaftConcreteMat.roughnessMap) !== Boolean(targetRoughness)
+      ) {
+        shaderDefinesChanged = true;
+      }
+      ud.shaftConcreteMat.roughnessMap = targetRoughness;
     }
-    if (ud.shaftConcreteMat.bumpMap !== surfaceSet.wall.bumpMap) {
-      ud.shaftConcreteMat.bumpMap = surfaceSet.wall.bumpMap;
-      changed = true;
+    const targetBump =
+      useDetailMaps && !ud.shaftConcreteMat.isMeshLambertMaterial
+        ? surfaceSet.wall.bumpMap || null
+        : null;
+    if (
+      'bumpMap' in ud.shaftConcreteMat &&
+      ud.shaftConcreteMat.bumpMap !== targetBump
+    ) {
+      if (Boolean(ud.shaftConcreteMat.bumpMap) !== Boolean(targetBump)) {
+        shaderDefinesChanged = true;
+      }
+      ud.shaftConcreteMat.bumpMap = targetBump;
     }
-    if (changed) ud.shaftConcreteMat.needsUpdate = true;
+    if (shaderDefinesChanged) ud.shaftConcreteMat.needsUpdate = true;
   }
 }
 
@@ -1163,11 +1379,7 @@ export function disposeElevatorScenery(sceneryGroup) {
         const m = mats[i];
         if (m && !isSharedResource(m) && !disposedMats.has(m)) {
           disposedMats.add(m);
-          try {
-            m.dispose?.();
-          } catch {
-            // Ignore teardown errors.
-          }
+          disposeMaterialWithTierPeer(m);
         }
       }
     }

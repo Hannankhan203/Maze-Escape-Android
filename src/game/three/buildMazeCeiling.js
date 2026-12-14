@@ -22,6 +22,7 @@ import {
   countKeptBoxTriangles,
 } from './geometryOptimization';
 import { DEFAULT_RENDER_QUALITY_PRESET } from './renderConfig';
+import { createTieredMaterial } from './sharedResources';
 import { subtractCutoutRectsFromBoxes } from './buildElevatorScenery';
 
 /**
@@ -251,16 +252,20 @@ export function buildMazeCeiling(
     }
   );
 
-  const ceilingMat = new THREE.MeshStandardMaterial({
-    color: MAZE_CEILING_PALETTE.deck,
-    map: resolvedSurfaceSet.ceiling.map,
-    roughnessMap: useDetailMaps ? resolvedSurfaceSet.ceiling.roughnessMap : null,
-    bumpMap: useDetailMaps ? resolvedSurfaceSet.ceiling.bumpMap : null,
-    bumpScale: 0.048,
-    roughness: 0.95,
-    metalness: 0.015,
-    vertexColors: true,
-  });
+  const useLambert = !useDetailMaps;
+  const ceilingMat = createTieredMaterial(
+    {
+      color: MAZE_CEILING_PALETTE.deck,
+      map: resolvedSurfaceSet.ceiling.map,
+      roughnessMap: useDetailMaps ? resolvedSurfaceSet.ceiling.roughnessMap : null,
+      bumpMap: useDetailMaps ? resolvedSurfaceSet.ceiling.bumpMap : null,
+      bumpScale: 0.048,
+      roughness: 0.95,
+      metalness: 0.015,
+      vertexColors: true,
+    },
+    { useLambert }
+  );
 
   const deckMesh = buildCeilingBoxLayer(
     deckBoxes,
@@ -405,16 +410,19 @@ export function buildMazeCeiling(
     }
   }
 
-  const beamMat = new THREE.MeshStandardMaterial({
-    color: MAZE_CEILING_PALETTE.beam,
-    map: resolvedSurfaceSet.ceiling.map,
-    roughnessMap: useDetailMaps ? resolvedSurfaceSet.ceiling.roughnessMap : null,
-    bumpMap: useDetailMaps ? resolvedSurfaceSet.ceiling.bumpMap : null,
-    bumpScale: 0.044,
-    roughness: 0.95,
-    metalness: 0.02,
-    vertexColors: true,
-  });
+  const beamMat = createTieredMaterial(
+    {
+      color: MAZE_CEILING_PALETTE.beam,
+      map: resolvedSurfaceSet.ceiling.map,
+      roughnessMap: useDetailMaps ? resolvedSurfaceSet.ceiling.roughnessMap : null,
+      bumpMap: useDetailMaps ? resolvedSurfaceSet.ceiling.bumpMap : null,
+      bumpScale: 0.044,
+      roughness: 0.95,
+      metalness: 0.02,
+      vertexColors: true,
+    },
+    { useLambert }
+  );
 
   const beamsMesh = buildCeilingBoxLayer(
     beamBoxes,
@@ -422,7 +430,7 @@ export function buildMazeCeiling(
     beamMat,
     chunkLayout,
     false,
-    true
+    false
   );
   if (beamsMesh) {
     ceilingGroup.add(beamsMesh);
@@ -503,16 +511,19 @@ export function buildMazeCeiling(
     }
   }
 
-  const pillarMat = new THREE.MeshStandardMaterial({
-    color: MAZE_CEILING_PALETTE.pillar,
-    map: resolvedSurfaceSet.ceiling.map,
-    roughnessMap: useDetailMaps ? resolvedSurfaceSet.ceiling.roughnessMap : null,
-    bumpMap: useDetailMaps ? resolvedSurfaceSet.ceiling.bumpMap : null,
-    bumpScale: 0.048,
-    roughness: 0.94,
-    metalness: 0.02,
-    vertexColors: true,
-  });
+  const pillarMat = createTieredMaterial(
+    {
+      color: MAZE_CEILING_PALETTE.pillar,
+      map: resolvedSurfaceSet.ceiling.map,
+      roughnessMap: useDetailMaps ? resolvedSurfaceSet.ceiling.roughnessMap : null,
+      bumpMap: useDetailMaps ? resolvedSurfaceSet.ceiling.bumpMap : null,
+      bumpScale: 0.048,
+      roughness: 0.94,
+      metalness: 0.02,
+      vertexColors: true,
+    },
+    { useLambert }
+  );
 
   const pillarsMesh = buildCeilingBoxLayer(
     pillarBoxes,
@@ -520,7 +531,7 @@ export function buildMazeCeiling(
     pillarMat,
     chunkLayout,
     false,
-    true
+    false
   );
   if (pillarsMesh) {
     ceilingGroup.add(pillarsMesh);

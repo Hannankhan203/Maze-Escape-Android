@@ -4,7 +4,7 @@ import { COLLECTIBLE_TYPES } from '../mechanics/collectiblesConfig';
 import { HAZARD_TYPES } from '../generation/placementCoexistence';
 import { CELL_TYPES } from '../generation/mazeConfig';
 import { CELL_SIZE, WALL_HEIGHT, gridToWorld } from '../world/worldCoords';
-import { MAZE_MESH_PALETTE } from './buildMazeMeshes';
+import { MAZE_MESH_PALETTE } from './renderConfig';
 import {
   markSharedResource,
   registerSharedPoolClearer,

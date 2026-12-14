@@ -103,8 +103,9 @@ export function gridToWorld3D(row, col, maze, y = 0) {
  * Converts world-space (x, z) coordinates back into grid { row, col }.
  * Returns null if inputs are non-finite, maze is malformed, or the point lies
  * outside the maze boundaries.
+ * Optionally writes into a caller-owned `out` object to avoid hot-path allocations.
  */
-export function worldToGrid(x, z, maze) {
+export function worldToGrid(x, z, maze, out = null) {
   if (
     typeof x !== 'number' ||
     typeof z !== 'number' ||
@@ -114,19 +115,39 @@ export function worldToGrid(x, z, maze) {
     return null;
   }
 
-  const dims = getGridDimensions(maze);
-  if (!dims) {
+  const grid = maze?.grid;
+  if (!Array.isArray(grid) || grid.length === 0) {
     return null;
   }
 
-  const originX = -(dims.cols * CELL_SIZE) / 2;
-  const originZ = -(dims.rows * CELL_SIZE) / 2;
+  const firstRow = grid[0];
+  if (!Array.isArray(firstRow) || firstRow.length === 0) {
+    return null;
+  }
+
+  const rows = grid.length;
+  const cols = firstRow.length;
+  const originX = -(cols * CELL_SIZE) / 2;
+  const originZ = -(rows * CELL_SIZE) / 2;
 
   const col = Math.floor((x - originX) / CELL_SIZE);
   const row = Math.floor((z - originZ) / CELL_SIZE);
 
-  if (!isValidGridPosition(row, col, maze)) {
+  if (
+    row < 0 ||
+    row >= rows ||
+    col < 0 ||
+    col >= cols ||
+    !Array.isArray(grid[row]) ||
+    grid[row].length !== cols
+  ) {
     return null;
+  }
+
+  if (out && typeof out === 'object') {
+    out.row = row;
+    out.col = col;
+    return out;
   }
 
   return { row, col };

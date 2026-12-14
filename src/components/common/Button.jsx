@@ -58,12 +58,76 @@ const VARIANT_CONFIG = Object.freeze({
   },
 });
 
-function resolveAccessibilityLabel(accessibilityLabel, children) {
+function flattenRenderableChildren(children, out = []) {
+  React.Children.forEach(children, (child) => {
+    if (child === null || child === undefined || typeof child === 'boolean') {
+      return;
+    }
+    if (Array.isArray(child)) {
+      flattenRenderableChildren(child, out);
+      return;
+    }
+    if (React.isValidElement(child) && child.type === React.Fragment) {
+      flattenRenderableChildren(child.props?.children, out);
+      return;
+    }
+    out.push(child);
+  });
+  return out;
+}
+
+function normalizeButtonChildren(children) {
+  const flat = flattenRenderableChildren(children);
+  if (flat.length === 0) {
+    return { nodes: [], plainText: undefined };
+  }
+
+  let hasElement = false;
+  for (let i = 0; i < flat.length; i += 1) {
+    const item = flat[i];
+    if (typeof item !== 'string' && typeof item !== 'number') {
+      hasElement = true;
+      break;
+    }
+  }
+
+  const nodes = [];
+  const textParts = [];
+  let textBuffer = '';
+
+  const flushTextBuffer = () => {
+    if (!textBuffer) return;
+    const candidate = hasElement ? textBuffer.trim() : textBuffer;
+    if (candidate.trim().length > 0) {
+      nodes.push({ type: 'text', value: candidate });
+      textParts.push(candidate.trim());
+    }
+    textBuffer = '';
+  };
+
+  for (let i = 0; i < flat.length; i += 1) {
+    const item = flat[i];
+    if (typeof item === 'string' || typeof item === 'number') {
+      textBuffer += String(item);
+    } else {
+      flushTextBuffer();
+      nodes.push({ type: 'element', element: item });
+    }
+  }
+  flushTextBuffer();
+
+  return {
+    nodes,
+    plainText: textParts.length > 0 ? textParts.join(' ') : undefined,
+  };
+}
+
+function resolveAccessibilityLabel(accessibilityLabel, plainText) {
   if (typeof accessibilityLabel === 'string' && accessibilityLabel.length > 0) {
     return accessibilityLabel;
   }
-  if (typeof children === 'string' || typeof children === 'number') {
-    return String(children);
+  if (typeof plainText === 'string' && plainText.length > 0) {
+    return plainText;
   }
   return undefined;
 }
@@ -106,10 +170,14 @@ function Button({
   const variantTheme = VARIANT_CONFIG[variant] || VARIANT_CONFIG.secondary;
   const sizeConfig = BUTTON_DIMENSIONS[size] || BUTTON_DIMENSIONS.md;
   const computedHitSlop = resolveHitSlop(sizeConfig, hitSlop);
-  const computedLabel = resolveAccessibilityLabel(accessibilityLabel, children);
-
-  const isSimpleLabel =
-    typeof children === 'string' || typeof children === 'number';
+  const { nodes: contentNodes, plainText } = normalizeButtonChildren(children);
+  const computedLabel = resolveAccessibilityLabel(
+    accessibilityLabel,
+    plainText
+  );
+  const hasIcon =
+    icon !== null && icon !== undefined && typeof icon !== 'boolean';
+  const isPrimitiveIcon = typeof icon === 'string' || typeof icon === 'number';
 
   return (
     <Pressable
@@ -135,6 +203,17 @@ function Button({
     >
       {({ pressed }) => {
         const isActive = pressed && !disabled;
+        const activeTextColor = isActive
+          ? variantTheme.pressedTextColor
+          : variantTheme.textColor;
+        const labelStyle = [
+          styles.label,
+          {
+            fontSize: sizeConfig.fontSize,
+            color: activeTextColor,
+          },
+          textStyle,
+        ];
         const lipPaddingBottom = variantTheme.hasLip
           ? isActive
             ? sizeConfig.pressedLipHeight
@@ -188,36 +267,49 @@ function Button({
               ) : null}
 
               <View style={styles.contentRow}>
-                {icon ? (
+                {hasIcon ? (
                   <View
                     style={styles.iconWrapper}
                     accessible={false}
                     importantForAccessibility="no-hide-descendants"
                   >
-                    {icon}
+                    {isPrimitiveIcon ? (
+                      <Text numberOfLines={1} style={labelStyle}>
+                        {String(icon)}
+                      </Text>
+                    ) : (
+                      icon
+                    )}
                   </View>
                 ) : null}
 
-                {isSimpleLabel ? (
-                  <Text
-                    numberOfLines={1}
-                    ellipsizeMode="tail"
-                    style={[
-                      styles.label,
-                      {
-                        fontSize: sizeConfig.fontSize,
-                        color: isActive
-                          ? variantTheme.pressedTextColor
-                          : variantTheme.textColor,
-                      },
-                      textStyle,
-                    ]}
-                  >
-                    {children}
-                  </Text>
-                ) : (
-                  children
-                )}
+                {contentNodes.length === 1 && contentNodes[0].type === 'element'
+                  ? contentNodes[0].element
+                  : contentNodes.map((node, index) => {
+                      if (node.type === 'text') {
+                        return (
+                          <Text
+                            key={`btn-text-${index}`}
+                            numberOfLines={1}
+                            ellipsizeMode="tail"
+                            style={labelStyle}
+                          >
+                            {node.value}
+                          </Text>
+                        );
+                      }
+                      if (
+                        React.isValidElement(node.element) &&
+                        node.element.key !== null
+                      ) {
+                        return node.element;
+                      }
+                      return (
+                        <React.Fragment key={`btn-el-${index}`}>
+                          {node.element}
+                        </React.Fragment>
+                      );
+                    })}
               </View>
             </View>
           </View>

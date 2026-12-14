@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { CELL_TYPES } from '../generation/mazeConfig';
-import { CELL_SIZE, gridToWorld, worldToGrid } from '../world/worldCoords';
+import { CELL_SIZE, PLAYER_RADIUS, gridToWorld } from '../world/worldCoords';
 import {
   buildCollectionBurst,
   buildCollectibleItemMesh,
@@ -8,9 +8,17 @@ import {
   buildKeycardMesh,
   disposeObject3D,
   resetCollectionBurst,
+  syncCollectibleObjectQuality,
   updateCollectionBurst,
 } from './buildCollectibles';
 import {
+  DEFAULT_RENDER_QUALITY_PRESET,
+  normalizeQualityPreset,
+} from './renderConfig';
+import {
+  canSweptPlayerCollectibleOverlapBroadphase,
+  createCollectibleContactResult,
+  createCollectibleOverlapScratch,
   getCollectibleColliderSpec,
   getCollectibleWorldCollider,
   testSweptPlayerCollectibleOverlap,
@@ -18,6 +26,7 @@ import {
 import { syncCollectibleHighContrast } from './highContrastOutlines';
 
 const MAX_ACTIVE_BURSTS = 24;
+const BROADPHASE_DISTANCE_MARGIN = 0.05;
 
 function resolveItemId(item) {
   return (
@@ -44,6 +53,7 @@ export class CollectibleManager {
     this._currentMaze = null;
     this._elapsedSec = 0;
     this._highContrastEnabled = false;
+    this._qualityPreset = DEFAULT_RENDER_QUALITY_PRESET;
 
     this.rootGroup = new THREE.Group();
     this.rootGroup.name = 'maze-collectibles-root';
@@ -70,6 +80,43 @@ export class CollectibleManager {
     this.echoPulseCreatedCount = 0;
     this.echoPulseReusedCount = 0;
     this._scratchPrevItemPos = { x: 0, y: 0, z: 0 };
+    this._overlapScratch = createCollectibleOverlapScratch();
+    this._overlapOut = createCollectibleContactResult();
+    this._overlapOptionsScratch = {
+      playerRadius: undefined,
+      playerHeight: undefined,
+      prevItemPos: this._scratchPrevItemPos,
+      scratch: this._overlapScratch,
+      out: this._overlapOut,
+    };
+    this._pulsedCoreMats = new Set();
+    this._pulsedRingMats = new Set();
+  }
+
+  setQualityPreset(qualityPreset = DEFAULT_RENDER_QUALITY_PRESET) {
+    if (this.isDisposed) return false;
+    const nextPreset = normalizeQualityPreset(qualityPreset);
+    if (nextPreset === this._qualityPreset) return false;
+    this._qualityPreset = nextPreset;
+
+    for (const entry of this.items.values()) {
+      syncCollectibleObjectQuality(entry.mesh, nextPreset);
+    }
+    for (const entry of this.keycards.values()) {
+      syncCollectibleObjectQuality(entry.mesh, nextPreset);
+    }
+    for (const entry of this.echoMarkers.values()) {
+      syncCollectibleObjectQuality(entry.mesh, nextPreset);
+    }
+    for (const bucket of [
+      this._echoMarkerPool.step,
+      this._echoMarkerPool.goal,
+    ]) {
+      for (let i = 0; i < bucket.length; i += 1) {
+        syncCollectibleObjectQuality(bucket[i], nextPreset);
+      }
+    }
+    return true;
   }
 
   setHighContrastEnabled(enabled) {
@@ -91,7 +138,7 @@ export class CollectibleManager {
 
   _hasLineOfSightToPlayer(fromX, fromZ, toX, toZ) {
     const grid = this._currentMaze?.grid;
-    if (!Array.isArray(grid) || grid.length === 0) {
+    if (!Array.isArray(grid) || grid.length === 0 || !Array.isArray(grid[0])) {
       return true;
     }
     const dx = toX - fromX;
@@ -100,14 +147,21 @@ export class CollectibleManager {
     if (!Number.isFinite(dist) || dist <= 0.01) {
       return true;
     }
+    const rows = grid.length;
+    const cols = grid[0].length;
+    const originX = -(cols * CELL_SIZE) / 2;
+    const originZ = -(rows * CELL_SIZE) / 2;
     const sampleCount = Math.max(2, Math.ceil(dist / 0.35));
     for (let i = 0; i <= sampleCount; i += 1) {
       const t = i / sampleCount;
       const sx = fromX + dx * t;
       const sz = fromZ + dz * t;
-      const cell = worldToGrid(sx, sz, this._currentMaze);
-      if (!cell) return false;
-      if (grid[cell.row]?.[cell.col] !== CELL_TYPES.PATH) {
+      const col = Math.floor((sx - originX) / CELL_SIZE);
+      const row = Math.floor((sz - originZ) / CELL_SIZE);
+      if (row < 0 || row >= rows || col < 0 || col >= cols) {
+        return false;
+      }
+      if (grid[row]?.[col] !== CELL_TYPES.PATH) {
         return false;
       }
     }
@@ -166,6 +220,7 @@ export class CollectibleManager {
       mesh = buildEchoMarkerMesh(cell, index, total);
     }
 
+    syncCollectibleObjectQuality(mesh, this._qualityPreset);
     syncCollectibleHighContrast(mesh, this._highContrastEnabled);
     mesh.position.x = worldPos.x;
     mesh.position.z = worldPos.z;
@@ -252,6 +307,7 @@ export class CollectibleManager {
       }
       mesh.position.x = worldPos.x;
       mesh.position.z = worldPos.z;
+      syncCollectibleObjectQuality(mesh, this._qualityPreset);
       syncCollectibleHighContrast(mesh, this._highContrastEnabled);
       this.rootGroup.add(mesh);
 
@@ -436,6 +492,7 @@ export class CollectibleManager {
       }
       mesh.position.x = worldPos.x;
       mesh.position.z = worldPos.z;
+      syncCollectibleObjectQuality(mesh, this._qualityPreset);
       syncCollectibleHighContrast(mesh, this._highContrastEnabled);
       this.rootGroup.add(mesh);
 
@@ -466,12 +523,25 @@ export class CollectibleManager {
     if (this.isDisposed || !currPlayerPos) {
       return { items: [], keycards: [] };
     }
-    const overlapOptions = {
-      playerRadius: options.playerRadius,
-      playerHeight: options.playerHeight,
-    };
+    const overlapOptions = this._overlapOptionsScratch;
+    overlapOptions.playerRadius = options?.playerRadius;
+    overlapOptions.playerHeight = options?.playerHeight;
+    overlapOptions.prevItemPos = null;
+    overlapOptions.scratch = this._overlapScratch;
+    overlapOptions.out = this._overlapOut;
+
     const items = [];
     for (const entry of this.items.values()) {
+      if (
+        !canSweptPlayerCollectibleOverlapBroadphase(
+          prevPlayerPos,
+          currPlayerPos,
+          entry,
+          overlapOptions
+        )
+      ) {
+        continue;
+      }
       const contact = testSweptPlayerCollectibleOverlap(
         prevPlayerPos,
         currPlayerPos,
@@ -479,11 +549,21 @@ export class CollectibleManager {
         overlapOptions
       );
       if (contact.overlapping) {
-        items.push({ entry, contact });
+        items.push({ entry, contact: { ...contact } });
       }
     }
     const keycards = [];
     for (const entry of this.keycards.values()) {
+      if (
+        !canSweptPlayerCollectibleOverlapBroadphase(
+          prevPlayerPos,
+          currPlayerPos,
+          entry,
+          overlapOptions
+        )
+      ) {
+        continue;
+      }
       const contact = testSweptPlayerCollectibleOverlap(
         prevPlayerPos,
         currPlayerPos,
@@ -491,9 +571,10 @@ export class CollectibleManager {
         overlapOptions
       );
       if (contact.overlapping) {
-        keycards.push({ entry, contact });
+        keycards.push({ entry, contact: { ...contact } });
       }
     }
+    overlapOptions.prevItemPos = this._scratchPrevItemPos;
     return { items, keycards };
   }
 
@@ -717,7 +798,41 @@ export class CollectibleManager {
     const secondaryAnimDistSq = isPerformancePreset ? 14 * 14 : maxAnimDistSq;
     const prevItemPos = this._scratchPrevItemPos;
 
-    // Animate items & evaluate swept 3D physical capsule-vs-collider pickups
+    // Precompute player horizontal sweep extent once per frame for O(1) distance-squared broadphase.
+    let playerSweepDist = 0;
+    if (hasPlayerPos && sweepStartPos && sweepStartPos !== playerWorldPos) {
+      const sweepDx = px - sweepStartPos.x;
+      const sweepDz = pz - sweepStartPos.z;
+      const sweepDistSq = sweepDx * sweepDx + sweepDz * sweepDz;
+      if (sweepDistSq > 1e-12) {
+        playerSweepDist = Math.sqrt(sweepDistSq);
+      }
+    }
+    const effPlayerRadius =
+      Number.isFinite(playerRadius) && playerRadius > 0
+        ? playerRadius
+        : PLAYER_RADIUS;
+    const baseBroadphaseReach =
+      effPlayerRadius + playerSweepDist + BROADPHASE_DISTANCE_MARGIN;
+
+    const overlapOptions = this._overlapOptionsScratch;
+    overlapOptions.playerRadius = playerRadius;
+    overlapOptions.playerHeight = playerHeight;
+    overlapOptions.prevItemPos = prevItemPos;
+    overlapOptions.scratch = this._overlapScratch;
+    overlapOptions.out = this._overlapOut;
+
+    const canCheckItems =
+      evaluatePickups && hasPlayerPos && typeof onCollectItem === 'function';
+    const canCheckKeycards =
+      evaluatePickups &&
+      hasPlayerPos &&
+      (onCollectKeycard !== null || typeof onCollectItem === 'function');
+
+    this._pulsedCoreMats.clear();
+    this._pulsedRingMats.clear();
+
+    // Animate items & evaluate two-stage (distance-squared broadphase -> swept CCD narrowphase) pickups
     for (const entry of this.items.values()) {
       const { mesh } = entry;
       const data = mesh.userData;
@@ -725,9 +840,10 @@ export class CollectibleManager {
       prevItemPos.y = mesh.position.y;
       prevItemPos.z = mesh.position.z;
 
-      const dx = hasPlayerPos ? px - mesh.position.x : 0;
-      const dz = hasPlayerPos ? pz - mesh.position.z : 0;
-      const distSq = hasPlayerPos ? dx * dx + dz * dz : 0;
+      let dx = hasPlayerPos ? px - mesh.position.x : 0;
+      let dz = hasPlayerPos ? pz - mesh.position.z : 0;
+      let distSq = hasPlayerPos ? dx * dx + dz * dz : 0;
+      let itemMoveDist = 0;
 
       // Spectral Compass magnetizes nearby unobstructed Soul Shards smoothly toward the player,
       // but collection STILL strictly requires genuine 3D physical capsule contact below.
@@ -745,6 +861,10 @@ export class CollectibleManager {
           mesh.position.z += (dz / dist) * step;
           entry.worldPos.x = mesh.position.x;
           entry.worldPos.z = mesh.position.z;
+          itemMoveDist = step;
+          dx = px - mesh.position.x;
+          dz = pz - mesh.position.z;
+          distSq = dx * dx + dz * dz;
         }
       }
 
@@ -764,7 +884,8 @@ export class CollectibleManager {
               ring.rotation.z += delta * (i % 2 === 0 ? 1.8 : -1.4);
             }
           }
-          if (data.coreMat) {
+          if (data.coreMat && !this._pulsedCoreMats.has(data.coreMat)) {
+            this._pulsedCoreMats.add(data.coreMat);
             const pulseBase = Number.isFinite(data.pulseBase)
               ? data.pulseBase
               : 0.72;
@@ -773,29 +894,37 @@ export class CollectibleManager {
               ? data.pulseFreq
               : 3.4;
             data.coreMat.emissiveIntensity =
-              pulseBase + pulseAmp * Math.sin(t * pulseFreq);
+              pulseBase + pulseAmp * Math.sin(this._elapsedSec * pulseFreq);
           }
         }
       }
 
-      if (evaluatePickups && hasPlayerPos && typeof onCollectItem === 'function') {
-        const contact = testSweptPlayerCollectibleOverlap(
-          sweepStartPos,
-          playerWorldPos,
-          entry,
-          {
-            playerRadius,
-            playerHeight,
-            prevItemPos,
+      if (canCheckItems) {
+        const colRadius = entry.collider?.radius || 0.32;
+        const maxReach = baseBroadphaseReach + colRadius + itemMoveDist;
+        if (
+          distSq <= maxReach * maxReach &&
+          canSweptPlayerCollectibleOverlapBroadphase(
+            sweepStartPos,
+            playerWorldPos,
+            entry,
+            overlapOptions
+          )
+        ) {
+          const contact = testSweptPlayerCollectibleOverlap(
+            sweepStartPos,
+            playerWorldPos,
+            entry,
+            overlapOptions
+          );
+          if (contact.overlapping) {
+            onCollectItem(entry, { ...contact });
           }
-        );
-        if (contact.overlapping) {
-          onCollectItem(entry, contact);
         }
       }
     }
 
-    // Animate Resonance Keycards & evaluate swept 3D physical capsule-vs-collider pickups
+    // Animate Resonance Keycards & evaluate two-stage (broadphase -> swept CCD) pickups
     for (const entry of this.keycards.values()) {
       const { mesh } = entry;
       const data = mesh.userData;
@@ -822,32 +951,39 @@ export class CollectibleManager {
               ring.rotation.z += delta * 2.0;
             }
           }
-          if (data.coreMat) {
-            data.coreMat.emissiveIntensity = 0.8 + 0.35 * Math.sin(t * 3.5);
+          if (data.coreMat && !this._pulsedCoreMats.has(data.coreMat)) {
+            this._pulsedCoreMats.add(data.coreMat);
+            data.coreMat.emissiveIntensity =
+              0.8 + 0.35 * Math.sin(this._elapsedSec * 3.5);
           }
         }
       }
 
-      if (
-        evaluatePickups &&
-        hasPlayerPos &&
-        (onCollectKeycard || typeof onCollectItem === 'function')
-      ) {
-        const contact = testSweptPlayerCollectibleOverlap(
-          sweepStartPos,
-          playerWorldPos,
-          entry,
-          {
-            playerRadius,
-            playerHeight,
-            prevItemPos,
-          }
-        );
-        if (contact.overlapping) {
-          if (onCollectKeycard) {
-            onCollectKeycard(entry, contact);
-          } else {
-            onCollectItem(entry, contact);
+      if (canCheckKeycards) {
+        const colRadius = entry.collider?.radius || 0.32;
+        const maxReach = baseBroadphaseReach + colRadius;
+        if (
+          distSq <= maxReach * maxReach &&
+          canSweptPlayerCollectibleOverlapBroadphase(
+            sweepStartPos,
+            playerWorldPos,
+            entry,
+            overlapOptions
+          )
+        ) {
+          const contact = testSweptPlayerCollectibleOverlap(
+            sweepStartPos,
+            playerWorldPos,
+            entry,
+            overlapOptions
+          );
+          if (contact.overlapping) {
+            const contactSnapshot = { ...contact };
+            if (onCollectKeycard) {
+              onCollectKeycard(entry, contactSnapshot);
+            } else {
+              onCollectItem(entry, contactSnapshot);
+            }
           }
         }
       }
@@ -872,8 +1008,10 @@ export class CollectibleManager {
         const s = 0.92 + pulse * 0.16;
         data.ringMesh.scale.setScalar(s);
       }
-      if (data.ringMat) {
-        data.ringMat.opacity = 0.55 + pulse * 0.35;
+      if (data.ringMat && !this._pulsedRingMats.has(data.ringMat)) {
+        this._pulsedRingMats.add(data.ringMat);
+        const sharedPulse = 0.5 + 0.5 * Math.sin(this._elapsedSec * 3.4);
+        data.ringMat.opacity = 0.58 + sharedPulse * 0.3;
       }
     }
 
@@ -1017,6 +1155,10 @@ export class CollectibleManager {
       this.rootGroup = null;
     }
     this.scene = null;
+    this._overlapOptionsScratch = null;
+    this._overlapScratch = null;
+    this._overlapOut = null;
+    this._scratchPrevItemPos = null;
     return true;
   }
 }

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { memo } from 'react';
 import { StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import {
   DEFAULT_MAX_STAMINA,
@@ -24,7 +24,7 @@ import {
  *
  * Uses `pointerEvents="none"` so it never intercepts camera look swipes.
  */
-export default function StaminaIndicator({
+function StaminaIndicator({
   visible = true,
   stamina = DEFAULT_MAX_STAMINA,
   maxStamina = DEFAULT_MAX_STAMINA,
@@ -160,6 +160,11 @@ export default function StaminaIndicator({
     </View>
   );
 }
+
+const MemoizedStaminaIndicator = memo(StaminaIndicator);
+MemoizedStaminaIndicator.displayName = 'StaminaIndicator';
+
+export default MemoizedStaminaIndicator;
 
 const styles = StyleSheet.create({
   container: {

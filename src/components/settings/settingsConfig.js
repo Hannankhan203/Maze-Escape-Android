@@ -7,7 +7,8 @@
  * for upcoming gameplay and 3D rendering modules.
  */
 
-import { Dimensions, PixelRatio } from 'react-native';
+import { Platform } from 'react-native';
+import { AUDIO_DEFAULTS } from '../../theme/tokens';
 import {
   CAMERA_MODES,
   DEFAULT_KEY_BINDINGS,
@@ -17,6 +18,8 @@ import {
   TOUCH_CONTROL_MODES,
 } from '../../utils/persistence';
 import { CLOUD_SETTINGS_SYNC_STATES } from '../../hooks/useCloudSettingsSync';
+
+export { AUDIO_DEFAULTS };
 
 export const SETTINGS_TABS = Object.freeze([
   { id: 'audio', label: 'Audio' },
@@ -108,24 +111,26 @@ export function formatFovDegrees(value) {
 }
 
 /**
- * Estimates a sensible graphics preset for the current device using native
- * display density and pixel resolution while preserving canonical preset keys.
+ * Returns a conservative, deterministic graphics preset recommendation.
+ *
+ * React Native / Expo Go does not expose reliable Android GPU hardware tier
+ * benchmarks, and high display density / FHD+ resolution is common on budget
+ * and mid-range Android devices. Never infer `'high'` from screen density or
+ * pixel count; prefer `'performance'` (Low) on Android as the safe baseline
+ * and `'balanced'` on iOS/web while keeping manual Low / Balanced / High
+ * selection fully available in Settings.
  */
 export function resolveRecommendedGraphicsPreset() {
   try {
-    const pixelRatio = PixelRatio.get() || 1;
-    const { width = 0, height = 0 } = Dimensions.get('window') || {};
-    const physicalPixels =
-      Math.max(0, width * pixelRatio) * Math.max(0, height * pixelRatio);
-    if (pixelRatio >= 2.75 && physicalPixels >= 2_400_000) {
-      return 'high';
+    if (Platform.OS === 'android') {
+      return 'performance';
     }
-    if (pixelRatio >= 1.75 && physicalPixels >= 1_100_000) {
+    if (Platform.OS === 'ios' || Platform.OS === 'web') {
       return 'balanced';
     }
     return 'performance';
   } catch {
-    return 'balanced';
+    return 'performance';
   }
 }
 

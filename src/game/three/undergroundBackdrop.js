@@ -14,6 +14,9 @@ import {
 } from './mazeSurfaceTextures';
 import { DEFAULT_RENDER_QUALITY_PRESET } from './renderConfig';
 import {
+  createTieredMaterial,
+  disposeMaterialWithTierPeer,
+  getMaterialForQualityTier,
   isSharedResource,
   markSharedResource,
   registerSharedPoolClearer,
@@ -407,15 +410,19 @@ export function buildUndergroundBackdrop(
   apronUv.needsUpdate = true;
 
   const useDetailMaps = shouldUseSurfaceDetailMaps(preset);
-  const apronMat = new THREE.MeshStandardMaterial({
-    color: BACKDROP_PALETTE.apron,
-    map: resolvedSurfaceSet.floor.map,
-    roughnessMap: useDetailMaps ? resolvedSurfaceSet.floor.roughnessMap : null,
-    bumpMap: useDetailMaps ? resolvedSurfaceSet.floor.bumpMap : null,
-    bumpScale: 0.03,
-    roughness: 0.96,
-    metalness: 0.02,
-  });
+  const useLambert = !useDetailMaps;
+  const apronMat = createTieredMaterial(
+    {
+      color: BACKDROP_PALETTE.apron,
+      map: resolvedSurfaceSet.floor.map,
+      roughnessMap: useDetailMaps ? resolvedSurfaceSet.floor.roughnessMap : null,
+      bumpMap: useDetailMaps ? resolvedSurfaceSet.floor.bumpMap : null,
+      bumpScale: 0.03,
+      roughness: 0.96,
+      metalness: 0.02,
+    },
+    { useLambert }
+  );
   const apronMesh = new THREE.Mesh(apronGeo, apronMat);
   apronMesh.name = 'backdrop-subfloor-apron';
   apronMesh.position.y = -0.72;
@@ -430,16 +437,19 @@ export function buildUndergroundBackdrop(
   const pierBaseY = -0.72;
   const pierHeight = vaultDeckY - pierBaseY;
 
-  const pierMat = new THREE.MeshStandardMaterial({
-    color: BACKDROP_PALETTE.pierConcrete,
-    map: resolvedSurfaceSet.wall.map,
-    roughnessMap: useDetailMaps ? resolvedSurfaceSet.wall.roughnessMap : null,
-    bumpMap: useDetailMaps ? resolvedSurfaceSet.wall.bumpMap : null,
-    bumpScale: 0.04,
-    roughness: 0.94,
-    metalness: 0.03,
-    vertexColors: true,
-  });
+  const pierMat = createTieredMaterial(
+    {
+      color: BACKDROP_PALETTE.pierConcrete,
+      map: resolvedSurfaceSet.wall.map,
+      roughnessMap: useDetailMaps ? resolvedSurfaceSet.wall.roughnessMap : null,
+      bumpMap: useDetailMaps ? resolvedSurfaceSet.wall.bumpMap : null,
+      bumpScale: 0.04,
+      roughness: 0.94,
+      metalness: 0.03,
+      vertexColors: true,
+    },
+    { useLambert }
+  );
 
   const innerSpacing = Math.max(16, Math.min(26, maxSpan * 0.28));
   const innerPierPositions = buildPerimeterRingPositions(
@@ -523,16 +533,19 @@ export function buildUndergroundBackdrop(
     }
   }
 
-  const vaultMat = new THREE.MeshStandardMaterial({
-    color: BACKDROP_PALETTE.vaultDeck,
-    map: resolvedSurfaceSet.ceiling.map,
-    roughnessMap: useDetailMaps ? resolvedSurfaceSet.ceiling.roughnessMap : null,
-    bumpMap: useDetailMaps ? resolvedSurfaceSet.ceiling.bumpMap : null,
-    bumpScale: 0.035,
-    roughness: 0.95,
-    metalness: 0.02,
-    vertexColors: true,
-  });
+  const vaultMat = createTieredMaterial(
+    {
+      color: BACKDROP_PALETTE.vaultDeck,
+      map: resolvedSurfaceSet.ceiling.map,
+      roughnessMap: useDetailMaps ? resolvedSurfaceSet.ceiling.roughnessMap : null,
+      bumpMap: useDetailMaps ? resolvedSurfaceSet.ceiling.bumpMap : null,
+      bumpScale: 0.035,
+      roughness: 0.95,
+      metalness: 0.02,
+      vertexColors: true,
+    },
+    { useLambert }
+  );
 
   const vaultGeo = buildMergedBoxesWithCulling(vaultBoxes, {
     tileUnits: CELL_SIZE * 3,
@@ -616,12 +629,15 @@ export function buildUndergroundBackdrop(
     }
   }
 
-  const gantryMat = new THREE.MeshStandardMaterial({
-    color: BACKDROP_PALETTE.gantrySteel,
-    roughness: 0.72,
-    metalness: 0.52,
-    vertexColors: true,
-  });
+  const gantryMat = createTieredMaterial(
+    {
+      color: BACKDROP_PALETTE.gantrySteel,
+      roughness: 0.72,
+      metalness: 0.52,
+      vertexColors: true,
+    },
+    { useLambert: true, lambertColorLift: 0.04 }
+  );
 
   const gantryGeo = buildMergedBoxesWithCulling(gantryBoxes, {
     tileUnits: 2.5,
@@ -707,12 +723,15 @@ export function buildUndergroundBackdrop(
     });
   }
 
-  const ductMat = new THREE.MeshStandardMaterial({
-    color: BACKDROP_PALETTE.hvacDuct,
-    roughness: 0.62,
-    metalness: 0.48,
-    vertexColors: true,
-  });
+  const ductMat = createTieredMaterial(
+    {
+      color: BACKDROP_PALETTE.hvacDuct,
+      roughness: 0.62,
+      metalness: 0.48,
+      vertexColors: true,
+    },
+    { useLambert: true, lambertColorLift: 0.04 }
+  );
 
   const ductGeo = buildMergedBoxesWithCulling(ductBoxes, {
     tileUnits: 3.0,
@@ -749,11 +768,14 @@ export function buildUndergroundBackdrop(
   }
 
   let cableMesh = null;
-  const cableMat = new THREE.MeshStandardMaterial({
-    color: BACKDROP_PALETTE.cableSheath,
-    roughness: 0.84,
-    metalness: 0.18,
-  });
+  const cableMat = createTieredMaterial(
+    {
+      color: BACKDROP_PALETTE.cableSheath,
+      roughness: 0.84,
+      metalness: 0.18,
+    },
+    { useLambert: true, lambertColorLift: 0.03 }
+  );
   const mergedCableGeo = mergeIndexedGeometries(cableGeos, {
     includeVertexColors: false,
     disposeInputs: true,
@@ -861,6 +883,10 @@ export function buildUndergroundBackdrop(
     isUndergroundBackdrop: true,
     coreGroup,
     extendedGroup,
+    apronMesh,
+    innerPiersMesh,
+    outerPiersMesh,
+    vaultMesh,
     apronMat,
     pierMat,
     vaultMat,
@@ -897,6 +923,10 @@ export function syncUndergroundBackdropQuality(
   const ud = backdropGroup.userData;
   const isPerformance = preset === 'performance';
 
+  backdropGroup.visible = !isPerformance;
+  if (ud.coreGroup) {
+    ud.coreGroup.visible = !isPerformance;
+  }
   if (ud.extendedGroup) {
     ud.extendedGroup.visible = !isPerformance;
   }
@@ -904,12 +934,28 @@ export function syncUndergroundBackdropQuality(
     ud.beaconHaloMesh.visible = !isPerformance;
   }
 
-  const surfaceSet = getMazeSurfaceTextureSet({ qualityPreset: preset });
-  const useDetailMaps = shouldUseSurfaceDetailMaps(preset);
+  if (!isPerformance) {
+    const surfaceSet = getMazeSurfaceTextureSet({ qualityPreset: preset });
+    const useDetailMaps = shouldUseSurfaceDetailMaps(preset);
+    const useLambert = !useDetailMaps;
 
-  syncMaterialSurfaceBundle(ud.apronMat, surfaceSet.floor, true, useDetailMaps);
-  syncMaterialSurfaceBundle(ud.pierMat, surfaceSet.wall, true, useDetailMaps);
-  syncMaterialSurfaceBundle(ud.vaultMat, surfaceSet.ceiling, true, useDetailMaps);
+    if (ud.apronMesh && ud.apronMat) {
+      ud.apronMat = getMaterialForQualityTier(ud.apronMat, useLambert);
+      ud.apronMesh.material = ud.apronMat;
+      syncMaterialSurfaceBundle(ud.apronMat, surfaceSet.floor, true, useDetailMaps);
+    }
+    if (ud.pierMat) {
+      ud.pierMat = getMaterialForQualityTier(ud.pierMat, useLambert);
+      if (ud.innerPiersMesh) ud.innerPiersMesh.material = ud.pierMat;
+      if (ud.outerPiersMesh) ud.outerPiersMesh.material = ud.pierMat;
+      syncMaterialSurfaceBundle(ud.pierMat, surfaceSet.wall, true, useDetailMaps);
+    }
+    if (ud.vaultMesh && ud.vaultMat) {
+      ud.vaultMat = getMaterialForQualityTier(ud.vaultMat, useLambert);
+      ud.vaultMesh.material = ud.vaultMat;
+      syncMaterialSurfaceBundle(ud.vaultMat, surfaceSet.ceiling, true, useDetailMaps);
+    }
+  }
   ud.activeDetail = preset;
 }
 
@@ -927,26 +973,47 @@ export function updateUndergroundBackdrop(
   if (!ud.extendedGroup?.visible || !ud.beaconBulbMesh) return;
   if (reducedMotion || qualityPreset === 'performance') return;
 
+  // Distant cavern warning beacons pulse slowly; updating at ~15 Hz with a
+  // change epsilon eliminates ~75% of per-frame instanceColor GPU uploads.
+  const lastSec = ud.lastBeaconUpdateSec;
+  if (
+    Number.isFinite(lastSec) &&
+    elapsedSec >= lastSec &&
+    elapsedSec - lastSec < 0.066
+  ) {
+    return;
+  }
+  ud.lastBeaconUpdateSec = elapsedSec;
+
   const beacons = ud.beaconPositions;
   const col = ud.tempColor;
   const bulbMesh = ud.beaconBulbMesh;
   const haloMesh = ud.beaconHaloMesh;
+  const halosVisible = Boolean(haloMesh && haloMesh.visible);
+  let anyChanged = false;
 
   for (let i = 0; i < beacons.length; i += 1) {
     const b = beacons[i];
     const wave = 0.65 + 0.35 * Math.sin(elapsedSec * b.speed + b.phase);
+    if (Number.isFinite(b.lastWave) && Math.abs(wave - b.lastWave) < 0.012) {
+      continue;
+    }
+    b.lastWave = wave;
+    anyChanged = true;
     col
       .setHex(b.isCrimson ? BACKDROP_PALETTE.beaconCrimson : BACKDROP_PALETTE.beaconAmber)
       .multiplyScalar(wave);
     bulbMesh.setColorAt(i, col);
-    if (haloMesh && haloMesh.visible) {
+    if (halosVisible) {
       haloMesh.setColorAt(i, col);
     }
   }
 
-  if (bulbMesh.instanceColor) bulbMesh.instanceColor.needsUpdate = true;
-  if (haloMesh && haloMesh.visible && haloMesh.instanceColor) {
-    haloMesh.instanceColor.needsUpdate = true;
+  if (anyChanged) {
+    if (bulbMesh.instanceColor) bulbMesh.instanceColor.needsUpdate = true;
+    if (halosVisible && haloMesh.instanceColor) {
+      haloMesh.instanceColor.needsUpdate = true;
+    }
   }
 }
 
@@ -971,11 +1038,10 @@ export function disposeUndergroundBackdrop(backdropGroup) {
         const m = mats[i];
         if (m && !isSharedResource(m) && !disposedMats.has(m)) {
           disposedMats.add(m);
-          try {
-            m.dispose?.();
-          } catch {
-            // Ignore teardown errors on lost context.
+          if (m.userData?.tierPeer) {
+            disposedMats.add(m.userData.tierPeer);
           }
+          disposeMaterialWithTierPeer(m);
         }
       }
     }

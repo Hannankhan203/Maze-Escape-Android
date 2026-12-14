@@ -143,28 +143,10 @@ function markDiscovered(exploration, row, col) {
   return 1;
 }
 
-/**
- * Progressively reveals maze cells around `cell`:
- * - Immediate 3x3 neighborhood (player cell + surrounding walls/doors)
- * - Short corridor line-of-sight rays along cardinal directions (stopping at walls)
- *   plus adjacent corridor walls so explored hallways read cleanly on the minimap.
- */
-export function revealAroundCell(exploration, maze, cell, options = {}) {
-  const dims = getGridDims(maze);
-  if (!exploration || !dims || !cell) {
-    return { changed: false, newlyRevealed: 0 };
+function revealAroundCellCount(exploration, grid, rows, cols, cell, corridorRange) {
+  if (!isInBounds(cell.row, cell.col, rows, cols)) {
+    return 0;
   }
-  if (exploration.rows !== dims.rows || exploration.cols !== dims.cols) {
-    return { changed: false, newlyRevealed: 0 };
-  }
-  if (!isInBounds(cell.row, cell.col, dims.rows, dims.cols)) {
-    return { changed: false, newlyRevealed: 0 };
-  }
-
-  const corridorRange = Math.max(
-    1,
-    Math.min(8, Number.isFinite(options.corridorRange) ? options.corridorRange : 4)
-  );
 
   let newlyRevealed = 0;
 
@@ -181,11 +163,11 @@ export function revealAroundCell(exploration, maze, cell, options = {}) {
     for (let step = 1; step <= corridorRange; step += 1) {
       const r = cell.row + dir.row * step;
       const c = cell.col + dir.col * step;
-      if (!isInBounds(r, c, dims.rows, dims.cols)) break;
+      if (!isInBounds(r, c, rows, cols)) break;
 
       newlyRevealed += markDiscovered(exploration, r, c);
 
-      if (maze.grid[r][c] !== CELL_TYPES.PATH) {
+      if (grid[r][c] !== CELL_TYPES.PATH) {
         // Reveal stopping wall cell, do not look behind walls
         break;
       }
@@ -201,10 +183,76 @@ export function revealAroundCell(exploration, maze, cell, options = {}) {
     }
   }
 
+  return newlyRevealed;
+}
+
+/**
+ * Progressively reveals maze cells around `cell`:
+ * - Immediate 3x3 neighborhood (player cell + surrounding walls/doors)
+ * - Short corridor line-of-sight rays along cardinal directions (stopping at walls)
+ *   plus adjacent corridor walls so explored hallways read cleanly on the minimap.
+ */
+export function revealAroundCell(exploration, maze, cell, options = {}) {
+  const grid = maze?.grid;
+  if (!exploration || !Array.isArray(grid) || grid.length === 0 || !Array.isArray(grid[0]) || !cell) {
+    return { changed: false, newlyRevealed: 0 };
+  }
+  const rows = grid.length;
+  const cols = grid[0].length;
+  if (exploration.rows !== rows || exploration.cols !== cols) {
+    return { changed: false, newlyRevealed: 0 };
+  }
+
+  const corridorRange = Math.max(
+    1,
+    Math.min(8, Number.isFinite(options.corridorRange) ? options.corridorRange : 4)
+  );
+  const newlyRevealed = revealAroundCellCount(
+    exploration,
+    grid,
+    rows,
+    cols,
+    cell,
+    corridorRange
+  );
+
   return {
     changed: newlyRevealed > 0,
     newlyRevealed,
   };
+}
+
+function revealPathsInRadiusCount(exploration, grid, rows, cols, cell, radiusTiles) {
+  if (!isInBounds(cell.row, cell.col, rows, cols)) {
+    return 0;
+  }
+
+  const radius = Math.max(
+    1,
+    Number(radiusTiles) || SPIRIT_LANTERN_REVEAL_RADIUS_TILES
+  );
+  const radiusSq = radius * radius;
+  const ceilR = Math.ceil(radius);
+  let newlyRevealed = 0;
+
+  for (let dr = -ceilR; dr <= ceilR; dr += 1) {
+    const drSq = dr * dr;
+    for (let dc = -ceilR; dc <= ceilR; dc += 1) {
+      if (drSq + dc * dc > radiusSq) continue;
+      const r = cell.row + dr;
+      const c = cell.col + dc;
+      if (!isInBounds(r, c, rows, cols)) continue;
+      if (grid[r][c] === CELL_TYPES.PATH) {
+        newlyRevealed += markDiscovered(exploration, r, c);
+        for (let d = 0; d < CARDINAL_DIRS.length; d += 1) {
+          const dir = CARDINAL_DIRS[d];
+          newlyRevealed += markDiscovered(exploration, r + dir.row, c + dir.col);
+        }
+      }
+    }
+  }
+
+  return newlyRevealed;
 }
 
 /**
@@ -217,39 +265,24 @@ export function revealPathsInRadius(
   cell,
   radiusTiles = SPIRIT_LANTERN_REVEAL_RADIUS_TILES
 ) {
-  const dims = getGridDims(maze);
-  if (!exploration || !dims || !cell) {
+  const grid = maze?.grid;
+  if (!exploration || !Array.isArray(grid) || grid.length === 0 || !Array.isArray(grid[0]) || !cell) {
     return { changed: false, newlyRevealed: 0 };
   }
-  if (exploration.rows !== dims.rows || exploration.cols !== dims.cols) {
-    return { changed: false, newlyRevealed: 0 };
-  }
-  if (!isInBounds(cell.row, cell.col, dims.rows, dims.cols)) {
+  const rows = grid.length;
+  const cols = grid[0].length;
+  if (exploration.rows !== rows || exploration.cols !== cols) {
     return { changed: false, newlyRevealed: 0 };
   }
 
-  const radius = Math.max(
-    1,
-    Number(radiusTiles) || SPIRIT_LANTERN_REVEAL_RADIUS_TILES
+  const newlyRevealed = revealPathsInRadiusCount(
+    exploration,
+    grid,
+    rows,
+    cols,
+    cell,
+    radiusTiles
   );
-  const ceilR = Math.ceil(radius);
-  let newlyRevealed = 0;
-
-  for (let dr = -ceilR; dr <= ceilR; dr += 1) {
-    for (let dc = -ceilR; dc <= ceilR; dc += 1) {
-      if (Math.hypot(dr, dc) > radius) continue;
-      const r = cell.row + dr;
-      const c = cell.col + dc;
-      if (!isInBounds(r, c, dims.rows, dims.cols)) continue;
-      if (maze.grid[r][c] === CELL_TYPES.PATH) {
-        newlyRevealed += markDiscovered(exploration, r, c);
-        for (let d = 0; d < CARDINAL_DIRS.length; d += 1) {
-          const dir = CARDINAL_DIRS[d];
-          newlyRevealed += markDiscovered(exploration, r + dir.row, c + dir.col);
-        }
-      }
-    }
-  }
 
   return {
     changed: newlyRevealed > 0,
@@ -257,28 +290,11 @@ export function revealPathsInRadius(
   };
 }
 
-/**
- * Reveals the shortest-path corridor cells along `echoPath` (and their flanking walls)
- * when Echo Reveal is active.
- */
-export function revealEchoPath(exploration, maze, echoPath = []) {
-  const dims = getGridDims(maze);
-  if (
-    !exploration ||
-    !dims ||
-    !Array.isArray(echoPath) ||
-    echoPath.length === 0
-  ) {
-    return { changed: false, newlyRevealed: 0 };
-  }
-  if (exploration.rows !== dims.rows || exploration.cols !== dims.cols) {
-    return { changed: false, newlyRevealed: 0 };
-  }
-
+function revealEchoPathCount(exploration, rows, cols, echoPath) {
   let newlyRevealed = 0;
   for (let i = 0; i < echoPath.length; i += 1) {
     const step = echoPath[i];
-    if (!step || !isInBounds(step.row, step.col, dims.rows, dims.cols)) continue;
+    if (!step || !isInBounds(step.row, step.col, rows, cols)) continue;
     newlyRevealed += markDiscovered(exploration, step.row, step.col);
     for (let d = 0; d < CARDINAL_DIRS.length; d += 1) {
       const dir = CARDINAL_DIRS[d];
@@ -289,11 +305,62 @@ export function revealEchoPath(exploration, maze, echoPath = []) {
       );
     }
   }
+  return newlyRevealed;
+}
+
+/**
+ * Reveals the shortest-path corridor cells along `echoPath` (and their flanking walls)
+ * when Echo Reveal is active.
+ */
+export function revealEchoPath(exploration, maze, echoPath = []) {
+  const grid = maze?.grid;
+  if (
+    !exploration ||
+    !Array.isArray(grid) ||
+    grid.length === 0 ||
+    !Array.isArray(grid[0]) ||
+    !Array.isArray(echoPath) ||
+    echoPath.length === 0
+  ) {
+    return { changed: false, newlyRevealed: 0 };
+  }
+  const rows = grid.length;
+  const cols = grid[0].length;
+  if (exploration.rows !== rows || exploration.cols !== cols) {
+    return { changed: false, newlyRevealed: 0 };
+  }
+
+  const newlyRevealed = revealEchoPathCount(exploration, rows, cols, echoPath);
 
   return {
     changed: newlyRevealed > 0,
     newlyRevealed,
   };
+}
+
+function revealTargetsInRadiusCount(exploration, rows, cols, cell, list, radiusSq) {
+  if (!Array.isArray(list) || list.length === 0) return 0;
+  let newlyRevealed = 0;
+  for (let i = 0; i < list.length; i += 1) {
+    const target = list[i];
+    if (!target || !isInBounds(target.row, target.col, rows, cols)) {
+      continue;
+    }
+    const dr = target.row - cell.row;
+    const dc = target.col - cell.col;
+    if (dr * dr + dc * dc <= radiusSq) {
+      newlyRevealed += markDiscovered(exploration, target.row, target.col);
+      for (let d = 0; d < CARDINAL_DIRS.length; d += 1) {
+        const dir = CARDINAL_DIRS[d];
+        newlyRevealed += markDiscovered(
+          exploration,
+          target.row + dir.row,
+          target.col + dir.col
+        );
+      }
+    }
+  }
+  return newlyRevealed;
 }
 
 /**
@@ -310,11 +377,13 @@ export function revealNearbyObjectivesInRadius(
     radiusTiles = SPECTRAL_COMPASS_REVEAL_RADIUS_TILES,
   } = {}
 ) {
-  const dims = getGridDims(maze);
-  if (!exploration || !dims || !cell) {
+  const grid = maze?.grid;
+  if (!exploration || !Array.isArray(grid) || grid.length === 0 || !Array.isArray(grid[0]) || !cell) {
     return { changed: false, newlyRevealed: 0 };
   }
-  if (exploration.rows !== dims.rows || exploration.cols !== dims.cols) {
+  const rows = grid.length;
+  const cols = grid[0].length;
+  if (exploration.rows !== rows || exploration.cols !== cols) {
     return { changed: false, newlyRevealed: 0 };
   }
 
@@ -322,32 +391,10 @@ export function revealNearbyObjectivesInRadius(
     1,
     Number(radiusTiles) || SPECTRAL_COMPASS_REVEAL_RADIUS_TILES
   );
-  let newlyRevealed = 0;
-
-  const checkTargets = (list) => {
-    if (!Array.isArray(list)) return;
-    for (let i = 0; i < list.length; i += 1) {
-      const target = list[i];
-      if (!target || !isInBounds(target.row, target.col, dims.rows, dims.cols)) {
-        continue;
-      }
-      const dist = Math.hypot(target.row - cell.row, target.col - cell.col);
-      if (dist <= radius) {
-        newlyRevealed += markDiscovered(exploration, target.row, target.col);
-        for (let d = 0; d < CARDINAL_DIRS.length; d += 1) {
-          const dir = CARDINAL_DIRS[d];
-          newlyRevealed += markDiscovered(
-            exploration,
-            target.row + dir.row,
-            target.col + dir.col
-          );
-        }
-      }
-    }
-  };
-
-  checkTargets(items);
-  checkTargets(keycards);
+  const radiusSq = radius * radius;
+  const newlyRevealed =
+    revealTargetsInRadiusCount(exploration, rows, cols, cell, items, radiusSq) +
+    revealTargetsInRadiusCount(exploration, rows, cols, cell, keycards, radiusSq);
 
   return {
     changed: newlyRevealed > 0,
@@ -371,39 +418,63 @@ export function applyMinimapRevealEffects(
     spiritLanternActive = false,
     echoRevealActive = false,
     spectralCompassActive = false,
+    out = null,
   } = {}
 ) {
-  if (!exploration || !maze) {
-    return { changed: false, newlyRevealed: 0 };
+  const result = out || { changed: false, newlyRevealed: 0 };
+  const grid = maze?.grid;
+  if (
+    !exploration ||
+    !Array.isArray(grid) ||
+    grid.length === 0 ||
+    !Array.isArray(grid[0])
+  ) {
+    result.changed = false;
+    result.newlyRevealed = 0;
+    return result;
+  }
+
+  const rows = grid.length;
+  const cols = grid[0].length;
+  if (exploration.rows !== rows || exploration.cols !== cols) {
+    result.changed = false;
+    result.newlyRevealed = 0;
+    return result;
   }
 
   const activeCell = playerCell || maze.start;
   let totalNewlyRevealed = 0;
 
   if (activeCell) {
-    const baseRes = revealAroundCell(exploration, maze, activeCell);
-    totalNewlyRevealed += baseRes.newlyRevealed;
+    totalNewlyRevealed += revealAroundCellCount(
+      exploration,
+      grid,
+      rows,
+      cols,
+      activeCell,
+      4
+    );
   }
 
   const isSpiritLantern = Boolean(
     spiritLanternActive || (activeEffects?.spiritLanternRemainingMs || 0) > 0
   );
   if (isSpiritLantern && activeCell) {
-    const lanternRes = revealPathsInRadius(
+    totalNewlyRevealed += revealPathsInRadiusCount(
       exploration,
-      maze,
+      grid,
+      rows,
+      cols,
       activeCell,
       SPIRIT_LANTERN_REVEAL_RADIUS_TILES
     );
-    totalNewlyRevealed += lanternRes.newlyRevealed;
   }
 
   const isEchoReveal = Boolean(
     echoRevealActive || (activeEffects?.echoRevealRemainingMs || 0) > 0
   );
   if (isEchoReveal && Array.isArray(echoPath) && echoPath.length > 0) {
-    const echoRes = revealEchoPath(exploration, maze, echoPath);
-    totalNewlyRevealed += echoRes.newlyRevealed;
+    totalNewlyRevealed += revealEchoPathCount(exploration, rows, cols, echoPath);
   }
 
   const isSpectralCompass = Boolean(
@@ -411,23 +482,16 @@ export function applyMinimapRevealEffects(
       (activeEffects?.spectralCompassRemainingMs || 0) > 0
   );
   if (isSpectralCompass && activeCell) {
-    const compassRes = revealNearbyObjectivesInRadius(
-      exploration,
-      maze,
-      activeCell,
-      {
-        items,
-        keycards,
-        radiusTiles: SPECTRAL_COMPASS_REVEAL_RADIUS_TILES,
-      }
-    );
-    totalNewlyRevealed += compassRes.newlyRevealed;
+    const radiusSq =
+      SPECTRAL_COMPASS_REVEAL_RADIUS_TILES * SPECTRAL_COMPASS_REVEAL_RADIUS_TILES;
+    totalNewlyRevealed +=
+      revealTargetsInRadiusCount(exploration, rows, cols, activeCell, items, radiusSq) +
+      revealTargetsInRadiusCount(exploration, rows, cols, activeCell, keycards, radiusSq);
   }
 
-  return {
-    changed: totalNewlyRevealed > 0,
-    newlyRevealed: totalNewlyRevealed,
-  };
+  result.changed = totalNewlyRevealed > 0;
+  result.newlyRevealed = totalNewlyRevealed;
+  return result;
 }
 
 /**
@@ -440,36 +504,47 @@ export function hasCorridorLineOfSight(
   toCell,
   maxDistanceTiles = ENEMY_DIRECT_SIGHT_RADIUS_TILES
 ) {
-  const dims = getGridDims(maze);
-  if (!dims || !fromCell || !toCell) return false;
+  const grid = maze?.grid;
   if (
-    !isInBounds(fromCell.row, fromCell.col, dims.rows, dims.cols) ||
-    !isInBounds(toCell.row, toCell.col, dims.rows, dims.cols)
+    !Array.isArray(grid) ||
+    grid.length === 0 ||
+    !Array.isArray(grid[0]) ||
+    !fromCell ||
+    !toCell
+  ) {
+    return false;
+  }
+  const rows = grid.length;
+  const cols = grid[0].length;
+  if (
+    !isInBounds(fromCell.row, fromCell.col, rows, cols) ||
+    !isInBounds(toCell.row, toCell.col, rows, cols)
   ) {
     return false;
   }
   if (
-    maze.grid[fromCell.row][fromCell.col] === CELL_TYPES.WALL ||
-    maze.grid[toCell.row][toCell.col] === CELL_TYPES.WALL
+    grid[fromCell.row][fromCell.col] === CELL_TYPES.WALL ||
+    grid[toCell.row][toCell.col] === CELL_TYPES.WALL
   ) {
     return false;
   }
 
   const dRow = toCell.row - fromCell.row;
   const dCol = toCell.col - fromCell.col;
-  const dist = Math.hypot(dRow, dCol);
-  if (dist > maxDistanceTiles) return false;
-  if (dist < 1e-4) return true;
+  const distSq = dRow * dRow + dCol * dCol;
+  if (distSq > maxDistanceTiles * maxDistanceTiles) return false;
+  if (distSq < 1e-8) return true;
 
+  const dist = Math.sqrt(distSq);
   const steps = Math.max(2, Math.ceil(dist * 4));
   for (let i = 1; i < steps; i += 1) {
     const t = i / steps;
     const sampleRow = Math.floor(fromCell.row + 0.5 + dRow * t);
     const sampleCol = Math.floor(fromCell.col + 0.5 + dCol * t);
-    if (!isInBounds(sampleRow, sampleCol, dims.rows, dims.cols)) {
+    if (!isInBounds(sampleRow, sampleCol, rows, cols)) {
       return false;
     }
-    if (maze.grid[sampleRow][sampleCol] === CELL_TYPES.WALL) {
+    if (grid[sampleRow][sampleCol] === CELL_TYPES.WALL) {
       return false;
     }
   }
@@ -541,6 +616,10 @@ export function resolveVisibleMinimapEnemies({
 
   const originX = -(dims.cols * CELL_SIZE) / 2;
   const originZ = -(dims.rows * CELL_SIZE) / 2;
+  const watchersEyeRadiusSq =
+    WATCHERS_EYE_REVEAL_RADIUS_TILES * WATCHERS_EYE_REVEAL_RADIUS_TILES;
+  const playerCellScratch = { row: playerRow, col: playerCol };
+  const enemyCellScratch = { row: 0, col: 0 };
   const visible = [];
 
   for (let i = 0; i < enemyList.length; i += 1) {
@@ -556,7 +635,7 @@ export function resolveVisibleMinimapEnemies({
     if (wPos && Number.isFinite(wPos.x) && Number.isFinite(wPos.z)) {
       colFrac = (wPos.x - originX) / CELL_SIZE;
       rowFrac = (wPos.z - originZ) / CELL_SIZE;
-      const gridCell = worldToGrid(wPos.x, wPos.z, maze);
+      const gridCell = worldToGrid(wPos.x, wPos.z, maze, enemyCellScratch);
       if (gridCell) {
         row = gridCell.row;
         col = gridCell.col;
@@ -590,27 +669,29 @@ export function resolveVisibleMinimapEnemies({
 
     if (!isInBounds(row, col, dims.rows, dims.cols)) continue;
 
-    const distTiles = Math.hypot(
-      (rowFrac ?? row + 0.5) - playerRowFrac,
-      (colFrac ?? col + 0.5) - playerColFrac
-    );
+    const dRow = (rowFrac ?? row + 0.5) - playerRowFrac;
+    const dCol = (colFrac ?? col + 0.5) - playerColFrac;
+    const distSq = dRow * dRow + dCol * dCol;
 
     let visibilityReason = null;
     if (
-      (isWatchersEye && distTiles <= WATCHERS_EYE_REVEAL_RADIUS_TILES) ||
+      (isWatchersEye && distSq <= watchersEyeRadiusSq) ||
       enemy.isWatchersEyeRevealed === true
     ) {
       visibilityReason = 'watchers_eye';
-    } else if (
-      isCellDiscovered(exploration, row, col) &&
-      hasCorridorLineOfSight(
-        maze,
-        { row: playerRow, col: playerCol },
-        { row, col },
-        ENEMY_DIRECT_SIGHT_RADIUS_TILES
-      )
-    ) {
-      visibilityReason = 'line_of_sight';
+    } else if (isCellDiscovered(exploration, row, col)) {
+      enemyCellScratch.row = row;
+      enemyCellScratch.col = col;
+      if (
+        hasCorridorLineOfSight(
+          maze,
+          playerCellScratch,
+          enemyCellScratch,
+          ENEMY_DIRECT_SIGHT_RADIUS_TILES
+        )
+      ) {
+        visibilityReason = 'line_of_sight';
+      }
     }
 
     if (!visibilityReason) continue;
@@ -865,16 +946,54 @@ export function resolveMinimapDpr(devicePixelRatio) {
 }
 
 /**
+ * Allocates a caller-owned scratch object for `computeMinimapProjection()`.
+ */
+export function createMinimapProjectionScratch() {
+  return {
+    rows: 0,
+    cols: 0,
+    width: MINIMAP_DEFAULT_WIDTH,
+    height: MINIMAP_DEFAULT_HEIGHT,
+    cellSize: 0,
+    offsetX: 0,
+    offsetY: 0,
+  };
+}
+
+/**
+ * Allocates a caller-owned scratch object for `computeMinimapPlayerCoords()`.
+ */
+export function createMinimapPlayerCoordsScratch() {
+  return {
+    row: 1,
+    col: 1,
+    rowFrac: 1.5,
+    colFrac: 1.5,
+    yaw: 0,
+    fx: 0,
+    fy: -1,
+    rx: 1,
+    ry: 0,
+  };
+}
+
+/**
  * Computes exact whole-maze uniform auto-fit projection matching web `renderMinimapCanvas()`.
+ * Pass a caller-owned `out` object to avoid per-tick allocations.
  */
 export function computeMinimapProjection(
   maze,
   width = MINIMAP_DEFAULT_WIDTH,
   height = MINIMAP_DEFAULT_HEIGHT,
-  padding = MINIMAP_PADDING
+  padding = MINIMAP_PADDING,
+  out = null
 ) {
-  const dims = getGridDims(maze);
-  if (!dims) return null;
+  const grid = maze?.grid;
+  if (!Array.isArray(grid) || grid.length === 0 || !Array.isArray(grid[0])) {
+    return null;
+  }
+  const rows = grid.length;
+  const cols = grid[0].length;
 
   const safeW = Number.isFinite(width) && width > 0 ? width : MINIMAP_DEFAULT_WIDTH;
   const safeH =
@@ -883,44 +1002,68 @@ export function computeMinimapProjection(
 
   const drawW = Math.max(1, safeW - safePad * 2);
   const drawH = Math.max(1, safeH - safePad * 2);
-  const cellSize = Math.min(drawW / dims.cols, drawH / dims.rows);
-  const offsetX = (safeW - cellSize * dims.cols) / 2;
-  const offsetY = (safeH - cellSize * dims.rows) / 2;
+  const cellSize = Math.min(drawW / cols, drawH / rows);
+  const offsetX = (safeW - cellSize * cols) / 2;
+  const offsetY = (safeH - cellSize * rows) / 2;
 
-  return {
-    rows: dims.rows,
-    cols: dims.cols,
-    width: safeW,
-    height: safeH,
-    cellSize,
-    offsetX,
-    offsetY,
+  const target = out || {
+    rows: 0,
+    cols: 0,
+    width: 0,
+    height: 0,
+    cellSize: 0,
+    offsetX: 0,
+    offsetY: 0,
   };
+  target.rows = rows;
+  target.cols = cols;
+  target.width = safeW;
+  target.height = safeH;
+  target.cellSize = cellSize;
+  target.offsetX = offsetX;
+  target.offsetY = offsetY;
+  return target;
 }
 
 /**
  * Resolves continuous fractional grid coordinates and heading basis from player world/grid pose.
+ * Pass a caller-owned `out` object to avoid per-tick allocations.
  */
 export function computeMinimapPlayerCoords(
   maze,
   playerCell = null,
   playerWorldPos = null,
-  yaw = 0
+  yaw = 0,
+  out = null
 ) {
-  const dims = getGridDims(maze);
-  if (!dims) {
-    return {
-      row: 1,
-      col: 1,
-      rowFrac: 1.5,
-      colFrac: 1.5,
-      yaw: Number.isFinite(yaw) ? yaw : 0,
-      fx: 0,
-      fy: -1,
-      rx: 1,
-      ry: 0,
-    };
+  const target = out || {
+    row: 1,
+    col: 1,
+    rowFrac: 1.5,
+    colFrac: 1.5,
+    yaw: 0,
+    fx: 0,
+    fy: -1,
+    rx: 1,
+    ry: 0,
+  };
+  const grid = maze?.grid;
+  const safeYaw = Number.isFinite(yaw) ? yaw : 0;
+  if (!Array.isArray(grid) || grid.length === 0 || !Array.isArray(grid[0])) {
+    target.row = 1;
+    target.col = 1;
+    target.rowFrac = 1.5;
+    target.colFrac = 1.5;
+    target.yaw = safeYaw;
+    target.fx = 0;
+    target.fy = -1;
+    target.rx = 1;
+    target.ry = 0;
+    return target;
   }
+
+  const rows = grid.length;
+  const cols = grid[0].length;
 
   let colFrac = Number.isInteger(playerCell?.col)
     ? playerCell.col + 0.5
@@ -934,35 +1077,33 @@ export function computeMinimapPlayerCoords(
     Number.isFinite(playerWorldPos.x) &&
     Number.isFinite(playerWorldPos.z)
   ) {
-    const originX = -(dims.cols * CELL_SIZE) / 2;
-    const originZ = -(dims.rows * CELL_SIZE) / 2;
+    const originX = -(cols * CELL_SIZE) / 2;
+    const originZ = -(rows * CELL_SIZE) / 2;
     colFrac = Math.max(
       0.5,
-      Math.min(dims.cols - 0.5, (playerWorldPos.x - originX) / CELL_SIZE)
+      Math.min(cols - 0.5, (playerWorldPos.x - originX) / CELL_SIZE)
     );
     rowFrac = Math.max(
       0.5,
-      Math.min(dims.rows - 0.5, (playerWorldPos.z - originZ) / CELL_SIZE)
+      Math.min(rows - 0.5, (playerWorldPos.z - originZ) / CELL_SIZE)
     );
   }
 
-  const safeYaw = Number.isFinite(yaw) ? yaw : 0;
   const fx = -Math.sin(safeYaw);
   const fy = -Math.cos(safeYaw);
   const rx = -fy;
   const ry = fx;
 
-  return {
-    row: Math.max(0, Math.min(dims.rows - 1, Math.floor(rowFrac))),
-    col: Math.max(0, Math.min(dims.cols - 1, Math.floor(colFrac))),
-    rowFrac,
-    colFrac,
-    yaw: safeYaw,
-    fx,
-    fy,
-    rx,
-    ry,
-  };
+  target.row = Math.max(0, Math.min(rows - 1, Math.floor(rowFrac)));
+  target.col = Math.max(0, Math.min(cols - 1, Math.floor(colFrac)));
+  target.rowFrac = rowFrac;
+  target.colFrac = colFrac;
+  target.yaw = safeYaw;
+  target.fx = fx;
+  target.fy = fy;
+  target.rx = rx;
+  target.ry = ry;
+  return target;
 }
 
 /**
@@ -970,10 +1111,18 @@ export function computeMinimapPlayerCoords(
  * horizontal row runs so large 51x51+ mazes render cleanly in minimal native View nodes.
  */
 export function buildDiscoveredTerrainRuns(maze, exploration) {
-  const dims = getGridDims(maze);
-  if (!dims || !exploration || exploration.discoveredCount <= 0) {
+  const grid = maze?.grid;
+  if (
+    !Array.isArray(grid) ||
+    grid.length === 0 ||
+    !Array.isArray(grid[0]) ||
+    !exploration ||
+    exploration.discoveredCount <= 0
+  ) {
     return [];
   }
+  const rows = grid.length;
+  const cols = grid[0].length;
 
   const hasBounds =
     Number.isInteger(exploration.minRow) &&
@@ -983,16 +1132,16 @@ export function buildDiscoveredTerrainRuns(maze, exploration) {
 
   const startRow = hasBounds ? Math.max(0, exploration.minRow) : 0;
   const endRow = hasBounds
-    ? Math.min(dims.rows - 1, exploration.maxRow)
-    : dims.rows - 1;
+    ? Math.min(rows - 1, exploration.maxRow)
+    : rows - 1;
   const startCol = hasBounds ? Math.max(0, exploration.minCol) : 0;
   const endCol = hasBounds
-    ? Math.min(dims.cols - 1, exploration.maxCol)
-    : dims.cols - 1;
+    ? Math.min(cols - 1, exploration.maxCol)
+    : cols - 1;
 
   const runs = [];
   for (let r = startRow; r <= endRow; r += 1) {
-    const rowArr = maze.grid[r];
+    const rowArr = grid[r];
     let runStart = -1;
     let runIsWall = false;
 

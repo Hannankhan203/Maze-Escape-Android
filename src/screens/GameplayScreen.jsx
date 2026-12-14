@@ -1,6 +1,9 @@
 import React, {
+  forwardRef,
+  memo,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useMemo,
   useReducer,
   useRef,
@@ -113,6 +116,177 @@ const TORCH_BUTTON_SIZE = 48;
 const JOYSTICK_HIT_PADDING = 14;
 const WEAPON_FEEDBACK_DURATION_MS = 1500;
 const EMPTY_ARRAY = Object.freeze([]);
+const ABILITY_EFFECT_TIMER_KEYS = Object.freeze([
+  'echoRevealRemainingMs',
+  'phantomVeilRemainingMs',
+  'spectralCompassRemainingMs',
+  'timeFragmentRemainingMs',
+  'watchersEyeRemainingMs',
+  'spiritLanternRemainingMs',
+]);
+
+function extractTorchButtonFlags(flashlightSnapshot) {
+  const active = Boolean(flashlightSnapshot?.active);
+  const isLit = Boolean(flashlightSnapshot?.isLit);
+  const isCritical =
+    flashlightSnapshot?.level === BATTERY_HUD_LEVELS.CRITICAL;
+  const isEmpty = (Number(flashlightSnapshot?.battery) || 0) <= 0;
+  return { active, isLit, isCritical, isEmpty };
+}
+
+function cloneAbilityEffectTimers(activeEffects) {
+  return {
+    echoRevealRemainingMs: Math.max(
+      0,
+      Number(activeEffects?.echoRevealRemainingMs) || 0
+    ),
+    phantomVeilRemainingMs: Math.max(
+      0,
+      Number(activeEffects?.phantomVeilRemainingMs) || 0
+    ),
+    spectralCompassRemainingMs: Math.max(
+      0,
+      Number(activeEffects?.spectralCompassRemainingMs) || 0
+    ),
+    timeFragmentRemainingMs: Math.max(
+      0,
+      Number(activeEffects?.timeFragmentRemainingMs) || 0
+    ),
+    watchersEyeRemainingMs: Math.max(
+      0,
+      Number(activeEffects?.watchersEyeRemainingMs) || 0
+    ),
+    spiritLanternRemainingMs: Math.max(
+      0,
+      Number(activeEffects?.spiritLanternRemainingMs) || 0
+    ),
+  };
+}
+
+/**
+ * Isolated top-right Stamina + Flashlight HUD container.
+ * Receives ~75ms stamina/flashlight snapshots imperatively via ref so
+ * continuous drain/recharge never triggers root GameplayScreen re-renders.
+ */
+const TopRightVitalsHud = memo(
+  forwardRef(function TopRightVitalsHud(
+    {
+      visible,
+      topInset,
+      rightInset,
+      reducedMotion,
+      initialStamina,
+      initialFlashlight,
+      onLayout,
+    },
+    ref
+  ) {
+    const [stamina, setStamina] = useState(initialStamina);
+    const [flashlight, setFlashlight] = useState(initialFlashlight);
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        setStamina(nextStamina) {
+          if (nextStamina && typeof nextStamina === 'object') {
+            setStamina(nextStamina);
+          }
+        },
+        setFlashlight(nextFlashlight) {
+          if (nextFlashlight && typeof nextFlashlight === 'object') {
+            setFlashlight(nextFlashlight);
+          }
+        },
+      }),
+      []
+    );
+
+    if (!visible) {
+      return null;
+    }
+
+    return (
+      <View
+        pointerEvents="none"
+        onLayout={onLayout}
+        style={[
+          styles.staminaHudOverlay,
+          { top: topInset, right: rightInset },
+        ]}
+      >
+        <StaminaIndicator
+          visible={visible}
+          stamina={stamina.stamina}
+          maxStamina={stamina.maxStamina}
+          isExhausted={stamina.isExhausted}
+          isSprinting={stamina.isSprinting}
+          status={stamina.status}
+          reducedMotion={reducedMotion}
+        />
+        <FlashlightIndicator
+          visible={visible}
+          active={flashlight.active}
+          isLit={flashlight.isLit}
+          battery={flashlight.battery}
+          maxBattery={flashlight.maxBattery}
+          level={flashlight.level}
+          isFlickering={flashlight.isFlickering}
+          reducedMotion={reducedMotion}
+        />
+      </View>
+    );
+  })
+);
+TopRightVitalsHud.displayName = 'TopRightVitalsHud';
+
+/**
+ * Isolated AbilityHotbar wrapper that receives 100ms countdown ticks
+ * imperatively via ref so timer countdowns update only the ability chips
+ * without re-rendering GameplayScreen or unrelated HUD overlays.
+ */
+const LiveAbilityHotbar = memo(
+  forwardRef(function LiveAbilityHotbar(
+    { activeEffects: baseActiveEffects, ...restProps },
+    ref
+  ) {
+    const [timerState, setTimerState] = useState(() => ({
+      activeEffects: baseActiveEffects || null,
+      echoPulseRemainingMs: 0,
+    }));
+
+    useEffect(() => {
+      setTimerState((prev) => ({
+        activeEffects: baseActiveEffects || null,
+        echoPulseRemainingMs: prev.echoPulseRemainingMs,
+      }));
+    }, [baseActiveEffects]);
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        setTimers(nextActiveEffects, nextEchoPulseRemainingMs) {
+          setTimerState({
+            activeEffects: nextActiveEffects || null,
+            echoPulseRemainingMs: Math.max(
+              0,
+              Number(nextEchoPulseRemainingMs) || 0
+            ),
+          });
+        },
+      }),
+      []
+    );
+
+    return (
+      <AbilityHotbar
+        {...restProps}
+        activeEffects={timerState.activeEffects}
+        echoPulseRemainingMs={timerState.echoPulseRemainingMs}
+      />
+    );
+  })
+);
+LiveAbilityHotbar.displayName = 'LiveAbilityHotbar';
 
 function buildInitialWeaponHud(sourceState = null) {
   const maxFlareAmmo =
@@ -227,9 +401,13 @@ export default function GameplayScreen({
   const isPauseMenuOpenRef = useRef(isPauseMenuOpen);
   const [pauseSnapshot, setPauseSnapshot] = useState(null);
   const [isSprintPressed, setIsSprintPressed] = useState(false);
-  const [staminaHud, setStaminaHud] = useState(() => buildStaminaHudSnapshot());
-  const [flashlightHud, setFlashlightHud] = useState(() =>
-    buildFlashlightHudSnapshot(
+  const initialStaminaSnapshotRef = useRef(null);
+  if (initialStaminaSnapshotRef.current === null) {
+    initialStaminaSnapshotRef.current = buildStaminaHudSnapshot();
+  }
+  const initialFlashlightSnapshotRef = useRef(null);
+  if (initialFlashlightSnapshotRef.current === null) {
+    initialFlashlightSnapshotRef.current = buildFlashlightHudSnapshot(
       restoredSavePayload?.gameState
         ? {
             active: false,
@@ -237,12 +415,22 @@ export default function GameplayScreen({
             maxBattery: restoredSavePayload.gameState.maxBattery,
           }
         : null
-    )
+    );
+  }
+  const topRightVitalsRef = useRef(null);
+  const abilityHotbarRef = useRef(null);
+  const staminaHudRef = useRef(initialStaminaSnapshotRef.current);
+  const flashlightHudRef = useRef(initialFlashlightSnapshotRef.current);
+  const [torchButtonFlags, setTorchButtonFlags] = useState(() =>
+    extractTorchButtonFlags(initialFlashlightSnapshotRef.current)
   );
-  const prevFlashlightActiveRef = useRef(flashlightHud.active);
+  const prevFlashlightActiveRef = useRef(
+    initialFlashlightSnapshotRef.current.active
+  );
   const [weaponHud, setWeaponHud] = useState(() =>
     buildInitialWeaponHud(restoredSavePayload?.gameState || null)
   );
+  const weaponHudRef = useRef(weaponHud);
   const [specialCameraState, setSpecialCameraState] = useState(null);
   const [weaponFeedbackMessage, setWeaponFeedbackMessage] = useState(null);
   const [isAppActive, setIsAppActive] = useState(
@@ -254,7 +442,12 @@ export default function GameplayScreen({
   const [staminaHudHeight, setStaminaHudHeight] = useState(74);
   const [vitalsBarHeight, setVitalsBarHeight] = useState(26);
   const [abilityStripHeight, setAbilityStripHeight] = useState(0);
-  const [echoPulseRemainingMs, setEchoPulseRemainingMs] = useState(0);
+  const [isEchoPulseHudActive, setIsEchoPulseHudActive] = useState(false);
+  const liveAbilityClockRef = useRef({
+    effects: cloneAbilityEffectTimers(null),
+    echoPulseRemainingMs: 0,
+    pendingDeltaMs: 0,
+  });
 
   // Lazily create or restore the maze scene data once per gameplay session so
   // re-renders, resizes, settings changes, and GL recovery reuse the exact maze
@@ -386,6 +579,9 @@ export default function GameplayScreen({
   const toastTimersRef = useRef(new Map());
   const subtitleTimerRef = useRef(null);
   const sessionProgressRef = useRef(sessionProgress);
+  const latestPlayerCellRef = useRef(
+    sessionProgress?.playerPos || sessionMazeSceneData?.maze?.start || null
+  );
   const getSaveSnapshotRef = useRef(null);
   const lastSyncedWeaponAmmoRef = useRef({
     flareAmmo: weaponHud.flareAmmo,
@@ -1251,6 +1447,41 @@ export default function GameplayScreen({
     [playCueWithSubtitle, pushToast, touchHapticsEnabled]
   );
 
+  const flushPendingPlayerCell = useCallback((shouldDispatch = true) => {
+    const latestCell = latestPlayerCellRef.current;
+    const current = sessionProgressRef.current;
+    if (
+      !current ||
+      !latestCell ||
+      !Number.isInteger(latestCell.row) ||
+      !Number.isInteger(latestCell.col)
+    ) {
+      return current;
+    }
+    const prevCell = current.playerPos;
+    if (
+      prevCell &&
+      prevCell.row === latestCell.row &&
+      prevCell.col === latestCell.col
+    ) {
+      return current;
+    }
+    const syncAction = {
+      type: 'SYNC_PLAYER_CELL',
+      row: latestCell.row,
+      col: latestCell.col,
+      skipCollectibles: true,
+    };
+    const nextProgress = gameReducer(current, syncAction);
+    if (nextProgress !== current) {
+      sessionProgressRef.current = nextProgress;
+      if (shouldDispatch) {
+        dispatchProgress(syncAction);
+      }
+    }
+    return sessionProgressRef.current;
+  }, []);
+
   const handleOpenPause = useCallback(() => {
     if (
       isTransitioning ||
@@ -1264,9 +1495,16 @@ export default function GameplayScreen({
     resetAllControlInputs();
     viewportBridgeRef.current?.setWeaponAiming?.(false);
     clearWeaponFeedback();
+    flushPendingPlayerCell(true);
     setPauseSnapshot(getSaveSnapshotRef.current?.() || null);
     setIsPauseMenuOpen(true);
-  }, [clearWeaponFeedback, isTransitioning, resetAllControlInputs, touchRouter]);
+  }, [
+    clearWeaponFeedback,
+    flushPendingPlayerCell,
+    isTransitioning,
+    resetAllControlInputs,
+    touchRouter,
+  ]);
 
   const handleResume = useCallback(() => {
     setPauseSnapshot(null);
@@ -1284,6 +1522,8 @@ export default function GameplayScreen({
     const replayAction = createReplayLevelAction(current);
     const nextProgress = gameReducer(current, replayAction);
     sessionProgressRef.current = nextProgress;
+    latestPlayerCellRef.current =
+      nextProgress?.playerPos || nextProgress?.maze?.start || null;
     dispatchProgress(replayAction);
 
     const nextInitialWeapon = buildInitialWeaponHud(nextProgress);
@@ -1297,12 +1537,23 @@ export default function GameplayScreen({
     setSavedBaseline(null);
     runTimerRef.current?.reset(0);
     setSpecialCameraState(null);
-    setStaminaHud(buildStaminaHudSnapshot());
-    setFlashlightHud(buildFlashlightHudSnapshot());
+    const resetStamina = buildStaminaHudSnapshot();
+    staminaHudRef.current = resetStamina;
+    topRightVitalsRef.current?.setStamina(resetStamina);
+    const resetFlashlight = buildFlashlightHudSnapshot();
+    flashlightHudRef.current = resetFlashlight;
+    topRightVitalsRef.current?.setFlashlight(resetFlashlight);
+    setTorchButtonFlags(extractTorchButtonFlags(resetFlashlight));
     prevFlashlightActiveRef.current = false;
     setWeaponHud(nextInitialWeapon);
     setWayfinderHintsRemaining(DEFAULT_MAX_WAYFINDER_HINTS);
-    setEchoPulseRemainingMs(0);
+    liveAbilityClockRef.current = {
+      effects: cloneAbilityEffectTimers(nextProgress?.activeEffects),
+      echoPulseRemainingMs: 0,
+      pendingDeltaMs: 0,
+    };
+    setIsEchoPulseHudActive(false);
+    abilityHotbarRef.current?.setTimers(liveAbilityClockRef.current.effects, 0);
     setViewportSessionKey((prev) => prev + 1);
     setRunId((prev) => prev + 1);
     setPauseSnapshot(null);
@@ -1356,6 +1607,8 @@ export default function GameplayScreen({
       chamberLoaded: nextInitialWeapon.chamberLoaded,
     };
     sessionProgressRef.current = nextProgress;
+    latestPlayerCellRef.current =
+      nextProgress?.playerPos || nextMazeSceneData?.maze?.start || null;
 
     setSessionMazeSceneData(nextMazeSceneData);
     setInitialPersistenceSnapshot(nextPersistence);
@@ -1363,18 +1616,27 @@ export default function GameplayScreen({
     setSavedBaseline(null);
     runTimerRef.current?.reset(0);
     setSpecialCameraState(null);
-    setStaminaHud(buildStaminaHudSnapshot());
-    setFlashlightHud(
-      buildFlashlightHudSnapshot({
-        active: false,
-        battery: nextProgress.battery,
-        maxBattery: nextProgress.maxBattery,
-      })
-    );
+    const nextStamina = buildStaminaHudSnapshot();
+    staminaHudRef.current = nextStamina;
+    topRightVitalsRef.current?.setStamina(nextStamina);
+    const nextFlashlight = buildFlashlightHudSnapshot({
+      active: false,
+      battery: nextProgress.battery,
+      maxBattery: nextProgress.maxBattery,
+    });
+    flashlightHudRef.current = nextFlashlight;
+    topRightVitalsRef.current?.setFlashlight(nextFlashlight);
+    setTorchButtonFlags(extractTorchButtonFlags(nextFlashlight));
     prevFlashlightActiveRef.current = false;
     setWeaponHud(nextInitialWeapon);
     setWayfinderHintsRemaining(DEFAULT_MAX_WAYFINDER_HINTS);
-    setEchoPulseRemainingMs(0);
+    liveAbilityClockRef.current = {
+      effects: cloneAbilityEffectTimers(nextProgress?.activeEffects),
+      echoPulseRemainingMs: 0,
+      pendingDeltaMs: 0,
+    };
+    setIsEchoPulseHudActive(false);
+    abilityHotbarRef.current?.setTimers(liveAbilityClockRef.current.effects, 0);
     setViewportSessionKey((prev) => prev + 1);
     setRunId((prev) => prev + 1);
     setPauseSnapshot(null);
@@ -1421,6 +1683,8 @@ export default function GameplayScreen({
         chamberLoaded: nextInitialWeapon.chamberLoaded,
       };
       sessionProgressRef.current = nextProgress;
+      latestPlayerCellRef.current =
+        nextProgress?.playerPos || nextMazeSceneData?.maze?.start || null;
 
       setSessionMazeSceneData(nextMazeSceneData);
       setInitialPersistenceSnapshot(nextPersistence);
@@ -1433,18 +1697,27 @@ export default function GameplayScreen({
       );
       runTimerRef.current?.reset(restoredElapsedMs);
       setSpecialCameraState(null);
-      setStaminaHud(buildStaminaHudSnapshot());
-      setFlashlightHud(
-        buildFlashlightHudSnapshot({
-          active: false,
-          battery: nextProgress.battery,
-          maxBattery: nextProgress.maxBattery,
-        })
-      );
+      const restoredStamina = buildStaminaHudSnapshot();
+      staminaHudRef.current = restoredStamina;
+      topRightVitalsRef.current?.setStamina(restoredStamina);
+      const restoredFlashlight = buildFlashlightHudSnapshot({
+        active: false,
+        battery: nextProgress.battery,
+        maxBattery: nextProgress.maxBattery,
+      });
+      flashlightHudRef.current = restoredFlashlight;
+      topRightVitalsRef.current?.setFlashlight(restoredFlashlight);
+      setTorchButtonFlags(extractTorchButtonFlags(restoredFlashlight));
       prevFlashlightActiveRef.current = false;
       setWeaponHud(nextInitialWeapon);
       setWayfinderHintsRemaining(DEFAULT_MAX_WAYFINDER_HINTS);
-      setEchoPulseRemainingMs(0);
+      liveAbilityClockRef.current = {
+        effects: cloneAbilityEffectTimers(nextProgress?.activeEffects),
+        echoPulseRemainingMs: 0,
+        pendingDeltaMs: 0,
+      };
+      setIsEchoPulseHudActive(false);
+      abilityHotbarRef.current?.setTimers(liveAbilityClockRef.current.effects, 0);
       setViewportSessionKey((prev) => prev + 1);
       setRunId((prev) => prev + 1);
       setPauseSnapshot(null);
@@ -1462,18 +1735,48 @@ export default function GameplayScreen({
     [handleApplyRestoredSave]
   );
 
+  const flushPendingAbilityTick = useCallback((shouldDispatch = true) => {
+    const clock = liveAbilityClockRef.current;
+    const pendingDeltaMs = clock.pendingDeltaMs || 0;
+    if (pendingDeltaMs > 0) {
+      clock.pendingDeltaMs = 0;
+      const current = sessionProgressRef.current;
+      if (current) {
+        const tickAction = { type: 'TICK_ABILITIES', deltaMs: pendingDeltaMs };
+        const nextProgress = gameReducer(current, tickAction);
+        sessionProgressRef.current = nextProgress;
+        if (shouldDispatch) {
+          dispatchProgress(tickAction);
+        }
+      }
+    }
+    return sessionProgressRef.current;
+  }, []);
+
   const getSaveSnapshot = useCallback(() => {
     const playerSnapshot = viewportBridgeRef.current?.getPlayerState?.() || null;
-    const liveWeapon = viewportBridgeRef.current?.getWeaponState?.() || weaponHud;
+    const liveWeapon =
+      viewportBridgeRef.current?.getWeaponState?.() || weaponHudRef.current;
     const liveFlashlight =
-      viewportBridgeRef.current?.getFlashlightState?.() || flashlightHud;
+      viewportBridgeRef.current?.getFlashlightState?.() ||
+      flashlightHudRef.current;
     const elapsedMs = runTimerRef.current ? runTimerRef.current.getElapsedMs() : 0;
+    const pendingDeltaMs = liveAbilityClockRef.current.pendingDeltaMs || 0;
+    const syncedProgress = flushPendingPlayerCell(false) || sessionProgressRef.current;
+    const baseProgress = syncedProgress;
+    const liveProgress =
+      pendingDeltaMs > 0 && baseProgress
+        ? gameReducer(baseProgress, {
+            type: 'TICK_ABILITIES',
+            deltaMs: pendingDeltaMs,
+          })
+        : baseProgress;
     const gameState = buildLiveGameplaySaveState({
       mazeSceneData: activeMazeSceneData,
       playerSnapshot,
       weaponState: liveWeapon,
       flashlightState: liveFlashlight,
-      sessionProgress,
+      sessionProgress: liveProgress,
       playtimeMs: elapsedMs,
     });
     return {
@@ -1481,7 +1784,7 @@ export default function GameplayScreen({
       playtimeMs: elapsedMs,
       score: gameState.cumulativeScore ?? 0,
     };
-  }, [activeMazeSceneData, flashlightHud, sessionProgress, weaponHud]);
+  }, [activeMazeSceneData, flushPendingPlayerCell]);
 
   const handleSaveCompleted = useCallback(
     (saveResult, baseline = null) => {
@@ -1537,7 +1840,8 @@ export default function GameplayScreen({
     if (!nextStaminaSnapshot || typeof nextStaminaSnapshot !== 'object') {
       return;
     }
-    setStaminaHud(nextStaminaSnapshot);
+    staminaHudRef.current = nextStaminaSnapshot;
+    topRightVitalsRef.current?.setStamina(nextStaminaSnapshot);
   }, []);
 
   const handleFlashlightChange = useCallback(
@@ -1551,7 +1855,18 @@ export default function GameplayScreen({
       const nextActive = Boolean(nextFlashlightSnapshot.active);
       const prevActive = prevFlashlightActiveRef.current;
       prevFlashlightActiveRef.current = nextActive;
-      setFlashlightHud(nextFlashlightSnapshot);
+      flashlightHudRef.current = nextFlashlightSnapshot;
+      topRightVitalsRef.current?.setFlashlight(nextFlashlightSnapshot);
+
+      const nextFlags = extractTorchButtonFlags(nextFlashlightSnapshot);
+      setTorchButtonFlags((prev) =>
+        prev.active === nextFlags.active &&
+        prev.isLit === nextFlags.isLit &&
+        prev.isCritical === nextFlags.isCritical &&
+        prev.isEmpty === nextFlags.isEmpty
+          ? prev
+          : nextFlags
+      );
 
       if (
         (nextFlashlightSnapshot.reason === 'manual' ||
@@ -1626,7 +1941,10 @@ export default function GameplayScreen({
         flareAmmo: contact?.prevFlareAmmo,
         maxFlareAmmo: contact?.maxFlareAmmo,
       };
-      const current = sessionProgressRef.current;
+      if (entry.type === COLLECTIBLE_TYPES.ECHO_REVEAL) {
+        flushPendingPlayerCell(true);
+      }
+      const current = flushPendingAbilityTick();
       const nextProgress = gameReducer(current, action);
       dispatchProgress(action);
       if (nextProgress !== current) {
@@ -1634,7 +1952,7 @@ export default function GameplayScreen({
         emitProgressEventFeedback(nextProgress.lastEvent);
       }
     },
-    [emitProgressEventFeedback]
+    [emitProgressEventFeedback, flushPendingAbilityTick, flushPendingPlayerCell]
   );
 
   const handleKeycardPickup = useCallback(
@@ -1713,12 +2031,7 @@ export default function GameplayScreen({
       return;
     }
     if (hasWonRef.current || isGameOverRef.current) return;
-    dispatchProgress({
-      type: 'SYNC_PLAYER_CELL',
-      row: cell.row,
-      col: cell.col,
-      skipCollectibles: true,
-    });
+    latestPlayerCellRef.current = { row: cell.row, col: cell.col };
   }, []);
 
   const handleWeaponFeedback = useCallback((feedback) => {
@@ -1760,7 +2073,9 @@ export default function GameplayScreen({
     resetAllControlInputs();
     clearWeaponFeedback();
     setSpecialCameraState(null);
-    setStaminaHud(buildStaminaHudSnapshot());
+    const resetStamina = buildStaminaHudSnapshot();
+    staminaHudRef.current = resetStamina;
+    topRightVitalsRef.current?.setStamina(resetStamina);
     setWeaponHud(buildInitialWeaponHud());
   }, [clearWeaponFeedback, resetAllControlInputs, touchRouter]);
 
@@ -1770,8 +2085,13 @@ export default function GameplayScreen({
       resetAllControlInputs();
       clearWeaponFeedback();
       setSpecialCameraState(null);
-      setStaminaHud(buildStaminaHudSnapshot());
-      setFlashlightHud(buildFlashlightHudSnapshot());
+      const resetStamina = buildStaminaHudSnapshot();
+      staminaHudRef.current = resetStamina;
+      topRightVitalsRef.current?.setStamina(resetStamina);
+      const resetFlashlight = buildFlashlightHudSnapshot();
+      flashlightHudRef.current = resetFlashlight;
+      topRightVitalsRef.current?.setFlashlight(resetFlashlight);
+      setTorchButtonFlags(extractTorchButtonFlags(resetFlashlight));
       prevFlashlightActiveRef.current = false;
       setWeaponHud(buildInitialWeaponHud());
       if (typeof onViewportError === 'function') {
@@ -2000,8 +2320,20 @@ export default function GameplayScreen({
     hasWonRef.current = Boolean(sessionProgress?.hasWon);
     isGameOverRef.current = Boolean(sessionProgress?.isGameOver);
     sessionProgressRef.current = sessionProgress;
+    weaponHudRef.current = weaponHud;
     getSaveSnapshotRef.current = getSaveSnapshot;
   });
+
+  // Sync isolated live ability clock whenever authoritative reducer activeEffects change.
+  useEffect(() => {
+    const clock = liveAbilityClockRef.current;
+    clock.effects = cloneAbilityEffectTimers(sessionProgress?.activeEffects);
+    clock.pendingDeltaMs = 0;
+    abilityHotbarRef.current?.setTimers(
+      { ...clock.effects },
+      clock.echoPulseRemainingMs
+    );
+  }, [sessionProgress?.activeEffects]);
 
   const isSpiritLanternActive =
     (sessionProgress?.activeEffects?.spiritLanternRemainingMs || 0) > 0;
@@ -2052,53 +2384,104 @@ export default function GameplayScreen({
     active3DEffects,
   ]);
 
-  // 100ms ability & effect timer countdown loop
+  // Isolated 100ms ability & echo-pulse timer countdown loop:
+  // Updates only LiveAbilityHotbar at ~10 Hz and dispatches TICK_ABILITIES to
+  // the root GameplayScreen reducer ONLY on discrete expiration or pause/save
+  // flush so active countdowns never re-render GameplayScreen or 3D/HUD siblings.
   const hasActiveAbilityTimer = Boolean(
-    (sessionProgress?.activeEffects?.echoRevealRemainingMs || 0) > 0 ||
-      (sessionProgress?.activeEffects?.phantomVeilRemainingMs || 0) > 0 ||
-      (sessionProgress?.activeEffects?.spectralCompassRemainingMs || 0) > 0 ||
-      (sessionProgress?.activeEffects?.timeFragmentRemainingMs || 0) > 0 ||
-      (sessionProgress?.activeEffects?.watchersEyeRemainingMs || 0) > 0 ||
-      (sessionProgress?.activeEffects?.spiritLanternRemainingMs || 0) > 0
+    isEchoRevealActive ||
+      isPhantomVeilActive ||
+      isSpectralCompassActive ||
+      isTimeFragmentActive ||
+      isWatchersEyeActive ||
+      isSpiritLanternActive
   );
 
   useEffect(() => {
-    if (controlsBlocked || !hasActiveAbilityTimer) {
-      return undefined;
-    }
-    let lastTickMs = Date.now();
-    const intervalId = setInterval(() => {
-      const nowMs = Date.now();
-      const deltaMs = Math.max(0, Math.min(250, nowMs - lastTickMs));
-      lastTickMs = nowMs;
-      if (deltaMs > 0) {
-        dispatchProgress({ type: 'TICK_ABILITIES', deltaMs });
+    if (hasWon || isGameOver) {
+      if (liveAbilityClockRef.current.echoPulseRemainingMs > 0) {
+        liveAbilityClockRef.current.echoPulseRemainingMs = 0;
+        abilityHotbarRef.current?.setTimers(
+          { ...liveAbilityClockRef.current.effects },
+          0
+        );
       }
-    }, 100);
-    return () => clearInterval(intervalId);
-  }, [controlsBlocked, hasActiveAbilityTimer]);
-
-  const isEchoPulseHudActive = echoPulseRemainingMs > 0;
+      setIsEchoPulseHudActive(false);
+    }
+  }, [hasWon, isGameOver]);
 
   useEffect(() => {
-    if (hasWon || isGameOver) {
-      setEchoPulseRemainingMs(0);
+    if (controlsBlocked) {
+      flushPendingAbilityTick();
       return undefined;
     }
-    if (controlsBlocked || !isEchoPulseHudActive) {
+    if (!hasActiveAbilityTimer && !isEchoPulseHudActive) {
       return undefined;
     }
+
     let lastTickMs = Date.now();
     const intervalId = setInterval(() => {
       const nowMs = Date.now();
       const deltaMs = Math.max(0, Math.min(250, nowMs - lastTickMs));
       lastTickMs = nowMs;
-      if (deltaMs > 0) {
-        setEchoPulseRemainingMs((prev) => (prev <= deltaMs ? 0 : prev - deltaMs));
+      if (deltaMs <= 0) return;
+
+      const clock = liveAbilityClockRef.current;
+      const effects = clock.effects;
+      let hadReducerActive = false;
+      let anyReducerExpired = false;
+
+      for (let i = 0; i < ABILITY_EFFECT_TIMER_KEYS.length; i += 1) {
+        const key = ABILITY_EFFECT_TIMER_KEYS[i];
+        const prev = effects[key] || 0;
+        if (prev > 0) {
+          hadReducerActive = true;
+          const next = prev <= deltaMs ? 0 : prev - deltaMs;
+          effects[key] = next;
+          if (next === 0) {
+            anyReducerExpired = true;
+          }
+        }
+      }
+
+      if (hadReducerActive) {
+        clock.pendingDeltaMs += deltaMs;
+      }
+
+      let echoPulseExpired = false;
+      if (clock.echoPulseRemainingMs > 0) {
+        const nextEchoPulse =
+          clock.echoPulseRemainingMs <= deltaMs
+            ? 0
+            : clock.echoPulseRemainingMs - deltaMs;
+        clock.echoPulseRemainingMs = nextEchoPulse;
+        if (nextEchoPulse === 0) {
+          echoPulseExpired = true;
+        }
+      }
+
+      abilityHotbarRef.current?.setTimers(
+        { ...effects },
+        clock.echoPulseRemainingMs
+      );
+
+      if (anyReducerExpired) {
+        flushPendingAbilityTick();
+      }
+      if (echoPulseExpired) {
+        setIsEchoPulseHudActive(false);
       }
     }, 100);
-    return () => clearInterval(intervalId);
-  }, [controlsBlocked, hasWon, isEchoPulseHudActive, isGameOver]);
+
+    return () => {
+      clearInterval(intervalId);
+    };
+  }, [
+    controlsBlocked,
+    flushPendingAbilityTick,
+    hasActiveAbilityTimer,
+    isEchoPulseHudActive,
+  ]);
 
   const isStaminaHudVisible = Boolean(
     !isTransitioning &&
@@ -2121,7 +2504,9 @@ export default function GameplayScreen({
 
   useEffect(() => {
     if (isTransitioning) {
-      setStaminaHud(buildStaminaHudSnapshot());
+      const resetStamina = buildStaminaHudSnapshot();
+      staminaHudRef.current = resetStamina;
+      topRightVitalsRef.current?.setStamina(resetStamina);
     }
   }, [isTransitioning]);
 
@@ -2283,7 +2668,10 @@ export default function GameplayScreen({
 
   const handleActivateAbility = useCallback(
     (abilityType) => {
-      const current = sessionProgressRef.current;
+      if (abilityType === COLLECTIBLE_TYPES.ECHO_PULSE) {
+        flushPendingPlayerCell(true);
+      }
+      const current = flushPendingAbilityTick();
       if (!current || controlsBlocked || current.hasWon || current.isGameOver) {
         return;
       }
@@ -2317,14 +2705,24 @@ export default function GameplayScreen({
         sessionProgressRef.current = nextProgress;
         if (abilityType === COLLECTIBLE_TYPES.ECHO_PULSE) {
           viewportBridgeRef.current?.triggerEchoPulse?.();
-          setEchoPulseRemainingMs(
-            COLLECTIBLE_CONFIG[COLLECTIBLE_TYPES.ECHO_PULSE]?.durationMs || 2000
+          const pulseDurationMs =
+            COLLECTIBLE_CONFIG[COLLECTIBLE_TYPES.ECHO_PULSE]?.durationMs || 2000;
+          liveAbilityClockRef.current.echoPulseRemainingMs = pulseDurationMs;
+          abilityHotbarRef.current?.setTimers(
+            { ...liveAbilityClockRef.current.effects },
+            pulseDurationMs
           );
+          setIsEchoPulseHudActive(true);
         }
         emitProgressEventFeedback(nextProgress.lastEvent);
       }
     },
-    [controlsBlocked, emitProgressEventFeedback]
+    [
+      controlsBlocked,
+      emitProgressEventFeedback,
+      flushPendingAbilityTick,
+      flushPendingPlayerCell,
+    ]
   );
 
   useEffect(() => {
@@ -2536,10 +2934,9 @@ export default function GameplayScreen({
       !specialCameraState?.hidingTransitionOnly &&
       specialCameraState?.stealthState?.hidingFlashlightLeak
   );
-  const isTorchCritical =
-    flashlightHud.level === BATTERY_HUD_LEVELS.CRITICAL;
+  const isTorchCritical = torchButtonFlags.isCritical;
   const isTorchDisabled = Boolean(
-    isTorchBlocked || (!flashlightHud.active && flashlightHud.battery <= 0)
+    isTorchBlocked || (!torchButtonFlags.active && torchButtonFlags.isEmpty)
   );
   const activeMinimapMaze = activeMazeSceneData?.maze || null;
   const minimapLevel =
@@ -2701,7 +3098,11 @@ export default function GameplayScreen({
       weaponFireDisabled: controlsBlocked || weaponHud.isReloading || isSlotTransitioning,
       weaponToggleDisabled: controlsBlocked,
       inventory: sessionProgress?.inventory || null,
-      activeEffects: sessionProgress?.activeEffects || null,
+      activeEffects: {
+        phantomVeilRemainingMs: isPhantomVeilActive ? 1 : 0,
+        timeFragmentRemainingMs: isTimeFragmentActive ? 1 : 0,
+        watchersEyeRemainingMs: isWatchersEyeActive ? 1 : 0,
+      },
       wayfinderEnabled,
       wayfinderHintsRemaining,
     };
@@ -2775,7 +3176,6 @@ export default function GameplayScreen({
     isTransitioning,
     isWatchersEyeActive,
     isWeaponHudVisible,
-    sessionProgress?.activeEffects,
     sessionProgress?.inventory,
     syncActionButtonsInRouter,
     wayfinderEnabled,
@@ -2840,6 +3240,12 @@ export default function GameplayScreen({
           onContextLost={handleViewportContextLost}
           onError={handleViewportError}
           onExitToMenu={handleExitToMenu}
+        />
+
+        <View
+          pointerEvents="none"
+          style={styles.crosshairOverlay}
+          collapsable={false}
         >
           <CenterCrosshair
             visible={isCrosshairVisible}
@@ -2848,7 +3254,7 @@ export default function GameplayScreen({
             reloadKeyLabel="RELOAD"
             reducedMotion={renderConfig.reducedMotion}
           />
-        </NativeGameplayViewport>
+        </View>
 
         {isTouchHudVisible ? (
           <>
@@ -3058,11 +3464,11 @@ export default function GameplayScreen({
             hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
             accessibilityRole="button"
             accessibilityLabel={
-              flashlightHud.active ? 'Turn off Torch' : 'Turn on Torch'
+              torchButtonFlags.active ? 'Turn off Torch' : 'Turn on Torch'
             }
             accessibilityHint="Toggles your character spotlight beam."
             accessibilityState={{
-              selected: flashlightHud.active,
+              selected: torchButtonFlags.active,
               disabled: isTorchDisabled,
             }}
             testID="gameplay-torch-toggle-btn"
@@ -3072,8 +3478,8 @@ export default function GameplayScreen({
                 bottom: torchButtonBottomOffset,
                 right: torchButtonRightOffset,
               },
-              flashlightHud.isLit ? styles.torchButtonActive : null,
-              isTorchCritical && flashlightHud.isLit
+              torchButtonFlags.isLit ? styles.torchButtonActive : null,
+              isTorchCritical && torchButtonFlags.isLit
                 ? styles.torchButtonCritical
                 : null,
               isTorchDisabled ? styles.weaponActionButtonDisabled : null,
@@ -3086,20 +3492,20 @@ export default function GameplayScreen({
               <View
                 style={[
                   styles.torchButtonBody,
-                  flashlightHud.isLit ? styles.torchButtonBodyActive : null,
+                  torchButtonFlags.isLit ? styles.torchButtonBodyActive : null,
                 ]}
               />
               <View
                 style={[
                   styles.torchButtonLens,
-                  flashlightHud.isLit ? styles.torchButtonLensActive : null,
+                  torchButtonFlags.isLit ? styles.torchButtonLensActive : null,
                 ]}
               />
             </View>
             <Text
               style={[
                 styles.torchButtonLabel,
-                flashlightHud.isLit ? styles.torchButtonLabelActive : null,
+                torchButtonFlags.isLit ? styles.torchButtonLabelActive : null,
               ]}
             >
               TORCH
@@ -3316,7 +3722,8 @@ export default function GameplayScreen({
           </View>
         ) : null}
 
-        <AbilityHotbar
+        <LiveAbilityHotbar
+          ref={abilityHotbarRef}
           visible={isGameplayHudVisible}
           topOffset={abilityStripTopOffset}
           leftBound={abilityStripLeftBound}
@@ -3326,7 +3733,6 @@ export default function GameplayScreen({
           showKeyHints={!isTouchHudVisible}
           inventory={sessionProgress?.inventory}
           activeEffects={sessionProgress?.activeEffects}
-          echoPulseRemainingMs={echoPulseRemainingMs}
           controlsBlocked={controlsBlocked}
           wayfinderEnabled={wayfinderEnabled}
           wayfinderHintsRemaining={wayfinderHintsRemaining}
@@ -3339,33 +3745,16 @@ export default function GameplayScreen({
         />
       </View>
 
-      {isStaminaHudVisible ? (
-        <View
-          pointerEvents="none"
-          onLayout={handleStaminaHudLayout}
-          style={[styles.staminaHudOverlay, { top: topInset, right: rightInset }]}
-        >
-          <StaminaIndicator
-            visible={isStaminaHudVisible}
-            stamina={staminaHud.stamina}
-            maxStamina={staminaHud.maxStamina}
-            isExhausted={staminaHud.isExhausted}
-            isSprinting={staminaHud.isSprinting}
-            status={staminaHud.status}
-            reducedMotion={renderConfig.reducedMotion}
-          />
-          <FlashlightIndicator
-            visible={isStaminaHudVisible}
-            active={flashlightHud.active}
-            isLit={flashlightHud.isLit}
-            battery={flashlightHud.battery}
-            maxBattery={flashlightHud.maxBattery}
-            level={flashlightHud.level}
-            isFlickering={flashlightHud.isFlickering}
-            reducedMotion={renderConfig.reducedMotion}
-          />
-        </View>
-      ) : null}
+      <TopRightVitalsHud
+        ref={topRightVitalsRef}
+        visible={isStaminaHudVisible}
+        topInset={topInset}
+        rightInset={rightInset}
+        reducedMotion={renderConfig.reducedMotion}
+        initialStamina={initialStaminaSnapshotRef.current}
+        initialFlashlight={initialFlashlightSnapshotRef.current}
+        onLayout={handleStaminaHudLayout}
+      />
 
       <CollectiblesVitalsHud
         visible={isGameplayHudVisible}
@@ -3494,8 +3883,10 @@ export default function GameplayScreen({
             totalKeys={pauseGameState?.totalKeys ?? 0}
             shardsCollected={pauseGameState?.shardsCollected ?? 0}
             totalShards={pauseGameState?.totalShards ?? 0}
-            flareAmmo={weaponHud.flareAmmo}
-            maxFlareAmmo={weaponHud.maxFlareAmmo}
+            flareAmmo={isPauseScreenVisible ? weaponHud.flareAmmo : 0}
+            maxFlareAmmo={
+              isPauseScreenVisible ? weaponHud.maxFlareAmmo : MAX_FLARE_AMMO
+            }
             objectivesEnabled={pauseGameState?.objectivesEnabled ?? false}
             gameState={pauseGameState}
             elapsedMs={pauseElapsedMs}
@@ -3529,6 +3920,14 @@ const styles = StyleSheet.create({
     width: '100%',
     height: '100%',
     position: 'relative',
+  },
+  crosshairOverlay: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    zIndex: 10,
   },
   hudOverlay: {
     position: 'absolute',

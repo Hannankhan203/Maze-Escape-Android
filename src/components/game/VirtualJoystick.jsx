@@ -1,5 +1,6 @@
 import React, {
   forwardRef,
+  memo,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -536,7 +537,10 @@ const VirtualJoystick = forwardRef(function VirtualJoystick(
   );
 });
 
-export default VirtualJoystick;
+const MemoizedVirtualJoystick = memo(VirtualJoystick);
+MemoizedVirtualJoystick.displayName = 'VirtualJoystick';
+
+export default MemoizedVirtualJoystick;
 
 const styles = StyleSheet.create({
   base: {

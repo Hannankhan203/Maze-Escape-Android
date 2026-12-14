@@ -20,11 +20,19 @@ import {
   normalizeQualityPreset,
 } from './renderConfig';
 import {
+  MAX_CACHED_QUALITY_PRESETS,
+  applyMaterialTierToObject3D,
+  createTieredMaterial,
+  disposeMaterialWithTierPeer,
+  disposeTextureSafely,
   getActiveSharedPoolOwnerCount,
+  getMaterialForQualityTier,
   isSharedResource,
+  isTextureDisposed,
   markSharedResource,
   registerSharedPoolClearer,
   registerTextureAnisotropySyncer,
+  runChunkedRowsAsync,
 } from './sharedResources';
 
 /**
@@ -59,6 +67,33 @@ const GALVANIZED_SIZES = Object.freeze({
 });
 
 const ventTexturePool = new Map();
+const ventPresetLastUsed = new Map();
+const inFlightVentWarmers = new Map();
+let ventLruSeq = 0;
+
+function touchVentPresetLru(presetId) {
+  ventLruSeq += 1;
+  ventPresetLastUsed.set(presetId, ventLruSeq);
+}
+
+function isVentBundleUsable(bundle) {
+  return Boolean(
+    bundle &&
+      !bundle.disposed &&
+      bundle.map &&
+      !isTextureDisposed(bundle.map) &&
+      (!bundle.roughnessMap || !isTextureDisposed(bundle.roughnessMap)) &&
+      (!bundle.bumpMap || !isTextureDisposed(bundle.bumpMap))
+  );
+}
+
+function disposeVentBundle(bundle) {
+  if (!bundle || bundle.disposed) return;
+  bundle.disposed = true;
+  disposeTextureSafely(bundle.map);
+  disposeTextureSafely(bundle.roughnessMap);
+  disposeTextureSafely(bundle.bumpMap);
+}
 
 function clamp(v, min, max) {
   return v < min ? min : v > max ? max : v;
@@ -87,9 +122,123 @@ function createVentDataTexture(data, size, { srgb, anisotropy, qualityPreset }) 
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.anisotropy = Math.max(1, anisotropy || 1);
   tex.flipY = false;
-  tex.userData = { qualityPreset };
+  tex.userData = { qualityPreset, isDisposed: false };
   tex.needsUpdate = true;
   return markSharedResource(tex);
+}
+
+function createGalvanizedBuildState(presetId) {
+  const size = GALVANIZED_SIZES[presetId] || 64;
+  const preset = RENDER_QUALITY_PRESETS[presetId];
+  const anisotropy = preset?.textures?.anisotropyCap ?? 1;
+  const generateDetailMaps = presetId !== 'performance';
+
+  const albedoBytes = new Uint8Array(size * size * 4);
+  const roughBytes = generateDetailMaps ? new Uint8Array(size * size * 4) : null;
+  const bumpBytes = generateDetailMaps ? new Uint8Array(size * size * 4) : null;
+  const cellFreq = 10;
+
+  const processRows = (startY, endY) => {
+    for (let y = startY; y < endY; y += 1) {
+      const v = y / size;
+      const cy = Math.floor(v * cellFreq);
+      const seamV = Math.min(v % 0.5, 0.5 - (v % 0.5)) * size;
+      for (let x = 0; x < size; x += 1) {
+        const u = x / size;
+        const cx = Math.floor(u * cellFreq);
+        const seamU = Math.min(u % 0.5, 0.5 - (u % 0.5)) * size;
+
+        // Galvanized zinc crystal spangle + fine brushed sheet streak
+        const crystalA = hash2i(cx, cy, 211);
+        const crystalB = hash2i((cx + 1) % cellFreq, (cy + 1) % cellFreq, 241);
+        const fx = (u * cellFreq) % 1;
+        const fy = (v * cellFreq) % 1;
+        const spangle = (fx + fy > 1 ? crystalB : crystalA) - 0.5;
+        const brush = (hash2i(x >> 1, y, 307) - 0.5) * 0.08;
+        const grime =
+          (hash2i(Math.floor(u * 4), Math.floor(v * 4), 409) - 0.5) * 0.14;
+
+        const seamDist = Math.min(seamU, seamV);
+        const seamGroove = seamDist < 1.6 ? (1 - seamDist / 1.6) * 0.28 : 0;
+
+        const lum = clamp(
+          0.74 + spangle * 0.14 + brush + grime - seamGroove,
+          0.35,
+          0.95
+        );
+
+        const p = (y * size + x) * 4;
+        const rCol = clamp(Math.round((lum - 0.015) * 255), 0, 255);
+        const gCol = clamp(Math.round(lum * 255), 0, 255);
+        const bCol = clamp(Math.round((lum + 0.025) * 255), 0, 255);
+
+        albedoBytes[p] = rCol;
+        albedoBytes[p + 1] = gCol;
+        albedoBytes[p + 2] = bCol;
+        albedoBytes[p + 3] = 255;
+
+        if (generateDetailMaps) {
+          const rough = clamp(
+            0.58 - spangle * 0.12 - grime * 0.18 + seamGroove * 0.35,
+            0.34,
+            0.92
+          );
+          const bump = clamp(
+            0.56 + spangle * 0.16 + brush * 0.8 - seamGroove * 0.65,
+            0.1,
+            0.95
+          );
+          const rv = Math.round(rough * 255);
+          const bv = Math.round(bump * 255);
+
+          roughBytes[p] = rv;
+          roughBytes[p + 1] = rv;
+          roughBytes[p + 2] = rv;
+          roughBytes[p + 3] = 255;
+
+          bumpBytes[p] = bv;
+          bumpBytes[p + 1] = bv;
+          bumpBytes[p + 2] = bv;
+          bumpBytes[p + 3] = 255;
+        }
+      }
+    }
+  };
+
+  const finalize = () => ({
+    map: createVentDataTexture(albedoBytes, size, {
+      srgb: true,
+      anisotropy,
+      qualityPreset: presetId,
+    }),
+    roughnessMap: generateDetailMaps
+      ? createVentDataTexture(roughBytes, size, {
+          srgb: false,
+          anisotropy,
+          qualityPreset: presetId,
+        })
+      : null,
+    bumpMap: generateDetailMaps
+      ? createVentDataTexture(bumpBytes, size, {
+          srgb: false,
+          anisotropy,
+          qualityPreset: presetId,
+        })
+      : null,
+    size,
+    qualityPreset: presetId,
+    disposed: false,
+  });
+
+  return { size, processRows, finalize };
+}
+
+export function isCeilingVentPresetCached(
+  qualityPreset = DEFAULT_RENDER_QUALITY_PRESET
+) {
+  const presetId = normalizeQualityPreset(qualityPreset);
+  const key = `galvanized:${presetId}`;
+  return isVentBundleUsable(ventTexturePool.get(key));
 }
 
 /**
@@ -102,125 +251,135 @@ export function getGalvanizedMetalTextureSet(
   const presetId = normalizeQualityPreset(qualityPreset);
   const key = `galvanized:${presetId}`;
   const cached = ventTexturePool.get(key);
-  if (cached) return cached;
+  if (isVentBundleUsable(cached)) {
+    touchVentPresetLru(presetId);
+    return cached;
+  }
+  if (cached) {
+    ventTexturePool.delete(key);
+  }
 
-  const size = GALVANIZED_SIZES[presetId] || 64;
-  const preset = RENDER_QUALITY_PRESETS[presetId];
-  const anisotropy = preset?.textures?.anisotropyCap ?? 1;
+  const state = createGalvanizedBuildState(presetId);
+  state.processRows(0, state.size);
+  const bundle = state.finalize();
 
-  const albedoBytes = new Uint8Array(size * size * 4);
-  const roughBytes = new Uint8Array(size * size * 4);
-  const bumpBytes = new Uint8Array(size * size * 4);
+  ventTexturePool.set(key, bundle);
+  touchVentPresetLru(presetId);
+  return bundle;
+}
 
-  const cellFreq = 10;
+/**
+ * Cooperatively warms galvanized vent textures in bounded row slices without
+ * blocking the Hermes UI thread. Deduplicates concurrent requests for the same
+ * preset and skips GL texture allocation if cancelled before completion.
+ */
+export async function warmGalvanizedMetalTextureSetAsync(
+  qualityPreset = DEFAULT_RENDER_QUALITY_PRESET,
+  { shouldCancel = null, budgetMs = 8 } = {}
+) {
+  const presetId = normalizeQualityPreset(qualityPreset);
+  const key = `galvanized:${presetId}`;
 
-  for (let y = 0; y < size; y += 1) {
-    const v = y / size;
-    const cy = Math.floor(v * cellFreq);
-    const seamV = Math.min(v % 0.5, 0.5 - (v % 0.5)) * size;
-    for (let x = 0; x < size; x += 1) {
-      const u = x / size;
-      const cx = Math.floor(u * cellFreq);
-      const seamU = Math.min(u % 0.5, 0.5 - (u % 0.5)) * size;
+  while (true) {
+    if (shouldCancel?.()) return null;
+    const cached = ventTexturePool.get(key);
+    if (isVentBundleUsable(cached)) {
+      touchVentPresetLru(presetId);
+      return cached;
+    }
 
-      // Galvanized zinc crystal spangle + fine brushed sheet streak
-      const crystalA = hash2i(cx, cy, 211);
-      const crystalB = hash2i((cx + 1) % cellFreq, (cy + 1) % cellFreq, 241);
-      const fx = (u * cellFreq) % 1;
-      const fy = (v * cellFreq) % 1;
-      const spangle = ((fx + fy) > 1 ? crystalB : crystalA) - 0.5;
-      const brush = (hash2i(x >> 1, y, 307) - 0.5) * 0.08;
-      const grime = (hash2i(Math.floor(u * 4), Math.floor(v * 4), 409) - 0.5) * 0.14;
-
-      const seamDist = Math.min(seamU, seamV);
-      const seamGroove = seamDist < 1.6 ? (1 - seamDist / 1.6) * 0.28 : 0;
-
-      const lum = clamp(
-        0.74 + spangle * 0.14 + brush + grime - seamGroove,
-        0.35,
-        0.95
-      );
-      const rough = clamp(
-        0.58 - spangle * 0.12 - grime * 0.18 + seamGroove * 0.35,
-        0.34,
-        0.92
-      );
-      const bump = clamp(
-        0.56 + spangle * 0.16 + brush * 0.8 - seamGroove * 0.65,
-        0.1,
-        0.95
-      );
-
-      const p = (y * size + x) * 4;
-      const rCol = clamp(Math.round((lum - 0.015) * 255), 0, 255);
-      const gCol = clamp(Math.round(lum * 255), 0, 255);
-      const bCol = clamp(Math.round((lum + 0.025) * 255), 0, 255);
-      const rv = Math.round(rough * 255);
-      const bv = Math.round(bump * 255);
-
-      albedoBytes[p] = rCol;
-      albedoBytes[p + 1] = gCol;
-      albedoBytes[p + 2] = bCol;
-      albedoBytes[p + 3] = 255;
-
-      roughBytes[p] = rv;
-      roughBytes[p + 1] = rv;
-      roughBytes[p + 2] = rv;
-      roughBytes[p + 3] = 255;
-
-      bumpBytes[p] = bv;
-      bumpBytes[p + 1] = bv;
-      bumpBytes[p + 2] = bv;
-      bumpBytes[p + 3] = 255;
+    const existingPromise = inFlightVentWarmers.get(key);
+    if (!existingPromise) break;
+    const resolved = await existingPromise;
+    if (shouldCancel?.()) return null;
+    if (isVentBundleUsable(resolved)) {
+      touchVentPresetLru(presetId);
+      return resolved;
     }
   }
 
-  const bundle = {
-    map: createVentDataTexture(albedoBytes, size, {
-      srgb: true,
-      anisotropy,
-      qualityPreset: presetId,
-    }),
-    roughnessMap: createVentDataTexture(roughBytes, size, {
-      srgb: false,
-      anisotropy,
-      qualityPreset: presetId,
-    }),
-    bumpMap: createVentDataTexture(bumpBytes, size, {
-      srgb: false,
-      anisotropy,
-      qualityPreset: presetId,
-    }),
-    size,
-    qualityPreset: presetId,
-  };
+  const task = (async () => {
+    const state = createGalvanizedBuildState(presetId);
+    const completed = await runChunkedRowsAsync(state.size, state.processRows, {
+      shouldCancel,
+      budgetMs,
+      maxRowsPerSlice: 32,
+      stepRows: 8,
+    });
+    if (!completed || shouldCancel?.()) {
+      return null;
+    }
 
-  ventTexturePool.set(key, bundle);
-  return bundle;
+    const latestCached = ventTexturePool.get(key);
+    if (isVentBundleUsable(latestCached)) {
+      touchVentPresetLru(presetId);
+      return latestCached;
+    }
+    if (latestCached) {
+      disposeVentBundle(latestCached);
+      ventTexturePool.delete(key);
+    }
+
+    const bundle = state.finalize();
+    ventTexturePool.set(key, bundle);
+    touchVentPresetLru(presetId);
+    return bundle;
+  })();
+
+  inFlightVentWarmers.set(key, task);
+  try {
+    return await task;
+  } finally {
+    if (inFlightVentWarmers.get(key) === task) {
+      inFlightVentWarmers.delete(key);
+    }
+  }
 }
 
 export function disposeCeilingVentPools() {
   for (const bundle of ventTexturePool.values()) {
-    if (!bundle) continue;
-    bundle.map?.dispose?.();
-    bundle.roughnessMap?.dispose?.();
-    bundle.bumpMap?.dispose?.();
+    disposeVentBundle(bundle);
   }
   ventTexturePool.clear();
+  ventPresetLastUsed.clear();
+  inFlightVentWarmers.clear();
 }
 
-export function pruneUnusedCeilingVentPools(keepPreset) {
+export function pruneUnusedCeilingVentPools(
+  keepPreset,
+  { maxPresets = MAX_CACHED_QUALITY_PRESETS } = {}
+) {
   if (getActiveSharedPoolOwnerCount() > 1) return 0;
-  const keepKey = `galvanized:${normalizeQualityPreset(keepPreset)}`;
-  let pruned = 0;
+  const resolvedKeep = normalizeQualityPreset(keepPreset);
+  const keepKey = `galvanized:${resolvedKeep}`;
+  touchVentPresetLru(resolvedKeep);
+
+  const safeCap = Math.max(1, Math.floor(Number(maxPresets) || 1));
+  if (ventTexturePool.size <= safeCap) {
+    return 0;
+  }
+
+  const evictable = [];
   for (const [key, bundle] of ventTexturePool.entries()) {
     if (key === keepKey) continue;
-    if (bundle) {
-      bundle.map?.dispose?.();
-      bundle.roughnessMap?.dispose?.();
-      bundle.bumpMap?.dispose?.();
-    }
-    ventTexturePool.delete(key);
+    const presetId = bundle?.qualityPreset || key.replace('galvanized:', '');
+    evictable.push({
+      key,
+      presetId,
+      bundle,
+      lastUsed: ventPresetLastUsed.get(presetId) || 0,
+    });
+  }
+  evictable.sort((a, b) => a.lastUsed - b.lastUsed);
+
+  let pruned = 0;
+  let currentCount = ventTexturePool.size;
+  for (let i = 0; i < evictable.length && currentCount > safeCap; i += 1) {
+    const target = evictable[i];
+    disposeVentBundle(target.bundle);
+    ventTexturePool.delete(target.key);
+    ventPresetLastUsed.delete(target.presetId);
+    currentCount -= 1;
     pruned += 1;
   }
   return pruned;
@@ -235,7 +394,7 @@ export function getCeilingVentPoolStats() {
 registerSharedPoolClearer(disposeCeilingVentPools);
 registerTextureAnisotropySyncer((updateTex) => {
   for (const bundle of ventTexturePool.values()) {
-    if (!bundle) continue;
+    if (!isVentBundleUsable(bundle)) continue;
     updateTex(bundle.map);
     updateTex(bundle.roughnessMap);
     updateTex(bundle.bumpMap);
@@ -769,24 +928,32 @@ export function buildCeilingVents(
     trunkY - trunkH * 0.5 - 0.05
   );
 
+  const useDetailMaps = preset !== 'performance';
+  const useLambert = !useDetailMaps;
   const galvTex = getGalvanizedMetalTextureSet(preset);
-  const ductMat = new THREE.MeshStandardMaterial({
-    color: CEILING_VENT_PALETTE.ductMetal,
-    map: galvTex.map,
-    roughnessMap: galvTex.roughnessMap,
-    bumpMap: galvTex.bumpMap,
-    bumpScale: 0.022,
-    roughness: 0.64,
-    metalness: 0.56,
-    vertexColors: true,
-  });
+  const ductMat = createTieredMaterial(
+    {
+      color: CEILING_VENT_PALETTE.ductMetal,
+      map: galvTex.map,
+      roughnessMap: useDetailMaps ? galvTex.roughnessMap : null,
+      bumpMap: useDetailMaps ? galvTex.bumpMap : null,
+      bumpScale: 0.022,
+      roughness: 0.64,
+      metalness: 0.56,
+      vertexColors: true,
+    },
+    { useLambert }
+  );
 
-  const hardwareMat = new THREE.MeshStandardMaterial({
-    color: CEILING_VENT_PALETTE.hardwareSteel,
-    roughness: 0.72,
-    metalness: 0.46,
-    vertexColors: true,
-  });
+  const hardwareMat = createTieredMaterial(
+    {
+      color: CEILING_VENT_PALETTE.hardwareSteel,
+      roughness: 0.72,
+      metalness: 0.46,
+      vertexColors: true,
+    },
+    { useLambert }
+  );
 
   const cavityMat = new THREE.MeshBasicMaterial({
     color: CEILING_VENT_PALETTE.cavityDark,
@@ -801,7 +968,7 @@ export function buildCeilingVents(
     'maze-ceiling-ducts',
     ductMat,
     chunkLayout,
-    { castShadow: true, receiveShadow: true }
+    { castShadow: false, receiveShadow: true }
   );
   const hardwareNode = buildVentChunkedLayer(
     hardwareBoxes,
@@ -854,26 +1021,51 @@ export function syncCeilingVentsQuality(
   const preset = normalizeQualityPreset(qualityPreset);
   const ud = ventsGroup.userData;
 
+  const useDetailMaps = preset !== 'performance';
+  const useLambert = !useDetailMaps;
+
   if (ud.hardwareNode) {
-    ud.hardwareNode.visible = preset !== 'performance';
+    ud.hardwareNode.visible = useDetailMaps;
+  }
+
+  applyMaterialTierToObject3D(ventsGroup, useLambert);
+  if (ud.ductMat) {
+    ud.ductMat = getMaterialForQualityTier(ud.ductMat, useLambert);
+  }
+  if (ud.hardwareMat) {
+    ud.hardwareMat = getMaterialForQualityTier(ud.hardwareMat, useLambert);
   }
 
   const galvTex = getGalvanizedMetalTextureSet(preset);
   if (ud.ductMat && galvTex) {
-    let changed = false;
+    let defineChanged = false;
     if (ud.ductMat.map !== galvTex.map) {
+      if (Boolean(ud.ductMat.map) !== Boolean(galvTex.map)) {
+        defineChanged = true;
+      }
       ud.ductMat.map = galvTex.map;
-      changed = true;
     }
-    if (ud.ductMat.roughnessMap !== galvTex.roughnessMap) {
-      ud.ductMat.roughnessMap = galvTex.roughnessMap;
-      changed = true;
+    const targetRoughness =
+      useDetailMaps && !ud.ductMat.isMeshLambertMaterial
+        ? galvTex.roughnessMap || null
+        : null;
+    if ('roughnessMap' in ud.ductMat && ud.ductMat.roughnessMap !== targetRoughness) {
+      if (Boolean(ud.ductMat.roughnessMap) !== Boolean(targetRoughness)) {
+        defineChanged = true;
+      }
+      ud.ductMat.roughnessMap = targetRoughness;
     }
-    if (ud.ductMat.bumpMap !== galvTex.bumpMap) {
-      ud.ductMat.bumpMap = galvTex.bumpMap;
-      changed = true;
+    const targetBump =
+      useDetailMaps && !ud.ductMat.isMeshLambertMaterial
+        ? galvTex.bumpMap || null
+        : null;
+    if ('bumpMap' in ud.ductMat && ud.ductMat.bumpMap !== targetBump) {
+      if (Boolean(ud.ductMat.bumpMap) !== Boolean(targetBump)) {
+        defineChanged = true;
+      }
+      ud.ductMat.bumpMap = targetBump;
     }
-    if (changed) ud.ductMat.needsUpdate = true;
+    if (defineChanged) ud.ductMat.needsUpdate = true;
   }
 }
 
@@ -897,11 +1089,7 @@ export function disposeCeilingVents(ventsGroup) {
         const m = mats[i];
         if (m && !isSharedResource(m) && !disposedMats.has(m)) {
           disposedMats.add(m);
-          try {
-            m.dispose?.();
-          } catch {
-            // Ignore already-disposed materials.
-          }
+          disposeMaterialWithTierPeer(m);
         }
       }
     }

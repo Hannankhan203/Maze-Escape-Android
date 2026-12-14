@@ -119,7 +119,9 @@ function buildVaultDustPoints(mazeWidth, mazeDepth, maxPoints) {
   }
 
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  const posAttr = new THREE.BufferAttribute(positions, 3);
+  posAttr.setUsage(THREE.DynamicDrawUsage);
+  geo.setAttribute('position', posAttr);
   geo.setDrawRange(0, 0);
   geo.computeBoundingBox();
   geo.computeBoundingSphere();
@@ -141,6 +143,7 @@ function buildVaultDustPoints(mazeWidth, mazeDepth, maxPoints) {
   points.userData = {
     maxPoints: count,
     activeCount: 0,
+    lastUpdateSec: -1,
     basePositions,
     phases,
   };
@@ -182,16 +185,20 @@ export function buildEnvironment(
   keyLight.position.set(18, 28, 14);
   keyLight.castShadow = false;
 
+  const isPerformanceInitial = preset === 'performance';
   const fillLight = new THREE.DirectionalLight(0x5c7ca6, 0.48);
   fillLight.position.set(-20, 14, -18);
   fillLight.castShadow = false;
+  fillLight.visible = !isPerformanceInitial;
 
-  // Permanent Spirit Lantern PointLight kept visible=true at intensity=0 when inactive
-  // to prevent mid-game WebGL shader recompilation stalls on mobile GPUs.
+  // On Balanced/High, keep spiritLanternLight visible=true at intensity=0 when
+  // inactive to avoid mid-game PBR shader recompilation stalls. On Low
+  // (`performance`), hide it whenever inactive so 0 PointLights are compiled
+  // into Low fragment shaders during normal gameplay.
   const spiritLanternLight = new THREE.PointLight(0xfde68a, 0, 42, 1.3);
   spiritLanternLight.name = 'environment-spirit-lantern-light';
   spiritLanternLight.castShadow = false;
-  spiritLanternLight.visible = true;
+  spiritLanternLight.visible = !isPerformanceInitial;
   spiritLanternLight.position.set(0, 1.65, 0);
 
   lightingGroup.add(ambientLight, hemiLight, keyLight, fillLight, spiritLanternLight);
@@ -223,6 +230,7 @@ export function buildEnvironment(
     ENVIRONMENT_DEFAULTS.plinthTopY - ENVIRONMENT_DEFAULTS.plinthThickness * 0.5;
   plinthMesh.castShadow = false;
   plinthMesh.receiveShadow = true;
+  plinthMesh.visible = !isPerformanceInitial;
   root.add(plinthMesh);
 
   // -------------------------------------------------------------------------
@@ -310,44 +318,72 @@ export function applyEnvironmentConfig(envRoot, scene, renderConfig) {
   }
 
   // Global shadowless illumination tuned per preset + highContrast setting
+  const isPerformance = preset === 'performance';
   const tierTable = config.highContrast
     ? GLOBAL_LIGHTING_PROFILES.highContrast
     : GLOBAL_LIGHTING_PROFILES.standard;
   const lightProfile = tierTable[preset] || tierTable.performance;
 
+  // On Low (`performance`), disable secondary directional fillLight to reduce
+  // per-fragment directional light count from 2 to 1 while folding a gentle
+  // fill lift into ambient/hemisphere lighting so corridor visibility remains
+  // balanced and readable.
+  const effectiveAmbient = isPerformance
+    ? lightProfile.ambientIntensity + 0.12
+    : lightProfile.ambientIntensity;
+  const effectiveHemi = isPerformance
+    ? lightProfile.hemiIntensity + 0.16
+    : lightProfile.hemiIntensity;
+  const effectiveFill = isPerformance ? 0 : lightProfile.fillIntensity;
+
   ud.baseLightIntensities = {
-    ambient: lightProfile.ambientIntensity,
-    hemi: lightProfile.hemiIntensity,
+    ambient: effectiveAmbient,
+    hemi: effectiveHemi,
     key: lightProfile.keyIntensity,
-    fill: lightProfile.fillIntensity,
+    fill: effectiveFill,
   };
   ud.baseFogDensity = fogDensity;
   ud.fogEnabled = Boolean(config.environment?.fogEnabled);
 
   const w = Number.isFinite(ud.spiritLanternWeight) ? ud.spiritLanternWeight : 0;
-  ud.lights.ambientLight.intensity = lightProfile.ambientIntensity + 0.24 * w;
-  ud.lights.hemiLight.intensity = lightProfile.hemiIntensity + 0.28 * w;
+  ud.lights.ambientLight.intensity = effectiveAmbient + 0.24 * w;
+  ud.lights.hemiLight.intensity = effectiveHemi + 0.28 * w;
   ud.lights.keyLight.intensity = lightProfile.keyIntensity;
-  ud.lights.fillLight.intensity = lightProfile.fillIntensity + 0.14 * w;
+  ud.lights.fillLight.visible = !isPerformance;
+  ud.lights.fillLight.intensity = isPerformance ? 0 : effectiveFill + 0.14 * w;
+  if (ud.lights.spiritLanternLight) {
+    ud.lights.spiritLanternLight.visible = !isPerformance || w > 0.001;
+    ud.lights.spiritLanternLight.intensity = 2.6 * w;
+  }
   if (ud.fogEnabled && scene?.fog?.isFogExp2) {
     scene.fog.density = fogDensity * (1 - 0.48 * w);
   }
 
-  // Backdrop visibility & texture resolution sync
+  // Exterior backdrop & sub-floor plinth are hidden behind the enclosed maze on
+  // Low (`performance`) to eliminate wasted off-corridor draw calls and vertex/
+  // fragment processing, while restoring cleanly on Balanced and High.
   if (ud.backdropGroup) {
-    ud.backdropGroup.visible = config.environment?.backdropEnabled !== false;
+    const showBackdrop =
+      !isPerformance && config.environment?.backdropEnabled !== false;
     syncUndergroundBackdropQuality(ud.backdropGroup, preset);
+    ud.backdropGroup.visible = showBackdrop;
   }
 
-  // Plinth concrete texture sync
-  const surfaceSet = getMazeSurfaceTextureSet({ qualityPreset: preset });
-  if (ud.plinthMat && surfaceSet?.floor) {
-    syncMaterialSurfaceBundle(
-      ud.plinthMat,
-      surfaceSet.floor,
-      true,
-      shouldUseSurfaceDetailMaps(preset)
-    );
+  if (ud.plinthMesh) {
+    ud.plinthMesh.visible = !isPerformance;
+  }
+
+  // Plinth concrete texture sync (only needed when plinth is visible)
+  if (!isPerformance) {
+    const surfaceSet = getMazeSurfaceTextureSet({ qualityPreset: preset });
+    if (ud.plinthMat && surfaceSet?.floor) {
+      syncMaterialSurfaceBundle(
+        ud.plinthMat,
+        surfaceSet.floor,
+        true,
+        shouldUseSurfaceDetailMaps(preset)
+      );
+    }
   }
 
   // Dust motes strictly gated by preset & particlesEnabled (0 on performance)
@@ -364,6 +400,7 @@ export function applyEnvironmentConfig(envRoot, scene, renderConfig) {
       : 0;
     ud.dustPoints.visible = activeCount > 0;
     ud.dustPoints.userData.activeCount = activeCount;
+    ud.dustPoints.userData.lastUpdateSec = -1;
     ud.dustPoints.geometry.setDrawRange(0, activeCount);
   }
 
@@ -396,6 +433,14 @@ export function stepEnvironmentAtmosphere(
 
   const dust = ud.dustPoints;
   if (dust && dust.visible && dust.userData.activeCount > 0) {
+    // Dust drifts very slowly (0.16–0.24 rad/s); updating at ~20 Hz cuts CPU and
+    // WebGL bufferSubData uploads by ~67% with imperceptible visual difference.
+    const lastSec = dust.userData.lastUpdateSec;
+    if (lastSec >= 0 && elapsedSec >= lastSec && elapsedSec - lastSec < 0.05) {
+      return;
+    }
+    dust.userData.lastUpdateSec = elapsedSec;
+
     const posAttr = dust.geometry.attributes.position;
     const arr = posAttr.array;
     const base = dust.userData.basePositions;
@@ -408,6 +453,10 @@ export function stepEnvironmentAtmosphere(
       arr[i3] = base[i3] + Math.sin(elapsedSec * 0.18 + ph) * 0.18;
       arr[i3 + 1] = base[i3 + 1] + Math.sin(elapsedSec * 0.24 + ph * 1.7) * 0.12;
       arr[i3 + 2] = base[i3 + 2] + Math.cos(elapsedSec * 0.16 + ph * 0.9) * 0.18;
+    }
+    if (typeof posAttr.clearUpdateRanges === 'function') {
+      posAttr.clearUpdateRanges();
+      posAttr.addUpdateRange(0, count * 3);
     }
     posAttr.needsUpdate = true;
   }
@@ -447,12 +496,15 @@ export function stepSpiritLanternLighting(
   }
   ud.spiritLanternWeight = nextWeight;
 
+  const isPerformance = ud.activePreset === 'performance';
   const lantern = ud.lights?.spiritLanternLight;
   if (lantern) {
-    if (lantern.visible !== true) {
-      lantern.visible = true;
+    const nextLanternVisible = !isPerformance || nextWeight > 0.001;
+    if (lantern.visible !== nextLanternVisible) {
+      lantern.visible = nextLanternVisible;
     }
     if (
+      nextLanternVisible &&
       playerPosition &&
       Number.isFinite(playerPosition.x) &&
       Number.isFinite(playerPosition.z)
@@ -475,7 +527,9 @@ export function stepSpiritLanternLighting(
       ud.lights.hemiLight.intensity = baseLights.hemi + 0.28 * nextWeight;
     }
     if (ud.lights.fillLight) {
-      ud.lights.fillLight.intensity = baseLights.fill + 0.14 * nextWeight;
+      ud.lights.fillLight.intensity = isPerformance
+        ? 0
+        : baseLights.fill + 0.14 * nextWeight;
     }
   }
 

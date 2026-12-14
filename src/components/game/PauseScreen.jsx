@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BackHandler,
   Image,
@@ -101,7 +101,7 @@ const PAUSE_PAGE_META = Object.freeze({
  *   like AuthModal and confirmations, blocks during in-flight cloud saves,
  *   returns from sub-views to root menu, then resumes gameplay).
  */
-export default function PauseScreen({
+function PauseScreen({
   isOpen,
   visible,
   onResume = null,
@@ -938,6 +938,11 @@ export default function PauseScreen({
     </View>
   );
 }
+
+const MemoizedPauseScreen = memo(PauseScreen);
+MemoizedPauseScreen.displayName = 'PauseScreen';
+
+export default MemoizedPauseScreen;
 
 const styles = StyleSheet.create({
   overlayRoot: {

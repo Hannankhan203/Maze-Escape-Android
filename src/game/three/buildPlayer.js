@@ -2,12 +2,12 @@ import * as THREE from 'three';
 import { CELL_TYPES } from '../generation/mazeConfig';
 import { gridToWorld } from '../world/worldCoords';
 import {
-  buildArmSegmentGeometries,
-  buildHeadSegmentGeometries,
-  buildLegSegmentGeometries,
-  buildNeckGeometry,
-  buildPelvisGeometries,
-  buildTorsoAndBackpackGeometries,
+  getPooledPlayerArmGeometries,
+  getPooledPlayerHeadGeometries,
+  getPooledPlayerLegGeometries,
+  getPooledPlayerNeckGeometry,
+  getPooledPlayerPelvisGeometries,
+  getPooledPlayerTorsoGeometries,
 } from './playerGeometry';
 import {
   PLAYER_MATERIAL_SPECS,
@@ -21,7 +21,13 @@ import {
   DEFAULT_RENDER_QUALITY_PRESET,
   RENDER_QUALITY_PRESETS,
 } from './renderConfig';
-import { isSharedResource } from './sharedResources';
+import {
+  applyMaterialTierToObject3D,
+  createTieredMaterial,
+  disposeMaterialWithTierPeer,
+  getMaterialForQualityTier,
+  isSharedResource,
+} from './sharedResources';
 import { buildFlareGun } from './buildFlareGun';
 import {
   WEAPON_RIGHT_WRIST_SOCKET_POS,
@@ -116,7 +122,9 @@ function getPresetMaterialFlags(qualityPreset) {
 }
 
 function createMaterialFromSpec(spec, texBundle, materialKey, qualityPreset) {
-  const flags = getPresetMaterialFlags(qualityPreset);
+  const preset = resolvePlayerTextureQualityPreset(qualityPreset);
+  const useLambert = preset === 'performance';
+  const flags = getPresetMaterialFlags(preset);
   const matOptions = {
     color: spec.color,
     roughness: spec.roughness,
@@ -126,16 +134,16 @@ function createMaterialFromSpec(spec, texBundle, materialKey, qualityPreset) {
 
   if (texBundle) {
     matOptions.map = texBundle.map;
-    if (flags.enableBumpMap && spec.bumpScale > 0) {
+    if (!useLambert && flags.enableBumpMap && spec.bumpScale > 0) {
       matOptions.bumpMap = texBundle.bumpMap;
       matOptions.bumpScale = spec.bumpScale;
     }
-    if (flags.enableRoughnessMap) {
+    if (!useLambert && flags.enableRoughnessMap) {
       matOptions.roughnessMap = texBundle.roughnessMap;
     }
   }
 
-  const mat = new THREE.MeshStandardMaterial(matOptions);
+  const mat = createTieredMaterial(matOptions, { useLambert });
   mat.userData = {
     ...(mat.userData || {}),
     materialKey,
@@ -157,28 +165,22 @@ function createPlayerMaterials(config) {
       'skin',
       qualityPreset
     ),
-    lips: createMaterialFromSpec(
-      PLAYER_MATERIAL_SPECS.lips,
-      textures.skin,
-      'lips',
-      qualityPreset
-    ),
     hair: createMaterialFromSpec(
       PLAYER_MATERIAL_SPECS.hair,
       textures.hair,
       'hair',
       qualityPreset
     ),
-    eyesSclera: createMaterialFromSpec(
-      PLAYER_MATERIAL_SPECS.eyesSclera,
+    eyes: createMaterialFromSpec(
+      {
+        color: 0xffffff,
+        textureKey: null,
+        roughness: 0.12,
+        metalness: 0.02,
+        bumpScale: 0,
+      },
       null,
-      'eyesSclera',
-      qualityPreset
-    ),
-    eyesIris: createMaterialFromSpec(
-      PLAYER_MATERIAL_SPECS.eyesIris,
-      null,
-      'eyesIris',
+      'eyes',
       qualityPreset
     ),
     jacket: createMaterialFromSpec(
@@ -433,7 +435,7 @@ export function buildPlayer(options = {}) {
     pelvisPivot.position.set(0, pelvisY, 0);
     presentationPivot.add(pelvisPivot);
 
-    const pelvisGeo = trackGeoDict(buildPelvisGeometries());
+    const pelvisGeo = trackGeoDict(getPooledPlayerPelvisGeometries());
     const pelvisTrousersMesh = createPartMesh(
       'maze-player-pelvis-trousers',
       pelvisGeo.trousers,
@@ -450,7 +452,7 @@ export function buildPlayer(options = {}) {
       'maze-player-belt-buckle',
       pelvisGeo.hardware,
       mats.hardware,
-      { presentationPart: 'pelvis' }
+      { presentationPart: 'pelvis', skipShadowCast: true }
     );
     pelvisPivot.add(pelvisTrousersMesh, beltMesh, beltBuckleMesh);
 
@@ -460,7 +462,7 @@ export function buildPlayer(options = {}) {
     spinePivot.position.set(0, spineOffsetY, 0);
     pelvisPivot.add(spinePivot);
 
-    const torsoGeo = trackGeoDict(buildTorsoAndBackpackGeometries());
+    const torsoGeo = trackGeoDict(getPooledPlayerTorsoGeometries());
     const torsoJacketMesh = createPartMesh(
       'maze-player-torso-jacket',
       torsoGeo.jacket,
@@ -483,13 +485,13 @@ export function buildPlayer(options = {}) {
       'maze-player-torso-hardware',
       torsoGeo.hardware,
       mats.hardware,
-      { presentationPart: 'torso' }
+      { presentationPart: 'torso', skipShadowCast: true }
     );
     const backpackRearHardwareMesh = createPartMesh(
       'maze-player-backpack-hardware',
       torsoGeo.backpackHardware,
       mats.hardware,
-      { presentationPart: 'rearBackpack', isRearBackpack: true }
+      { presentationPart: 'rearBackpack', isRearBackpack: true, skipShadowCast: true }
     );
     spinePivot.add(
       torsoJacketMesh,
@@ -507,7 +509,7 @@ export function buildPlayer(options = {}) {
 
     const neckMesh = createPartMesh(
       'maze-player-neck',
-      trackGeo(buildNeckGeometry()),
+      trackGeo(getPooledPlayerNeckGeometry()),
       mats.skin,
       { presentationPart: 'neck', isHeadOrNeck: true }
     );
@@ -518,17 +520,18 @@ export function buildPlayer(options = {}) {
     headPivot.position.set(0, headOffsetY, -0.005);
     neckPivot.add(headPivot);
 
-    const headGeo = trackGeoDict(buildHeadSegmentGeometries());
+    const headGeo = trackGeoDict(
+      getPooledPlayerHeadGeometries(
+        PLAYER_PALETTE.skin,
+        PLAYER_PALETTE.lips,
+        PLAYER_PALETTE.eyesSclera,
+        PLAYER_PALETTE.eyesIris
+      )
+    );
     const headSkinMesh = createPartMesh(
       'maze-player-head-skin',
       headGeo.skin,
       mats.skin,
-      { presentationPart: 'head', isHeadOrNeck: true }
-    );
-    const lipsMesh = createPartMesh(
-      'maze-player-lips',
-      headGeo.lips,
-      mats.lips,
       { presentationPart: 'head', isHeadOrNeck: true }
     );
     const hairMesh = createPartMesh(
@@ -537,25 +540,13 @@ export function buildPlayer(options = {}) {
       mats.hair,
       { presentationPart: 'head', isHeadOrNeck: true }
     );
-    const eyesScleraMesh = createPartMesh(
-      'maze-player-eyes-sclera',
-      headGeo.eyesSclera,
-      mats.eyesSclera,
-      { presentationPart: 'head', isHeadOrNeck: true }
+    const eyesMesh = createPartMesh(
+      'maze-player-eyes',
+      headGeo.eyes,
+      mats.eyes,
+      { presentationPart: 'head', isHeadOrNeck: true, skipShadowCast: true }
     );
-    const eyesIrisMesh = createPartMesh(
-      'maze-player-eyes-iris',
-      headGeo.eyesIris,
-      mats.eyesIris,
-      { presentationPart: 'head', isHeadOrNeck: true }
-    );
-    headPivot.add(
-      headSkinMesh,
-      lipsMesh,
-      hairMesh,
-      eyesScleraMesh,
-      eyesIrisMesh
-    );
+    headPivot.add(headSkinMesh, hairMesh, eyesMesh);
 
     // Articulated Arms (Shoulder -> Elbow -> Wrist)
     const armSideConfigs = [
@@ -570,7 +561,7 @@ export function buildPlayer(options = {}) {
 
     for (let i = 0; i < armSideConfigs.length; i += 1) {
       const { tag, sign } = armSideConfigs[i];
-      const armGeo = trackGeoDict(buildArmSegmentGeometries(sign));
+      const armGeo = trackGeoDict(getPooledPlayerArmGeometries(sign));
       const armList = tag === 'left' ? leftArmMeshes : rightArmMeshes;
 
       const shoulderPivot = new THREE.Group();
@@ -640,6 +631,7 @@ export function buildPlayer(options = {}) {
       castShadow: true,
       receiveShadow: true,
       chamberShellVisible: true,
+      qualityPreset: mats.qualityPreset,
     });
     const tpWeaponMeshes = [];
     tpFlareGun.root.traverse((node) => {
@@ -670,7 +662,7 @@ export function buildPlayer(options = {}) {
 
     for (let i = 0; i < legSideConfigs.length; i += 1) {
       const { tag, sign } = legSideConfigs[i];
-      const legGeo = trackGeoDict(buildLegSegmentGeometries(sign));
+      const legGeo = trackGeoDict(getPooledPlayerLegGeometries(sign));
 
       const hipPivot = new THREE.Group();
       hipPivot.name = `maze-player-hip-pivot-${tag}`;
@@ -718,7 +710,7 @@ export function buildPlayer(options = {}) {
         `maze-player-boot-hardware-${tag}`,
         legGeo.hardware,
         mats.hardware,
-        { presentationPart: 'boot' }
+        { presentationPart: 'boot', skipShadowCast: true }
       );
       anklePivot.add(bootMesh, bootHardwareMesh);
       lowerBodyMeshes.push(bootMesh, bootHardwareMesh);
@@ -750,11 +742,12 @@ export function buildPlayer(options = {}) {
     const allMeshes = [];
     root.traverse((node) => {
       if (node.isMesh && !node.userData?.isTpWeapon) {
-        node.castShadow = true;
+        const shouldCastShadow = !node.userData?.skipShadowCast;
+        node.castShadow = shouldCastShadow;
         node.receiveShadow = true;
         node.userData = {
           ...(node.userData || {}),
-          baseCastShadow: node.castShadow,
+          baseCastShadow: shouldCastShadow,
           baseVisible: node.visible,
         };
         allMeshes.push(node);
@@ -762,13 +755,7 @@ export function buildPlayer(options = {}) {
     });
     const meshCount = allMeshes.length + tpWeaponMeshes.length;
 
-    const headMeshes = [
-      headSkinMesh,
-      lipsMesh,
-      hairMesh,
-      eyesScleraMesh,
-      eyesIrisMesh,
-    ];
+    const headMeshes = [headSkinMesh, hairMesh, eyesMesh];
     const neckMeshes = [neckMesh];
     const headAndNeckMeshes = [neckMesh, ...headMeshes];
     const rearBackpackMeshes = [backpackRearMesh, backpackRearHardwareMesh];
@@ -919,11 +906,15 @@ export function syncPlayerQuality(
   const prevPreset = playerGroup.userData?.qualityPreset || null;
   const textures = getPlayerTextureSet({ qualityPreset: nextPreset });
   const flags = getPresetMaterialFlags(nextPreset);
+  const useLambert = nextPreset === 'performance';
 
   retainPlayerTexturePreset(nextPreset, playerGroup);
   if (prevPreset && prevPreset !== nextPreset) {
     releasePlayerTexturePreset(playerGroup, prevPreset);
   }
+
+  applyMaterialTierToObject3D(playerGroup, useLambert);
+  playerGroup.userData?.rig?.flareGun?.syncQualityPreset?.(nextPreset);
 
   const seenMats = new Set();
   const syncMaterial = (mat) => {
@@ -938,27 +929,35 @@ export function syncPlayerQuality(
 
     const bundle = textures[texKey];
     const baseBumpScale = mat.userData?.baseBumpScale ?? spec?.bumpScale ?? 0;
+    const supportsDetail = !mat.isMeshLambertMaterial;
     const targetBump =
-      flags.enableBumpMap && baseBumpScale > 0 ? bundle.bumpMap : null;
-    const targetRoughness = flags.enableRoughnessMap
-      ? bundle.roughnessMap
-      : null;
+      supportsDetail && flags.enableBumpMap && baseBumpScale > 0
+        ? bundle.bumpMap
+        : null;
+    const targetRoughness =
+      supportsDetail && flags.enableRoughnessMap ? bundle.roughnessMap : null;
 
-    let changed = false;
+    let defineChanged = false;
     if (mat.map !== bundle.map) {
+      if (Boolean(mat.map) !== Boolean(bundle.map)) {
+        defineChanged = true;
+      }
       mat.map = bundle.map;
-      changed = true;
     }
-    if (mat.bumpMap !== targetBump) {
+    if ('bumpMap' in mat && mat.bumpMap !== targetBump) {
+      if (Boolean(mat.bumpMap) !== Boolean(targetBump)) {
+        defineChanged = true;
+      }
       mat.bumpMap = targetBump;
       mat.bumpScale = targetBump ? baseBumpScale : 0;
-      changed = true;
     }
-    if (mat.roughnessMap !== targetRoughness) {
+    if ('roughnessMap' in mat && mat.roughnessMap !== targetRoughness) {
+      if (Boolean(mat.roughnessMap) !== Boolean(targetRoughness)) {
+        defineChanged = true;
+      }
       mat.roughnessMap = targetRoughness;
-      changed = true;
     }
-    if (changed) {
+    if (defineChanged) {
       mat.needsUpdate = true;
     }
   };
@@ -967,7 +966,9 @@ export function syncPlayerQuality(
   if (udMats && typeof udMats === 'object') {
     for (const [k, m] of Object.entries(udMats)) {
       if (k === 'qualityPreset') continue;
-      syncMaterial(m);
+      const tieredMat = getMaterialForQualityTier(m, useLambert);
+      udMats[k] = tieredMat;
+      syncMaterial(tieredMat);
     }
     udMats.qualityPreset = nextPreset;
   }
@@ -1039,13 +1040,7 @@ export function disposePlayer(playerGroup) {
     }
     if (!isSharedResource(mat) && !disposedMaterials.has(mat)) {
       disposedMaterials.add(mat);
-      if (typeof mat.dispose === 'function') {
-        try {
-          mat.dispose();
-        } catch {
-          // Ignore teardown errors on lost GL contexts.
-        }
-      }
+      disposeMaterialWithTierPeer(mat);
     }
   };
 

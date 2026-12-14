@@ -72,7 +72,11 @@ import {
   normalizeCameraMode,
   resolveRenderConfig,
 } from './renderConfig';
-import { acquireSharedPools, releaseSharedPools } from './sharedResources';
+import {
+  acquireSharedPools,
+  releaseSharedPools,
+  yieldToEventLoop,
+} from './sharedResources';
 import {
   buildStaminaHudSnapshot,
   shouldPublishStaminaHudSnapshot,
@@ -108,6 +112,11 @@ const FP_HAZARD_EYE_RELEASE_RATE = 14.0;
 const FP_HAZARD_MIN_TORSO_CLEARANCE = 0.186;
 const FP_HAZARD_MAX_EXTRA_REAR_Z = 0.065;
 const FP_HAZARD_REAR_WALL_RADIUS = 0.24;
+
+// Minimap telemetry publish cadence (~18 Hz; immediate flush on discrete transitions)
+const MINIMAP_TELEMETRY_INTERVAL_MS = 55;
+const MINIMAP_POS_DELTA_SQ_EPSILON = 1e-4;
+const MINIMAP_YAW_DELTA_EPSILON = 0.005;
 
 function clamp(value, min, max) {
   return value < min ? min : value > max ? max : value;
@@ -218,7 +227,7 @@ export class NativeSceneSession {
     this.isDisposed = false;
     this._initialized = false;
     this._initializing = false;
-    this._paused = false;
+    this._paused = Boolean(options.initialPaused);
     this._isGameOver = Boolean(options.isGameOver);
     this._hasWon = Boolean(options.hasWon);
     this._running = false;
@@ -234,6 +243,17 @@ export class NativeSceneSession {
     };
     this._renderConfig = resolveRenderConfig(this._renderConfigInput);
     this._baseFov = this._renderConfig.camera.fov;
+
+    // Monotonic preset/visual reconfiguration coalescing & deferral state
+    this._configGeneration = 0;
+    this._pendingVisualConfig = null;
+    this._applyingVisualConfig = false;
+    this._appliedVisualSignature = null;
+    this._appliedPresetId = null;
+    this._appliedPixelRatioCap = null;
+    this._lastCompiledShaderSignature = null;
+    this._liveConfigDebounceTimer = null;
+    this._preuploadedTextures = typeof WeakSet === 'function' ? new WeakSet() : null;
 
     this._sharedPoolOwnerToken = Symbol('native-scene-session');
     acquireSharedPools(this._sharedPoolOwnerToken);
@@ -272,6 +292,16 @@ export class NativeSceneSession {
       enemies: null,
       hazards: null,
     };
+    this._lastMinimapPublishMs = -Infinity;
+    this._lastMinimapCellRow = -1;
+    this._lastMinimapCellCol = -1;
+    this._lastMinimapWorldX = NaN;
+    this._lastMinimapWorldZ = NaN;
+    this._lastMinimapYaw = NaN;
+    this._minimapDirty = true;
+    this._currCellScratch = { row: 1, col: 1 };
+    this._lastEmittedCellRow = -1;
+    this._lastEmittedCellCol = -1;
     this._prevPlayerPosScratch = { x: 0, y: 0, z: 0 };
     this._currPlayerPosScratch = { x: 0, y: 0, z: 0 };
     this._lastEmittedCellKey = null;
@@ -344,6 +374,16 @@ export class NativeSceneSession {
       lastCasterHash: 0,
     };
     this._flashlightShadowCasterScratch = [];
+    this._flashlightPlayerCasterScratch = { x: 0, y: 0, z: 0, ry: 0 };
+    this._flashlightEvalScratch = {
+      active: false,
+      battery: 0,
+      maxBattery: this._maxBattery,
+      elapsedSec: 0,
+      isGameOver: false,
+      hasWon: false,
+      reason: null,
+    };
 
     // Authoritative Flare Gun weapon state machine
     this._equippedSlot = WEAPON_SLOTS.EMPTY_HANDS;
@@ -397,6 +437,8 @@ export class NativeSceneSession {
       postElapsed: 0,
     };
     this._playerPresentationMode = null;
+    this._lastAppliedPresentationRig = null;
+    this._lastAppliedSeparatedHead = null;
     this._fpHeadSeparatedVisible = false;
     this._fpWorldArmsHidden = false;
     this._tpWeaponSocketVisible = null;
@@ -453,6 +495,38 @@ export class NativeSceneSession {
       reloadProgress: 0,
       reducedMotion: this._renderConfig.reducedMotion,
     };
+    this._presentationFlagsScratch = {
+      isFpMode: false,
+      showingFullDuringFpHandoff: false,
+      hidingDuringTpHandoff: false,
+      effectiveTp: false,
+      isSettledFp: false,
+      isConcealed: false,
+      hidePlayerMesh: false,
+      useInteractionArms: false,
+    };
+    this._weaponVisScratch = { showFpRig: false, showTpWeapon: false };
+    this._skipFlashlightSyncOpt = { skipFlashlightSync: true };
+    this._aimWeightOptionsScratch = { reducedMotion: false };
+    this._playerUpdateOptionsScratch = { movementLocked: false };
+    this._mazeUpdateOptionsScratch = {
+      paused: false,
+      reducedMotion: false,
+      highContrast: false,
+      qualityPreset: this._renderConfig.presetId,
+      playerPosition: null,
+      cameraPosition: null,
+      spiritLanternActive: false,
+      collectiblesSteppedExternally: true,
+    };
+    this._collectibleUpdateOptionsScratch = {
+      prevPlayerWorldPos: this._prevPlayerPosScratch,
+      onCollectKeycard: null,
+      evaluatePickups: false,
+      playerRadius: undefined,
+      playerHeight: DEFAULT_PLAYER_MODEL_CONFIG.height,
+      qualityPreset: this._renderConfig.presetId,
+    };
     this._animatorMotionScratch = {
       moved: false,
       actualSpeed: 0,
@@ -506,13 +580,14 @@ export class NativeSceneSession {
       this.scene.add(this.camera);
 
       if (!this._deferSceneBuild) {
+        const builtConfig = this._renderConfig;
         const controller = buildMazeScene(
           this.scene,
-          this._renderConfig,
+          builtConfig,
           this.mazeSceneData,
           { renderer: this.renderer }
         );
-        this._completeSceneSetup(controller);
+        this._completeSceneSetup(controller, builtConfig);
       }
     } catch (error) {
       this.dispose();
@@ -520,9 +595,53 @@ export class NativeSceneSession {
     }
   }
 
-  _completeSceneSetup(controller) {
+  _buildVisualConfigSignature(config) {
+    if (!config) return '';
+    return [
+      config.presetId || '',
+      config.renderer?.shadowsEnabled ? '1' : '0',
+      config.environment?.fogEnabled ? '1' : '0',
+      config.environment?.particlesEnabled ? '1' : '0',
+      config.highContrast ? '1' : '0',
+      config.reducedMotion ? '1' : '0',
+      Number.isFinite(config.pixelRatioCap) ? config.pixelRatioCap.toFixed(3) : '0',
+    ].join('|');
+  }
+
+  _buildShaderCompileSignature(config) {
+    if (!config) return '';
+    const presetId = config.presetId || '';
+    const usesDetailMaps = presetId !== 'performance';
+    const shadowsEnabled = Boolean(config.renderer?.shadowsEnabled);
+    const maxDynamicLights = config.environment?.maxDynamicLights || 0;
+    const fogEnabled = Boolean(config.environment?.fogEnabled);
+    return [
+      usesDetailMaps ? 'detail' : 'flat',
+      shadowsEnabled ? 'sh1' : 'sh0',
+      `dl${maxDynamicLights}`,
+      fogEnabled ? 'fog1' : 'fog0',
+    ].join('|');
+  }
+
+  hasPendingVisualConfig() {
+    if (!this._pendingVisualConfig) return false;
+    return (
+      this._buildVisualConfigSignature(this._pendingVisualConfig) !==
+      this._appliedVisualSignature
+    );
+  }
+
+  _clearLiveConfigDebounce() {
+    if (this._liveConfigDebounceTimer !== null) {
+      clearTimeout(this._liveConfigDebounceTimer);
+      this._liveConfigDebounceTimer = null;
+    }
+  }
+
+  _completeSceneSetup(controller, builtConfig = null) {
     if (this.isDisposed || !controller) return false;
 
+    const appliedConfig = builtConfig || this._renderConfig;
     this.mazeController = controller;
     const maze = this.mazeSceneData?.maze ?? null;
     const playerGroup = controller.playerGroup || null;
@@ -588,12 +707,29 @@ export class NativeSceneSession {
     this._applyPresentationAndWeaponSync(0, null);
     this._applySpotlightLightState(this._elapsedSec);
     this._syncCameraFov(true);
-    this._prewarmFlashlightResources();
+    this._prewarmFlashlightResources({ skipRender: this._paused });
+
+    this._appliedVisualSignature = this._buildVisualConfigSignature(appliedConfig);
+    this._appliedPresetId = appliedConfig.presetId;
+    this._appliedPixelRatioCap = appliedConfig.pixelRatioCap;
+    this._lastCompiledShaderSignature =
+      this._buildShaderCompileSignature(appliedConfig);
+
+    // If settings changed while initializeAsync was in flight, retain the
+    // latest visual config as pending so start()/resume() applies it cleanly.
+    const latestSignature = this._buildVisualConfigSignature(this._renderConfig);
+    if (latestSignature !== this._appliedVisualSignature) {
+      this._pendingVisualConfig = this._renderConfig;
+    } else {
+      this._pendingVisualConfig = null;
+    }
 
     this._initialized = true;
     this._initializing = false;
 
     const initialCell = this.playerController?.getCurrentCell?.();
+    this._lastEmittedCellRow = initialCell ? initialCell.row : -1;
+    this._lastEmittedCellCol = initialCell ? initialCell.col : -1;
     this._lastEmittedCellKey = initialCell
       ? `${initialCell.row},${initialCell.col}`
       : null;
@@ -615,7 +751,7 @@ export class NativeSceneSession {
     this._publishFlashlightHud(true, 'init');
     this._publishWeaponHud(true);
     this._publishSpecialCameraState(true);
-    this._publishMinimapFrame();
+    this._publishMinimapFrame(true);
     return true;
   }
 
@@ -632,9 +768,10 @@ export class NativeSceneSession {
 
     this._initializing = true;
     try {
+      const builtConfig = this._renderConfig;
       const controller = await buildMazeSceneAsync(
         this.scene,
-        this._renderConfig,
+        builtConfig,
         this.mazeSceneData,
         {
           renderer: this.renderer,
@@ -650,7 +787,7 @@ export class NativeSceneSession {
         return false;
       }
 
-      return this._completeSceneSetup(controller);
+      return this._completeSceneSetup(controller, builtConfig);
     } catch (error) {
       this._initializing = false;
       if (!this.isDisposed) {
@@ -872,6 +1009,7 @@ export class NativeSceneSession {
     }
 
     this._renderConfigInput.cameraMode = activeMode;
+    this._minimapDirty = true;
     this._applyPresentationAndWeaponSync(0, null);
     this._syncCameraFov(true);
 
@@ -936,7 +1074,9 @@ export class NativeSceneSession {
   applyCameraLookDelta(deltaX, deltaY) {
     if (this.isDisposed || this._paused || !this.cameraRig) return;
     this.cameraRig.applyLookDelta(deltaX, deltaY);
-    this._syncFlashlightRig();
+    if (!this._running) {
+      this._syncFlashlightRig();
+    }
   }
 
   setInputSource(ref) {
@@ -1233,8 +1373,44 @@ export class NativeSceneSession {
 
   _publishSpecialCameraState(force = false) {
     if (this.isDisposed || !this._onSpecialCameraStateChange) return;
-    const next = this.getSpecialCameraState();
     const prev = this._lastPublishedSpecialState;
+
+    // Zero-allocation fast path for steady-state frames when no special camera/stealth
+    // interaction is active (normal corridor exploration).
+    if (
+      !force &&
+      prev &&
+      !prev.stealthState &&
+      !prev._stealthKey &&
+      !this._stealthState &&
+      !this._hidingInteraction?.active &&
+      !this._hazardInteraction?.active &&
+      !this._arrivalInteraction?.active
+    ) {
+      const movementLocked = this._isMovementLocked();
+      const weaponBlockedReason = this._getWeaponBlockReason();
+      const canSwitchCameraMode = this.canSwitchCameraMode();
+      if (
+        prev.isHiding === false &&
+        prev.hidingSpotType === null &&
+        prev.hidingTransitionOnly === false &&
+        prev.isConcealed === false &&
+        prev.hidePlayerMesh === false &&
+        prev.isHazardActive === false &&
+        prev.hazardKind === null &&
+        prev.isArrivalActive === false &&
+        prev.movementLocked === movementLocked &&
+        prev.weaponBlockedReason === weaponBlockedReason &&
+        prev.canSwitchCameraMode === canSwitchCameraMode &&
+        prev.queuedCameraMode === this._queuedCameraMode &&
+        prev.hidingFlashlightLeak === false &&
+        prev.hidingCompromised === false
+      ) {
+        return;
+      }
+    }
+
+    const next = this.getSpecialCameraState();
     const stealthKey = next.stealthState
       ? `${next.stealthState.isHiding ? 1 : 0}:${next.stealthState.isHazardActive ? 1 : 0}:${next.stealthState.hidingSpotType || ''}:${next.stealthState.interactionPrompt || ''}:${next.stealthState.interactionState || ''}:${next.stealthState.hidingFlashlightLeak ? 1 : 0}:${next.stealthState.hidingWarning ? 1 : 0}:${next.stealthState.hidingCompromised ? 1 : 0}`
       : '';
@@ -1700,27 +1876,39 @@ export class NativeSceneSession {
 
   _publishWeaponHud(force = false) {
     if (this.isDisposed || !this._onWeaponStateChange) return;
-    const next = this.getWeaponState();
     const prev = this._lastPublishedWeapon;
-    const reloadStep = Math.round(next.reloadProgress * 50);
-    const prevReloadStep = prev ? Math.round(prev.reloadProgress * 50) : -1;
+    if (!force && prev) {
+      const reserveAmmo = computeFlareReserveAmmo(
+        this._flareAmmo,
+        this._chamberLoaded
+      );
+      const reloadProgress =
+        this._isReloading && this._reloadDuration > 0
+          ? clamp(this._reloadElapsed / this._reloadDuration, 0, 1)
+          : 0;
+      const reloadStep = Math.round(reloadProgress * 50);
+      const prevReloadStep = Math.round(prev.reloadProgress * 50);
+      const canFire = this._computeCanFire();
+      const canReload = this._computeCanReload();
 
-    const changed =
-      force ||
-      !prev ||
-      prev.equippedSlot !== next.equippedSlot ||
-      prev.state !== next.state ||
-      prev.flareAmmo !== next.flareAmmo ||
-      prev.maxFlareAmmo !== next.maxFlareAmmo ||
-      prev.reserveAmmo !== next.reserveAmmo ||
-      prev.chamberLoaded !== next.chamberLoaded ||
-      prev.isAiming !== next.isAiming ||
-      prev.isReloading !== next.isReloading ||
-      prev.canFire !== next.canFire ||
-      prev.canReload !== next.canReload ||
-      (next.isReloading && reloadStep !== prevReloadStep);
+      if (
+        prev.equippedSlot === this._equippedSlot &&
+        prev.state === this._weaponState &&
+        prev.flareAmmo === this._flareAmmo &&
+        prev.maxFlareAmmo === this._maxFlareAmmo &&
+        prev.reserveAmmo === reserveAmmo &&
+        prev.chamberLoaded === this._chamberLoaded &&
+        prev.isAiming === this._isAiming &&
+        prev.isReloading === this._isReloading &&
+        prev.canFire === canFire &&
+        prev.canReload === canReload &&
+        (!this._isReloading || reloadStep === prevReloadStep)
+      ) {
+        return;
+      }
+    }
 
-    if (!changed) return;
+    const next = this.getWeaponState();
     this._lastPublishedWeapon = next;
     try {
       this._onWeaponStateChange(next);
@@ -2132,9 +2320,11 @@ export class NativeSceneSession {
       this._weaponAimWeight = targetAim;
     }
 
-    this.cameraRig?.setWeaponAimWeight?.(this._weaponAimWeight, {
-      reducedMotion: this._renderConfig.reducedMotion,
-    });
+    this._aimWeightOptionsScratch.reducedMotion = this._renderConfig.reducedMotion;
+    this.cameraRig?.setWeaponAimWeight?.(
+      this._weaponAimWeight,
+      this._aimWeightOptionsScratch
+    );
   }
 
   // =========================================================================
@@ -2152,7 +2342,7 @@ export class NativeSceneSession {
 
   _syncPlayerAnchorToCameraRig() {
     if (!this.playerController || !this.cameraRig) return;
-    const pos = this.playerController.getPosition();
+    const pos = this.playerController.getPosition(this._currPlayerPosScratch);
     this.cameraRig.setPlayerAnchor(
       pos.x,
       pos.y,
@@ -2230,16 +2420,16 @@ export class NativeSceneSession {
             this._hidingInteraction.useInteractionArms))
     );
 
-    return {
-      isFpMode,
-      showingFullDuringFpHandoff,
-      hidingDuringTpHandoff,
-      effectiveTp,
-      isSettledFp,
-      isConcealed,
-      hidePlayerMesh,
-      useInteractionArms,
-    };
+    const out = this._presentationFlagsScratch;
+    out.isFpMode = isFpMode;
+    out.showingFullDuringFpHandoff = showingFullDuringFpHandoff;
+    out.hidingDuringTpHandoff = hidingDuringTpHandoff;
+    out.effectiveTp = effectiveTp;
+    out.isSettledFp = isSettledFp;
+    out.isConcealed = isConcealed;
+    out.hidePlayerMesh = hidePlayerMesh;
+    out.useInteractionArms = useInteractionArms;
+    return out;
   }
 
   _shouldShowFirstPersonSeparatedHead() {
@@ -2487,7 +2677,9 @@ export class NativeSceneSession {
       );
 
       if (neededExtraZ > 1e-4) {
-        const playerPos = this.playerController.getPosition();
+        const playerPos = this.playerController.getPosition(
+          this._currPlayerPosScratch
+        );
         const maxRearDist = FP_EMBODIED_BODY_REAR_OFFSET + neededExtraZ;
         const targetBackX = playerPos.x - bodyFwdX * maxRearDist;
         const targetBackZ = playerPos.z - bodyFwdZ * maxRearDist;
@@ -2556,8 +2748,13 @@ export class NativeSceneSession {
         ? PLAYER_PRESENTATION_MODES.FP_INTERACTION_ARMS
         : PLAYER_PRESENTATION_MODES.FP_EMBODIED;
 
-    if (nextMode !== this._playerPresentationMode) {
+    const rigChanged = rig !== this._lastAppliedPresentationRig;
+    const modeChanged = rigChanged || nextMode !== this._playerPresentationMode;
+
+    if (modeChanged) {
+      this._lastAppliedPresentationRig = rig;
       this._playerPresentationMode = nextMode;
+      this._lastAppliedSeparatedHead = null;
       if (nextMode === PLAYER_PRESENTATION_MODES.FULL) {
         this._fpHeadSeparatedVisible = true;
         this._setMeshListVisible(rig.allMeshes, true);
@@ -2583,24 +2780,21 @@ export class NativeSceneSession {
     }
 
     if (rig.presentationPivot?.position) {
-      rig.presentationPivot.position.z =
+      const targetRearZ =
         nextMode === PLAYER_PRESENTATION_MODES.FP_EMBODIED
           ? FP_EMBODIED_BODY_REAR_OFFSET + this._fpHazardClearance.rearCompZ
           : 0;
+      if (rig.presentationPivot.position.z !== targetRearZ) {
+        rig.presentationPivot.position.z = targetRearZ;
+      }
     }
 
     if (nextMode === PLAYER_PRESENTATION_MODES.FP_EMBODIED) {
       const showSeparatedHead = this._shouldShowFirstPersonSeparatedHead();
-      this._setMeshListVisible(rig.headAndNeckMeshes, showSeparatedHead);
-      this._setMeshListVisible(rig.rearBackpackMeshes, false);
-    } else if (nextMode === PLAYER_PRESENTATION_MODES.FULL) {
-      this._setMeshListVisible(rig.headAndNeckMeshes, true);
-      this._setMeshListVisible(rig.rearBackpackMeshes, true);
-    } else {
-      this._setMeshListVisible(rig.torsoMeshes, false);
-      this._setMeshListVisible(rig.lowerBodyMeshes, false);
-      this._setMeshListVisible(rig.headAndNeckMeshes, false);
-      this._setMeshListVisible(rig.rearBackpackMeshes, false);
+      if (modeChanged || showSeparatedHead !== this._lastAppliedSeparatedHead) {
+        this._lastAppliedSeparatedHead = showSeparatedHead;
+        this._setMeshListVisible(rig.headAndNeckMeshes, showSeparatedHead);
+      }
     }
   }
 
@@ -2656,7 +2850,9 @@ export class NativeSceneSession {
       }
     }
 
-    return { showFpRig, showTpWeapon };
+    this._weaponVisScratch.showFpRig = showFpRig;
+    this._weaponVisScratch.showTpWeapon = showTpWeapon;
+    return this._weaponVisScratch;
   }
 
   _syncFlashlightRig(flags = null) {
@@ -2666,15 +2862,21 @@ export class NativeSceneSession {
     const { spotlight, spotlightTarget, flashlightRig } = controller;
     if (!spotlight || !spotlightTarget) return;
 
-    // Keep Three.js SpotLight shaders compiled (never toggle spotlight.visible = false)
-    if (spotlight.visible !== true) {
+    // Preserve Low-preset unlit spotlight exclusion while keeping Balanced/High
+    // SpotLight shaders permanently compiled (never toggling visible on Balanced/High).
+    if (
+      this._renderConfig?.presetId !== 'performance' &&
+      spotlight.visible !== true
+    ) {
       spotlight.visible = true;
     }
 
     const resolvedFlags = flags || this._resolvePresentationFlags();
     const useThirdPersonRig = Boolean(resolvedFlags?.effectiveTp && flashlightRig);
+    const prevParentMode = this._flashlightParentMode;
 
     if (useThirdPersonRig) {
+      const modeChanged = prevParentMode !== 'tp';
       if (spotlight.parent !== flashlightRig) {
         flashlightRig.add(spotlight);
       }
@@ -2686,7 +2888,9 @@ export class NativeSceneSession {
       const flashlightHeight = resolveFlashlightThirdPersonHeight(
         this._hidingInteraction
       );
-      const playerPos = this.playerController?.getPosition?.();
+      const playerPos = this.playerController?.getPosition?.(
+        this._currPlayerPosScratch
+      );
       if (playerPos) {
         flashlightRig.position.set(
           playerPos.x,
@@ -2704,18 +2908,23 @@ export class NativeSceneSession {
         : this.cameraRig.getCameraLookPitch();
       flashlightRig.rotation.set(lookPitch, lookYaw, 0, 'YXZ');
 
-      spotlight.position.set(
-        FLASHLIGHT_TP_POSITION.x,
-        FLASHLIGHT_TP_POSITION.y,
-        FLASHLIGHT_TP_POSITION.z
-      );
-      spotlightTarget.position.set(
-        FLASHLIGHT_TP_TARGET_POSITION.x,
-        FLASHLIGHT_TP_TARGET_POSITION.y,
-        FLASHLIGHT_TP_TARGET_POSITION.z
-      );
-      flashlightRig.updateMatrixWorld(true);
+      if (modeChanged) {
+        spotlight.position.set(
+          FLASHLIGHT_TP_POSITION.x,
+          FLASHLIGHT_TP_POSITION.y,
+          FLASHLIGHT_TP_POSITION.z
+        );
+        spotlightTarget.position.set(
+          FLASHLIGHT_TP_TARGET_POSITION.x,
+          FLASHLIGHT_TP_TARGET_POSITION.y,
+          FLASHLIGHT_TP_TARGET_POSITION.z
+        );
+      }
+      if (spotlight.visible || modeChanged) {
+        flashlightRig.updateMatrixWorld(true);
+      }
     } else if (this.camera) {
+      const modeChanged = prevParentMode !== 'fp';
       if (spotlight.parent !== this.camera) {
         this.camera.add(spotlight);
       }
@@ -2724,24 +2933,28 @@ export class NativeSceneSession {
       }
       this._flashlightParentMode = 'fp';
 
-      spotlight.position.set(
-        FLASHLIGHT_FP_POSITION.x,
-        FLASHLIGHT_FP_POSITION.y,
-        FLASHLIGHT_FP_POSITION.z
-      );
-      spotlightTarget.position.set(
-        FLASHLIGHT_FP_TARGET_POSITION.x,
-        FLASHLIGHT_FP_TARGET_POSITION.y,
-        FLASHLIGHT_FP_TARGET_POSITION.z
-      );
-      this.camera.updateMatrixWorld(true);
+      if (modeChanged) {
+        spotlight.position.set(
+          FLASHLIGHT_FP_POSITION.x,
+          FLASHLIGHT_FP_POSITION.y,
+          FLASHLIGHT_FP_POSITION.z
+        );
+        spotlightTarget.position.set(
+          FLASHLIGHT_FP_TARGET_POSITION.x,
+          FLASHLIGHT_FP_TARGET_POSITION.y,
+          FLASHLIGHT_FP_TARGET_POSITION.z
+        );
+      }
+      if (spotlight.visible || modeChanged) {
+        this.camera.updateMatrixWorld(true);
+      }
     }
   }
 
-  _syncCameraFov(forceProjectionUpdate = false) {
+  _syncCameraFov(forceProjectionUpdate = false, providedFlags = null) {
     if (!this.camera) return;
     const baseAdaptiveFov = computeAdaptiveFov(this._baseFov, this._aspect);
-    const flags = this._resolvePresentationFlags();
+    const flags = providedFlags || this._resolvePresentationFlags();
     const adsMaxReduction = this._renderConfig.reducedMotion
       ? FLARE_ADS_REDUCED_MOTION_FOV_DEG
       : FLARE_ADS_FOV_REDUCTION_DEG;
@@ -2763,8 +2976,8 @@ export class NativeSceneSession {
     }
   }
 
-  _applyPresentationAndWeaponSync(dt, moveResult) {
-    if (!this.mazeController || !this.cameraRig) return;
+  _applyPresentationAndWeaponSync(dt, moveResult, syncOptions = null) {
+    if (!this.mazeController || !this.cameraRig) return null;
 
     this._stepCameraVisibilityHandoff(dt);
     const flags = this._resolvePresentationFlags();
@@ -2819,16 +3032,28 @@ export class NativeSceneSession {
     animMotion.chamberLoaded = this._chamberLoaded;
     animMotion.weaponReloading = this._isReloading;
     animMotion.weaponReloadProgress = reloadProgress;
+    animMotion.skipAllPivots = Boolean(
+      flags.hidingDuringTpHandoff || flags.hidePlayerMesh
+    );
+    animMotion.skipHeadAndNeck = Boolean(
+      !flags.effectiveTp &&
+        (flags.useInteractionArms || !this._shouldShowFirstPersonSeparatedHead())
+    );
+    animMotion.skipArms = Boolean(
+      !flags.effectiveTp && !flags.useInteractionArms && preliminaryShowFpRig
+    );
 
     this.mazeController.updatePlayerAnimation(dt, animMotion);
     this._stepFirstPersonHazardClearance(dt, flags);
     this._applyPlayerPresentationState(flags);
-    const { showFpRig } = this._syncWeaponPresentationVisibility(flags);
-    this._syncFlashlightRig(flags);
+    const vis = this._syncWeaponPresentationVisibility(flags);
+    if (!syncOptions?.skipFlashlightSync) {
+      this._syncFlashlightRig(flags);
+    }
 
     // Update camera-space foreground weapon rig pose
     const fpWeaponRig = this.mazeController.fpWeaponRig;
-    if (fpWeaponRig && !fpWeaponRig.isDisposed && showFpRig) {
+    if (fpWeaponRig && !fpWeaponRig.isDisposed && vis.showFpRig) {
       const payload = this._fpWeaponPayloadScratch;
       payload.weaponState = this._weaponState;
       payload.transitionProgress = transitionProgress;
@@ -2845,6 +3070,7 @@ export class NativeSceneSession {
       payload.reducedMotion = this._renderConfig.reducedMotion;
       fpWeaponRig.update(dt, payload);
     }
+    return flags;
   }
 
   _publishStaminaHud(force = false) {
@@ -2893,12 +3119,10 @@ export class NativeSceneSession {
   _isFlashlightLit() {
     const spot = this.mazeController?.spotlight;
     return Boolean(
-      isFlashlightLit({
-        active: this._flashlightActive,
-        battery: this._battery,
-        isGameOver: this._isGameOver,
-        hasWon: this._hasWon,
-      }) &&
+      this._flashlightActive &&
+        Number(this._battery) > 0 &&
+        !this._isGameOver &&
+        !this._hasWon &&
         spot &&
         spot.intensity > 0
     );
@@ -2907,16 +3131,18 @@ export class NativeSceneSession {
   _applySpotlightLightState(elapsedSec = this._elapsedSec) {
     const spot = this.mazeController?.spotlight;
     if (!spot) return 0;
-    if (spot.visible !== true) {
-      spot.visible = true;
+    const evalState = this._flashlightEvalScratch;
+    evalState.active = this._flashlightActive;
+    evalState.battery = this._battery;
+    evalState.elapsedSec = elapsedSec;
+    evalState.isGameOver = this._isGameOver;
+    evalState.hasWon = this._hasWon;
+    const nextIntensity = computeFlashlightIntensity(evalState);
+    const isLowPreset = this._renderConfig?.presetId === 'performance';
+    const nextVisible = isLowPreset ? nextIntensity > 0 : true;
+    if (spot.visible !== nextVisible) {
+      spot.visible = nextVisible;
     }
-    const nextIntensity = computeFlashlightIntensity({
-      active: this._flashlightActive,
-      battery: this._battery,
-      elapsedSec,
-      isGameOver: this._isGameOver,
-      hasWon: this._hasWon,
-    });
     spot.intensity = nextIntensity;
     return nextIntensity;
   }
@@ -2930,12 +3156,12 @@ export class NativeSceneSession {
       playerGroup.visible &&
       this._playerPresentationMode === PLAYER_PRESENTATION_MODES.FULL
     ) {
-      list.push({
-        x: playerGroup.position.x,
-        y: playerGroup.position.y,
-        z: playerGroup.position.z,
-        ry: playerGroup.rotation.y,
-      });
+      const caster = this._flashlightPlayerCasterScratch;
+      caster.x = playerGroup.position.x;
+      caster.y = playerGroup.position.y;
+      caster.z = playerGroup.position.z;
+      caster.ry = playerGroup.rotation.y;
+      list.push(caster);
     }
     return list;
   }
@@ -3033,7 +3259,7 @@ export class NativeSceneSession {
     const target = this.mazeController?.spotlightTarget;
     if (!cache || !spot || !spot.shadow) return false;
 
-    if (!spot.visible) {
+    if (this._renderConfig?.presetId !== 'performance' && !spot.visible) {
       spot.visible = true;
     }
 
@@ -3041,12 +3267,7 @@ export class NativeSceneSession {
     const shadowMapEnabled = this.renderer?.shadowMap
       ? Boolean(this.renderer.shadowMap.enabled)
       : false;
-    const isLit = this._isFlashlightLit();
-    const isShadowActive = Boolean(
-      spot.visible && spot.castShadow && shadowMapEnabled && isLit
-    );
-
-    if (!isShadowActive) {
+    if (!spot.castShadow || !shadowMapEnabled || !spot.visible || !this._isFlashlightLit()) {
       shadow.needsUpdate = false;
       cache.wasVisible = false;
       return false;
@@ -3186,7 +3407,7 @@ export class NativeSceneSession {
     return needsInvalidation;
   }
 
-  _prewarmFlashlightResources() {
+  _prewarmFlashlightResources({ skipRender = false } = {}) {
     if (this.isDisposed || !this.scene || !this.camera || !this.mazeController) {
       return false;
     }
@@ -3216,7 +3437,11 @@ export class NativeSceneSession {
       if (fpRigRoot) fpRigRoot.visible = true;
 
       try {
-        this.renderer.compile(this.scene, this.camera);
+        if (typeof this.rendererAdapter?.compileScene === 'function') {
+          this.rendererAdapter.compileScene(this.scene, this.camera);
+        } else {
+          this.renderer.compile(this.scene, this.camera);
+        }
       } catch {
         // Ignore shader compile errors on restricted GL contexts.
       } finally {
@@ -3229,7 +3454,11 @@ export class NativeSceneSession {
     const shadowsEnabled = Boolean(
       this.renderer?.shadowMap?.enabled && spot?.castShadow && spot?.shadow
     );
-    if (shadowsEnabled && typeof this.renderer.render === 'function') {
+    if (
+      !skipRender &&
+      shadowsEnabled &&
+      typeof this.renderer.render === 'function'
+    ) {
       const shadow = spot.shadow;
       const prevIntensity = spot.intensity;
       const prevNeedsUpdate = Boolean(shadow.needsUpdate);
@@ -3240,7 +3469,13 @@ export class NativeSceneSession {
         this.renderer.shadowMap.needsUpdate = true;
       }
       try {
-        this.renderer.render(this.scene, this.camera);
+        if (typeof this.rendererAdapter?.renderScene === 'function') {
+          this.rendererAdapter.renderScene(this.scene, this.camera, {
+            skipPresent: true,
+          });
+        } else {
+          this.renderer.render(this.scene, this.camera);
+        }
       } catch {
         // Ignore shadow prewarm render errors.
       } finally {
@@ -3262,6 +3497,9 @@ export class NativeSceneSession {
         }
       }
     } else {
+      if (shadowsEnabled && this.renderer?.shadowMap) {
+        this.renderer.shadowMap.needsUpdate = true;
+      }
       this._updateFlashlightShadowCache();
     }
 
@@ -3277,7 +3515,6 @@ export class NativeSceneSession {
       if (this._battery <= 0) {
         this._flashlightActive = false;
         this._applySpotlightLightState(this._elapsedSec);
-        this._updateFlashlightShadowCache();
         this._publishFlashlightHud(true, 'depleted');
         this._publishSpecialCameraState(false);
         return;
@@ -3405,15 +3642,15 @@ export class NativeSceneSession {
     if (this.isDisposed || !this._onFlashlightChange) {
       return;
     }
+    const evalState = this._flashlightEvalScratch;
+    evalState.active = this._flashlightActive;
+    evalState.battery = this._battery;
+    evalState.maxBattery = this._maxBattery;
+    evalState.isGameOver = this._isGameOver;
+    evalState.hasWon = this._hasWon;
+    evalState.reason = reason;
     const snap = buildFlashlightHudSnapshot(
-      {
-        active: this._flashlightActive,
-        battery: this._battery,
-        maxBattery: this._maxBattery,
-        isGameOver: this._isGameOver,
-        hasWon: this._hasWon,
-        reason,
-      },
+      evalState,
       this._maxBattery,
       this._flashlightHudScratch
     );
@@ -3539,6 +3776,7 @@ export class NativeSceneSession {
       return;
     }
 
+    this._minimapDirty = true;
     this.mazeController.syncCollectibleState?.({
       maze: nextState.maze || this.mazeSceneData?.maze,
       items: nextState.items,
@@ -3698,34 +3936,39 @@ export class NativeSceneSession {
     }
 
     if (cm && !cm.isDisposed) {
+      const updateOpts = this._collectibleUpdateOptionsScratch;
+      updateOpts.prevPlayerWorldPos = this._prevPlayerPosScratch;
+      updateOpts.onCollectKeycard = this._handleKeycardContact;
+      updateOpts.evaluatePickups = canEvaluateGameplay;
+      updateOpts.playerRadius = this.playerController?.config?.radius;
+      updateOpts.playerHeight = DEFAULT_PLAYER_MODEL_CONFIG.height;
+      updateOpts.qualityPreset = this._renderConfig.presetId;
       cm.update(
         dt,
         currPos,
         this._gameplayState.activeEffects,
         this._handleItemContact,
-        {
-          prevPlayerWorldPos: this._prevPlayerPosScratch,
-          onCollectKeycard: this._handleKeycardContact,
-          evaluatePickups: canEvaluateGameplay,
-          playerRadius: this.playerController?.config?.radius,
-          playerHeight: DEFAULT_PLAYER_MODEL_CONFIG.height,
-          qualityPreset: this._renderConfig.presetId,
-        }
+        updateOpts
       );
     }
 
     const maze = this.mazeSceneData?.maze ?? null;
     if (!maze || !currPos) return;
 
-    const cell = worldToGrid(currPos.x, currPos.z, maze);
+    const cell = worldToGrid(currPos.x, currPos.z, maze, this._currCellScratch);
     if (!cell) return;
 
-    const cellKey = `${cell.row},${cell.col}`;
-    if (cellKey !== this._lastEmittedCellKey) {
-      this._lastEmittedCellKey = cellKey;
+    if (
+      cell.row !== this._lastEmittedCellRow ||
+      cell.col !== this._lastEmittedCellCol
+    ) {
+      this._lastEmittedCellRow = cell.row;
+      this._lastEmittedCellCol = cell.col;
+      this._lastEmittedCellKey = `${cell.row},${cell.col}`;
+      this._minimapDirty = true;
       if (this._onPlayerCellChange) {
         try {
-          this._onPlayerCellChange(cell);
+          this._onPlayerCellChange({ row: cell.row, col: cell.col });
         } catch {
           // Isolate listener errors.
         }
@@ -3755,7 +3998,7 @@ export class NativeSceneSession {
           this._lastLockedExitAttemptMs = nowMs;
           if (this._onLockedExitAttempt) {
             try {
-              this._onLockedExitAttempt(cell);
+              this._onLockedExitAttempt({ row: cell.row, col: cell.col });
             } catch {
               // Isolate listener errors.
             }
@@ -3766,7 +4009,7 @@ export class NativeSceneSession {
       this._inLockedExitZone = false;
       if (this._onExitReached) {
         try {
-          this._onExitReached(cell);
+          this._onExitReached({ row: cell.row, col: cell.col });
         } catch {
           // Isolate listener errors.
         }
@@ -3774,12 +4017,18 @@ export class NativeSceneSession {
     }
   }
 
-  _publishMinimapFrame() {
+  _publishMinimapFrame(force = false) {
     if (this.isDisposed || !this._onMinimapFrame || !this.playerController) {
       return;
     }
     const scratch = this._minimapFrameScratch;
     if (!scratch) return;
+
+    const immediate = force || this._minimapDirty;
+    const nowMs = nowMilliseconds();
+    if (!immediate && nowMs - this._lastMinimapPublishMs < MINIMAP_TELEMETRY_INTERVAL_MS) {
+      return;
+    }
 
     const pos = this.playerController.getPosition(this._currPlayerPosScratch);
     const maze = this.mazeSceneData?.maze ?? null;
@@ -3790,21 +4039,49 @@ export class NativeSceneSession {
     const y = Number.isFinite(pos?.y) ? pos.y : 0;
     const z = Number.isFinite(pos?.z) ? pos.z : 0;
 
-    scratch.playerWorldPos.x = x;
-    scratch.playerWorldPos.y = y;
-    scratch.playerWorldPos.z = z;
+    const gridCell = maze
+      ? worldToGrid(x, z, maze, this._currCellScratch)
+      : null;
+    const cellRow = gridCell ? gridCell.row : startRow;
+    const cellCol = gridCell ? gridCell.col : startCol;
 
-    const gridCell = maze ? worldToGrid(x, z, maze) : null;
-    scratch.playerGridCell.row = gridCell?.row ?? startRow;
-    scratch.playerGridCell.col = gridCell?.col ?? startCol;
     // Match web MazeSceneEngine / _syncFlashlightRig: track camera look yaw in
     // 1P and 3P character-follow (eliminating 40-deg stationary FP body-lag),
     // while keeping character facing yaw during 3P free-look orbit.
-    const resolvedYaw =
+    const rawYaw =
       this.cameraRig && !this.cameraRig.isFreeLookActive()
         ? this.cameraRig.getCameraLookYaw()
         : this.playerController.yaw;
-    scratch.yaw = Number.isFinite(resolvedYaw) ? resolvedYaw : 0;
+    const yaw = Number.isFinite(rawYaw) ? rawYaw : 0;
+
+    if (!immediate) {
+      const dx = x - this._lastMinimapWorldX;
+      const dz = z - this._lastMinimapWorldZ;
+      const yawDelta = Math.abs(normalizeAngle(yaw - this._lastMinimapYaw));
+      if (
+        cellRow === this._lastMinimapCellRow &&
+        cellCol === this._lastMinimapCellCol &&
+        dx * dx + dz * dz < MINIMAP_POS_DELTA_SQ_EPSILON &&
+        yawDelta < MINIMAP_YAW_DELTA_EPSILON
+      ) {
+        return;
+      }
+    }
+
+    this._lastMinimapPublishMs = nowMs;
+    this._lastMinimapCellRow = cellRow;
+    this._lastMinimapCellCol = cellCol;
+    this._lastMinimapWorldX = x;
+    this._lastMinimapWorldZ = z;
+    this._lastMinimapYaw = yaw;
+    this._minimapDirty = false;
+
+    scratch.playerWorldPos.x = x;
+    scratch.playerWorldPos.y = y;
+    scratch.playerWorldPos.z = z;
+    scratch.playerGridCell.row = cellRow;
+    scratch.playerGridCell.col = cellCol;
+    scratch.yaw = yaw;
     scratch.enemies = null;
     scratch.hazards = null;
 
@@ -3888,49 +4165,73 @@ export class NativeSceneSession {
     }
     const input = this._readEffectiveMovementInput();
     const basis = this.cameraRig.getMovementBasis(this._movementBasisScratch);
-    const moveResult = this.playerController.update(dt, input, basis, {
-      movementLocked: this._isMovementLocked(),
-    });
+    this._playerUpdateOptionsScratch.movementLocked = this._isMovementLocked();
+    const moveResult = this.playerController.update(
+      dt,
+      input,
+      basis,
+      this._playerUpdateOptionsScratch
+    );
 
     // 3. Synchronize player anchor, embodied presentation, hazard clearance, & camera rig
     this._syncPlayerAnchorToCameraRig();
-    this._applyPresentationAndWeaponSync(dt, moveResult);
+    const flags = this._applyPresentationAndWeaponSync(
+      dt,
+      moveResult,
+      this._skipFlashlightSyncOpt
+    );
     this.cameraRig.update(dt);
-    this._syncFlashlightRig();
-    this._updateFlashlightShadowCache();
+    // Sync flashlight rig exactly once per frame after final camera/player transforms.
+    // Shadow-cache update executes once in _renderFrame() immediately before rendering.
+    this._syncFlashlightRig(flags);
 
     // 4. Update FOV for ADS zoom without mutating base FOV
-    this._syncCameraFov(false);
+    this._syncCameraFov(false, flags);
 
     // 5. Step environment, Spirit Lantern lighting, flare projectiles & swept collectibles
     const spiritLanternActive =
       (this._gameplayState.activeEffects?.spiritLanternRemainingMs || 0) > 0;
-    this.mazeController.update(dt, this._elapsedSec, {
-      paused: false,
-      reducedMotion: this._renderConfig.reducedMotion,
-      highContrast: this._renderConfig.highContrast,
-      qualityPreset: this._renderConfig.presetId,
-      playerPosition: moveResult?.position,
-      cameraPosition: this.camera.position,
-      spiritLanternActive,
-      collectiblesSteppedExternally: true,
-    });
+    const mazeUpdateOpts = this._mazeUpdateOptionsScratch;
+    mazeUpdateOpts.paused = false;
+    mazeUpdateOpts.reducedMotion = this._renderConfig.reducedMotion;
+    mazeUpdateOpts.highContrast = this._renderConfig.highContrast;
+    mazeUpdateOpts.qualityPreset = this._renderConfig.presetId;
+    mazeUpdateOpts.playerPosition = moveResult?.position || null;
+    mazeUpdateOpts.cameraPosition = this.camera.position;
+    mazeUpdateOpts.spiritLanternActive = spiritLanternActive;
+    mazeUpdateOpts.collectiblesSteppedExternally = true;
+    this.mazeController.update(dt, this._elapsedSec, mazeUpdateOpts);
     this._evaluateCollectiblesAndExit(dt, moveResult);
 
-    // 6. Publish throttled HUD, special camera state, and imperative minimap telemetry
+    // 6. Publish throttled HUD, special camera state, and ~18 Hz minimap telemetry
     this._publishStaminaHud(false);
     this._publishFlashlightHud(false);
     this._publishWeaponHud(false);
     this._publishSpecialCameraState(false);
-    this._publishMinimapFrame();
+    this._publishMinimapFrame(false);
   }
 
   _renderFrame() {
     if (this.isDisposed || !this.renderer || !this.scene || !this.camera) {
       return;
     }
+    const syncedMetrics = this.rendererAdapter?.syncSurfaceIfChanged?.();
+    if (
+      syncedMetrics &&
+      Number.isFinite(syncedMetrics.aspect) &&
+      syncedMetrics.aspect > 0 &&
+      Math.abs(syncedMetrics.aspect - this._aspect) > 1e-4
+    ) {
+      this._aspect = syncedMetrics.aspect;
+      this.camera.aspect = this._aspect;
+      this._syncCameraFov(true);
+    }
     this._updateFlashlightShadowCache();
-    this.renderer.render(this.scene, this.camera);
+    if (typeof this.rendererAdapter?.renderScene === 'function') {
+      this.rendererAdapter.renderScene(this.scene, this.camera);
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
     this.rendererAdapter?.presentFrame?.();
 
     if (!this._firstFrameReported) {
@@ -3945,25 +4246,53 @@ export class NativeSceneSession {
     }
   }
 
+  hasRenderedFirstFrame() {
+    return Boolean(this._firstFrameReported);
+  }
+
   renderSingleFrame() {
     if (this.isDisposed || !this._initialized) return false;
-    this._renderFrame();
-    return true;
+    try {
+      this._renderFrame();
+      return true;
+    } catch (error) {
+      this.pause();
+      if (!this.isDisposed && this._onError) {
+        this._onError(error instanceof Error ? error : new Error(String(error)));
+      }
+      return false;
+    }
   }
 
   start() {
     if (this.isDisposed || !this._initialized) return false;
     this._paused = false;
-    if (!this._running) {
+    this._publishMinimapFrame(true);
+    if (!this._firstFrameReported) {
+      if (!this.renderSingleFrame()) {
+        return false;
+      }
+    }
+    if (!this._running && !this._paused && !this.isDisposed) {
       this._running = true;
       this._lastFrameTimeMs = null;
       this._scheduleNextFrame();
+    }
+    if (this.hasPendingVisualConfig() && !this._applyingVisualConfig) {
+      this._beginPendingConfigFlush({ startLoopOnCommit: true });
     }
     return true;
   }
 
   pause() {
     if (this.isDisposed) return;
+    this._clearLiveConfigDebounce();
+    // Cancel any in-flight async config preparation immediately while keeping
+    // _pendingVisualConfig intact so the next resume() applies the latest preset.
+    if (this._applyingVisualConfig) {
+      this._configGeneration += 1;
+      this._applyingVisualConfig = false;
+    }
     if (this._paused && !this._running && this._rafId === null) {
       return;
     }
@@ -3982,33 +4311,221 @@ export class NativeSceneSession {
   }
 
   resume() {
-    if (this.isDisposed || !this._initialized) return;
-    if (this._running && !this._paused) return;
+    if (this.isDisposed) return;
+    if (!this._initialized) {
+      this._paused = false;
+      return;
+    }
     this._paused = false;
-    this._running = true;
-    this._lastFrameTimeMs = null;
-    this._publishMinimapFrame();
-    this._scheduleNextFrame();
+    this._publishMinimapFrame(true);
+    if (!this._firstFrameReported) {
+      if (!this.renderSingleFrame()) {
+        return;
+      }
+    }
+    if (!this._running && !this._paused && !this.isDisposed) {
+      this._running = true;
+      this._lastFrameTimeMs = null;
+      this._scheduleNextFrame();
+    }
+    if (this.hasPendingVisualConfig() && !this._applyingVisualConfig) {
+      this._beginPendingConfigFlush({ startLoopOnCommit: true });
+    }
   }
 
   resize(width, height) {
     if (this.isDisposed || !this.rendererAdapter || !this.camera) return;
+    const effectivePixelRatioCap =
+      this._appliedPixelRatioCap ?? this._renderConfig.pixelRatioCap;
     const metrics = this.rendererAdapter.syncSize(
       width,
       height,
-      this._renderConfig.pixelRatioCap
+      effectivePixelRatioCap
     );
     if (Number.isFinite(metrics?.aspect) && metrics.aspect > 0) {
       this._aspect = metrics.aspect;
       this.camera.aspect = this._aspect;
       this._syncCameraFov(true);
     }
-    if (this._paused && this._initialized && !this.isDisposed) {
-      this._renderFrame();
+    if (
+      this._paused &&
+      this._initialized &&
+      !this.isDisposed &&
+      !this._applyingVisualConfig &&
+      (!this._firstFrameReported || !this.hasPendingVisualConfig())
+    ) {
+      this.renderSingleFrame();
     }
   }
 
-  updateConfig(partial = {}) {
+  _commitVisualConfig(nextConfig) {
+    if (this.isDisposed || !this._initialized || !nextConfig) return false;
+
+    const prevShadowsEnabled = Boolean(this.renderer?.shadowMap?.enabled);
+    const nextShadowsEnabled = Boolean(nextConfig.renderer?.shadowsEnabled);
+    if (this.renderer?.shadowMap) {
+      this.renderer.shadowMap.enabled = nextShadowsEnabled;
+      this.renderer.shadowMap.type = THREE.PCFShadowMap;
+      if (prevShadowsEnabled !== nextShadowsEnabled) {
+        this.renderer.shadowMap.needsUpdate = true;
+      }
+    }
+
+    if (this.mazeController) {
+      this.mazeController.applyConfig(nextConfig, { renderer: this.renderer });
+      this._syncFlashlightShadowSettings();
+      this._applySpotlightLightState(this._elapsedSec);
+    }
+
+    if (
+      this.rendererAdapter &&
+      this._appliedPixelRatioCap !== nextConfig.pixelRatioCap
+    ) {
+      const currentMetrics = this.rendererAdapter.getMetrics();
+      this.rendererAdapter.syncSize(
+        currentMetrics?.logicalWidth,
+        currentMetrics?.logicalHeight,
+        nextConfig.pixelRatioCap
+      );
+    }
+
+    this._syncCameraFov(true);
+
+    const nextShaderSignature = this._buildShaderCompileSignature(nextConfig);
+    if (
+      this.mazeController &&
+      nextShaderSignature !== this._lastCompiledShaderSignature
+    ) {
+      // Compile any newly introduced shader variants once without performing an
+      // extra full renderer.render() before the imminent resume frame.
+      this._prewarmFlashlightResources({ skipRender: true });
+      this._lastCompiledShaderSignature = nextShaderSignature;
+    }
+
+    this._appliedVisualSignature = this._buildVisualConfigSignature(nextConfig);
+    this._appliedPresetId = nextConfig.presetId;
+    this._appliedPixelRatioCap = nextConfig.pixelRatioCap;
+    if (
+      this._pendingVisualConfig &&
+      this._buildVisualConfigSignature(this._pendingVisualConfig) ===
+        this._appliedVisualSignature
+    ) {
+      this._pendingVisualConfig = null;
+    }
+    return true;
+  }
+
+  _beginPendingConfigFlush({ startLoopOnCommit = true } = {}) {
+    if (this.isDisposed || !this._initialized || this._paused) return;
+    const targetConfig = this._pendingVisualConfig;
+    if (!targetConfig) return;
+
+    this._clearLiveConfigDebounce();
+    this._configGeneration += 1;
+    const generationToken = this._configGeneration;
+    this._applyingVisualConfig = true;
+
+    this._flushPendingConfigAsync(targetConfig, generationToken, {
+      startLoopOnCommit,
+    });
+  }
+
+  async _flushPendingConfigAsync(
+    targetConfig,
+    generationToken,
+    { startLoopOnCommit = true } = {}
+  ) {
+    const isCancelled = () =>
+      this.isDisposed ||
+      !this._initialized ||
+      this._paused ||
+      generationToken !== this._configGeneration;
+
+    try {
+      // Yield so Pause/Settings dismissal and RN action-button onLayout mount cleanly
+      // before any background texture slices or GL work begin.
+      await yieldToEventLoop();
+      if (isCancelled()) return;
+
+      const targetPreset = targetConfig.presetId;
+      if (
+        this.mazeController &&
+        typeof this.mazeController.preparePresetResourcesAsync === 'function' &&
+        !this.mazeController.isPresetResourcesCached?.(targetPreset)
+      ) {
+        const ready = await this.mazeController.preparePresetResourcesAsync(
+          targetPreset,
+          {
+            shouldCancel: isCancelled,
+            budgetMs: 4,
+          }
+        );
+        if (!ready || isCancelled()) return;
+      }
+
+      if (isCancelled()) return;
+
+      // Cooperatively pre-upload any un-uploaded preset DataTextures in bounded
+      // time slices (~6ms) so _commitVisualConfig avoids both multi-texture
+      // upload stalls and dozens of redundant Android macrotask timer hops.
+      if (
+        this.mazeController &&
+        typeof this.mazeController.collectPresetTextures === 'function' &&
+        typeof this.rendererAdapter?.preuploadTexture === 'function'
+      ) {
+        const textures = this.mazeController.collectPresetTextures(targetPreset);
+        let uploadSliceStart = nowMilliseconds();
+        for (let i = 0; i < textures.length; i += 1) {
+          if (isCancelled()) return;
+          const tex = textures[i];
+          if (!tex) continue;
+          if (this._preuploadedTextures && this._preuploadedTextures.has(tex)) {
+            continue;
+          }
+          if (this.rendererAdapter.preuploadTexture(tex)) {
+            this._preuploadedTextures?.add(tex);
+          }
+          if (
+            i + 1 < textures.length &&
+            nowMilliseconds() - uploadSliceStart >= 6
+          ) {
+            await yieldToEventLoop();
+            uploadSliceStart = nowMilliseconds();
+          }
+        }
+      }
+
+      if (isCancelled()) return;
+
+      this._commitVisualConfig(targetConfig);
+      this._applyingVisualConfig = false;
+
+      if (this.isDisposed || this._paused) return;
+
+      if (startLoopOnCommit && !this._running && !this._paused && !this.isDisposed) {
+        this._running = true;
+        this._lastFrameTimeMs = null;
+        this._publishMinimapFrame(true);
+        this._scheduleNextFrame();
+        this._renderFrame();
+      } else if (!this._firstFrameReported) {
+        this._renderFrame();
+      }
+    } catch (error) {
+      if (generationToken === this._configGeneration) {
+        this._applyingVisualConfig = false;
+      }
+      if (!this.isDisposed && this._onError) {
+        this._onError(error instanceof Error ? error : new Error(String(error)));
+      }
+    } finally {
+      if (generationToken === this._configGeneration) {
+        this._applyingVisualConfig = false;
+      }
+    }
+  }
+
+  updateConfig(partial = {}, updateOptions = {}) {
     if (this.isDisposed || !partial || typeof partial !== 'object') return;
 
     this._renderConfigInput = {
@@ -4016,10 +4533,10 @@ export class NativeSceneSession {
       ...partial,
     };
     const nextConfig = resolveRenderConfig(this._renderConfigInput);
-    const prevPreset = this._renderConfig.presetId;
     this._renderConfig = nextConfig;
     this._baseFov = nextConfig.camera.fov;
 
+    // Lightweight non-GPU camera/input settings apply immediately at O(1) cost.
     if (this.cameraRig && !this.cameraRig.isDisposed) {
       this.cameraRig.updateSettings({
         touchLookSensitivity: nextConfig.cameraRig.touchLookSensitivity,
@@ -4041,50 +4558,74 @@ export class NativeSceneSession {
         }
       }
     }
-
-    const prevShadowsEnabled = Boolean(this.renderer?.shadowMap?.enabled);
-    const nextShadowsEnabled = Boolean(nextConfig.renderer.shadowsEnabled);
-    if (this.renderer?.shadowMap) {
-      this.renderer.shadowMap.enabled = nextShadowsEnabled;
-      this.renderer.shadowMap.type = THREE.PCFShadowMap;
-      if (prevShadowsEnabled !== nextShadowsEnabled) {
-        this.renderer.shadowMap.needsUpdate = true;
-      }
-    }
-
-    if (this.mazeController) {
-      this.mazeController.applyConfig(nextConfig, { renderer: this.renderer });
-      this._syncFlashlightShadowSettings();
-      if (
-        nextShadowsEnabled &&
-        !prevShadowsEnabled &&
-        this._initialized &&
-        this.mazeController.spotlight?.castShadow &&
-        !this.mazeController.spotlight?.shadow?.map
-      ) {
-        this._prewarmFlashlightResources();
-      }
-    }
-
-    if (this.rendererAdapter && prevPreset !== nextConfig.presetId) {
-      const currentMetrics = this.rendererAdapter.getMetrics();
-      this.rendererAdapter.syncSize(
-        currentMetrics?.logicalWidth,
-        currentMetrics?.logicalHeight,
-        nextConfig.pixelRatioCap
-      );
-    }
-
     this._syncCameraFov(true);
 
-    if (this._paused && this._initialized && !this.isDisposed) {
-      this._renderFrame();
+    const nextVisualSignature = this._buildVisualConfigSignature(nextConfig);
+
+    // If visual/preset configuration is unchanged (for example toggling
+    // Balanced -> High -> Balanced while Settings is open, or changing FOV/
+    // sensitivity only), cancel any stale pending apply and do zero GPU work.
+    if (
+      this._appliedVisualSignature !== null &&
+      nextVisualSignature === this._appliedVisualSignature
+    ) {
+      this._clearLiveConfigDebounce();
+      if (this._pendingVisualConfig || this._applyingVisualConfig) {
+        this._configGeneration += 1;
+        this._pendingVisualConfig = null;
+        this._applyingVisualConfig = false;
+      }
+      return;
     }
+
+    // Visual/preset configuration changed: coalesce via generation token and
+    // store only the latest target config.
+    this._configGeneration += 1;
+    this._pendingVisualConfig = nextConfig;
+    this._applyingVisualConfig = false;
+    this._clearLiveConfigDebounce();
+
+    const shouldDefer =
+      Boolean(updateOptions?.deferIfPaused) ||
+      this._paused ||
+      !this._initialized;
+
+    // While Pause/Settings is open (or before scene init completes), defer all
+    // expensive texture generation, material rebinding, shader compilation, and
+    // rendering until gameplay actually resumes.
+    if (shouldDefer) {
+      return;
+    }
+
+    // Unpaused live update: coalesce rapid bursts briefly, then apply via the
+    // non-blocking cooperative path.
+    const scheduledToken = this._configGeneration;
+    this._liveConfigDebounceTimer = setTimeout(() => {
+      this._liveConfigDebounceTimer = null;
+      if (
+        this.isDisposed ||
+        this._paused ||
+        !this._initialized ||
+        scheduledToken !== this._configGeneration ||
+        !this.hasPendingVisualConfig()
+      ) {
+        return;
+      }
+      this._beginPendingConfigFlush({ startLoopOnCommit: true });
+    }, 40);
   }
 
   dispose() {
     if (this.isDisposed) return false;
     this.isDisposed = true;
+    this._configGeneration += 1;
+    this._clearLiveConfigDebounce();
+    this._pendingVisualConfig = null;
+    this._applyingVisualConfig = false;
+    this._appliedVisualSignature = null;
+    this._appliedPresetId = null;
+    this._appliedPixelRatioCap = null;
+    this._lastCompiledShaderSignature = null;
     this._running = false;
     this._paused = true;
     this._initialized = false;
@@ -4153,6 +4694,7 @@ export class NativeSceneSession {
     }
     this.rendererAdapter = null;
     this.renderer = null;
+    this._preuploadedTextures = null;
 
     releaseSharedPools(this._sharedPoolOwnerToken);
 
@@ -4167,6 +4709,23 @@ export class NativeSceneSession {
     this._lastPublishedFlashlight = null;
     this._flashlightShadowCache = null;
     this._flashlightShadowCasterScratch.length = 0;
+    this._flashlightPlayerCasterScratch = null;
+    this._flashlightEvalScratch = null;
+    this._presentationFlagsScratch = null;
+    this._weaponVisScratch = null;
+    this._skipFlashlightSyncOpt = null;
+    this._aimWeightOptionsScratch = null;
+    this._playerUpdateOptionsScratch = null;
+    if (this._mazeUpdateOptionsScratch) {
+      this._mazeUpdateOptionsScratch.playerPosition = null;
+      this._mazeUpdateOptionsScratch.cameraPosition = null;
+      this._mazeUpdateOptionsScratch = null;
+    }
+    if (this._collectibleUpdateOptionsScratch) {
+      this._collectibleUpdateOptionsScratch.prevPlayerWorldPos = null;
+      this._collectibleUpdateOptionsScratch.onCollectKeycard = null;
+      this._collectibleUpdateOptionsScratch = null;
+    }
     this._onFlashlightChange = null;
     this._flashlightParentMode = null;
     this._onStaminaChange = null;
@@ -4176,6 +4735,9 @@ export class NativeSceneSession {
     this._onCameraModeChange = null;
     this._onMinimapFrame = null;
     this._minimapFrameScratch = null;
+    this._currCellScratch = null;
+    this._lastMinimapPublishMs = -Infinity;
+    this._minimapDirty = false;
     this._lastRejectedNotifyById?.clear?.();
     this._rejectedProximityById?.clear?.();
     this._pendingPickupAtById?.clear?.();

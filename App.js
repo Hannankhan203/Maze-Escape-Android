@@ -412,6 +412,7 @@ function StartLaunchCoordinator({
   const handleViewportReady = useCallback(() => {
     if (!isMountedRef.current) return;
     setIsViewportReady(true);
+    setHasViewportError(false);
   }, []);
 
   const handleViewportError = useCallback(() => {

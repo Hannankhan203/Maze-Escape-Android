@@ -20,6 +20,10 @@ import {
   normalizeQualityPreset,
 } from './renderConfig';
 import {
+  applyMaterialTierToObject3D,
+  createTieredMaterial,
+  disposeMaterialWithTierPeer,
+  getMaterialForQualityTier,
   isSharedResource,
   markSharedResource,
   registerSharedPoolClearer,
@@ -646,12 +650,15 @@ export function buildCeilingLights(
   group.name = 'maze-ceiling-lights-group';
 
   // 1. Merged / chunked fixture steel housings
-  const housingMat = new THREE.MeshStandardMaterial({
-    color: CEILING_LIGHT_PALETTE.housingSteel,
-    roughness: 0.74,
-    metalness: 0.5,
-    vertexColors: true,
-  });
+  const housingMat = createTieredMaterial(
+    {
+      color: CEILING_LIGHT_PALETTE.housingSteel,
+      roughness: 0.74,
+      metalness: 0.5,
+      vertexColors: true,
+    },
+    { useLambert: preset === 'performance' }
+  );
   const housingsNode = buildHousingLayer(housingBoxes, housingMat, chunkLayout);
   if (housingsNode) {
     group.add(housingsNode);
@@ -808,6 +815,14 @@ export function syncCeilingLightsQuality(
     preset !== 'performance' &&
     Boolean(RENDER_QUALITY_PRESETS[preset]?.environment?.enableFixtureHalos);
 
+  const useLambert = preset === 'performance';
+  if (ud.housingsNode) {
+    applyMaterialTierToObject3D(ud.housingsNode, useLambert);
+  }
+  if (ud.housingMat) {
+    ud.housingMat = getMaterialForQualityTier(ud.housingMat, useLambert);
+  }
+
   if (ud.haloNode) {
     ud.haloNode.visible = enableHalos;
   }
@@ -911,10 +926,26 @@ export function stepCeilingLights(
     ud.dirtyHaloMeshes.clear();
     const col = ud.tempColor;
     const halosVisible = Boolean(ud.haloNode?.visible);
+    const hasFocus =
+      Number.isFinite(focusWorldPos?.x) && Number.isFinite(focusWorldPos?.z);
+    const fxFocus = hasFocus ? focusWorldPos.x : 0;
+    const fzFocus = hasFocus ? focusWorldPos.z : 0;
+    const maxFlickerDistSq = 34 * 34;
 
     for (let i = 0; i < ud.flickeringFixtures.length; i += 1) {
       const f = ud.flickeringFixtures[i];
+      if (hasFocus) {
+        const dx = f.x - fxFocus;
+        const dz = f.z - fzFocus;
+        if (dx * dx + dz * dz > maxFlickerDistSq) {
+          continue;
+        }
+      }
       const factor = evaluateFixtureFlickerFactor(f, elapsedSec);
+      const prevFactor = Number.isFinite(f.currentFactor) ? f.currentFactor : -1;
+      if (Math.abs(factor - prevFactor) < 0.008) {
+        continue;
+      }
       f.currentFactor = factor;
 
       const dTarget = ud.diffuserTargets[f.index];
@@ -957,7 +988,7 @@ export function stepCeilingLights(
     Number.isNaN(ud.lastFocusX) ||
     Number.isNaN(ud.lastFocusZ) ||
     ud.lastHighContrast !== Boolean(highContrast) ||
-    moveDx * moveDx + moveDz * moveDz > 0.0625;
+    moveDx * moveDx + moveDz * moveDz > 1.0;
 
   if (needsReselect) {
     ud.lastFocusX = fx;
@@ -1061,11 +1092,7 @@ export function disposeCeilingLights(lightsGroup) {
         const m = mats[i];
         if (m && !isSharedResource(m) && !disposedMats.has(m)) {
           disposedMats.add(m);
-          try {
-            m.dispose?.();
-          } catch {
-            // Ignore teardown errors.
-          }
+          disposeMaterialWithTierPeer(m);
         }
       }
     }

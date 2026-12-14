@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { memo, useMemo } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import {
   CROSSHAIR_TARGET_STATES,
@@ -25,7 +25,7 @@ import {
  *   - WEAPON_AIMING: tightened ADS focus sight
  *   - WEAPON_NEEDS_RELOAD: amber warning reticle + concise RELOAD / RELOADING... caption
  */
-export default function CenterCrosshair({
+function CenterCrosshair({
   visible = true,
   weaponState = null,
   stealthState = null,
@@ -196,6 +196,11 @@ export default function CenterCrosshair({
     </View>
   );
 }
+
+const MemoizedCenterCrosshair = memo(CenterCrosshair);
+MemoizedCenterCrosshair.displayName = 'CenterCrosshair';
+
+export default MemoizedCenterCrosshair;
 
 const styles = StyleSheet.create({
   overlay: {
