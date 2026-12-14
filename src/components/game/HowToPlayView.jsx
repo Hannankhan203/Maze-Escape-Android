@@ -99,26 +99,29 @@ export function HowToPlayContent({ compact = false }) {
       </InfoSectionCard>
 
       <InfoSectionCard
-        title="Flashlight & Wayfinder Navigation"
-        statusLabel="Torch Live"
-        statusTone="partial"
+        title="Minimap, Flashlight & Wayfinder Navigation"
+        statusLabel="Minimap & Torch Live"
+        statusTone="live"
         compact={compact}
         testID="how-to-play-section-flashlight"
       >
         <InfoParagraph compact={compact}>
-          Toggle your <InfoStrong>Flashlight</InfoStrong> via the on-screen{' '}
-          <InfoStrong>TORCH</InfoStrong> control or your{' '}
-          <InfoStrong>Toggle Flashlight</InfoStrong> keybind (<InfoStrong>L</InfoStrong>).
-          The beam drains battery at 4%/sec while lit, recharges passively at
-          12%/sec when off, flickers below 25%, and leaks cover if left on while
-          hiding. Trigger the <InfoStrong>Wayfinder</InfoStrong> breadcrumb
-          pulse to highlight the path toward keycards or extraction.
+          The bottom-left <InfoStrong>Minimap</InfoStrong> tracks explored
+          corridors with progressive fog-of-war, north-up orientation, and live
+          heading. Toggle your <InfoStrong>Flashlight</InfoStrong> via the
+          on-screen <InfoStrong>TORCH</InfoStrong> control or{' '}
+          <InfoStrong>L</InfoStrong> keybind; its beam drains at 4%/sec,
+          recharges at 12%/sec when off, flickers below 25%, and leaks cover
+          while hiding. The <InfoStrong>Wayfinder</InfoStrong> compass ring
+          points toward your active objective (or trigger a 5s banner via{' '}
+          <InfoStrong>H</InfoStrong> on hardware keyboards).
         </InfoParagraph>
         <InfoStatusNote>
-          Live Character Torch controls and battery HUD are active now;
-          Wayfinder pulse and Energy Cell pickups await the upcoming gameplay
-          systems phase. Configure <InfoStrong>Wayfinder Objective Compass</InfoStrong>{' '}
-          under <InfoStrong>Settings → Gameplay</InfoStrong>.
+          Live Minimap fog-of-war, Character Torch, and Wayfinder compass are
+          active now; Energy Cell pickups and hostile entity spawners await
+          upcoming gameplay phases. Configure{' '}
+          <InfoStrong>Wayfinder Objective Compass</InfoStrong> under{' '}
+          <InfoStrong>Settings → Gameplay</InfoStrong>.
         </InfoStatusNote>
       </InfoSectionCard>
 

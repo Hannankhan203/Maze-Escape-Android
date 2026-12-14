@@ -75,6 +75,7 @@ import {
   buildStaminaHudSnapshot,
   shouldPublishStaminaHudSnapshot,
 } from './staminaHudUtils';
+import { worldToGrid } from '../world/worldCoords';
 
 const TWO_PI = Math.PI * 2;
 
@@ -179,6 +180,10 @@ export class NativeSceneSession {
       typeof options.onCameraModeChange === 'function'
         ? options.onCameraModeChange
         : null;
+    this._onMinimapFrame =
+      typeof options.onMinimapFrame === 'function'
+        ? options.onMinimapFrame
+        : null;
     this._onFirstFrame =
       typeof options.onFirstFrame === 'function' ? options.onFirstFrame : null;
     this._onContextLost =
@@ -234,6 +239,15 @@ export class NativeSceneSession {
     this._staminaHudScratch = buildStaminaHudSnapshot();
     this._lastPublishedStamina = null;
     this._lastStaminaPublishMs = 0;
+
+    // Reusable zero-allocation minimap frame payload
+    this._minimapFrameScratch = {
+      playerGridCell: { row: 1, col: 1 },
+      playerWorldPos: { x: 0, y: 0, z: 0 },
+      yaw: 0,
+      enemies: null,
+      hazards: null,
+    };
 
     // Authoritative Player Flashlight ("Character Torch") & battery state
     this._flashlightActive = INITIAL_FLASHLIGHT_ACTIVE;
@@ -528,6 +542,7 @@ export class NativeSceneSession {
     this._publishFlashlightHud(true, 'init');
     this._publishWeaponHud(true);
     this._publishSpecialCameraState(true);
+    this._publishMinimapFrame();
     return true;
   }
 
@@ -3350,6 +3365,47 @@ export class NativeSceneSession {
     }
   }
 
+  _publishMinimapFrame() {
+    if (this.isDisposed || !this._onMinimapFrame || !this.playerController) {
+      return;
+    }
+    const scratch = this._minimapFrameScratch;
+    if (!scratch) return;
+
+    const pos = this.playerController.getPosition();
+    const maze = this.mazeSceneData?.maze ?? null;
+    const startRow = maze?.start?.row ?? 1;
+    const startCol = maze?.start?.col ?? 1;
+
+    const x = Number.isFinite(pos?.x) ? pos.x : 0;
+    const y = Number.isFinite(pos?.y) ? pos.y : 0;
+    const z = Number.isFinite(pos?.z) ? pos.z : 0;
+
+    scratch.playerWorldPos.x = x;
+    scratch.playerWorldPos.y = y;
+    scratch.playerWorldPos.z = z;
+
+    const gridCell = maze ? worldToGrid(x, z, maze) : null;
+    scratch.playerGridCell.row = gridCell?.row ?? startRow;
+    scratch.playerGridCell.col = gridCell?.col ?? startCol;
+    // Match web MazeSceneEngine / _syncFlashlightRig: track camera look yaw in
+    // 1P and 3P character-follow (eliminating 40-deg stationary FP body-lag),
+    // while keeping character facing yaw during 3P free-look orbit.
+    const resolvedYaw =
+      this.cameraRig && !this.cameraRig.isFreeLookActive()
+        ? this.cameraRig.getCameraLookYaw()
+        : this.playerController.yaw;
+    scratch.yaw = Number.isFinite(resolvedYaw) ? resolvedYaw : 0;
+    scratch.enemies = null;
+    scratch.hazards = null;
+
+    try {
+      this._onMinimapFrame(scratch);
+    } catch {
+      // Isolate minimap listener errors from render loop.
+    }
+  }
+
   // =========================================================================
   // Frame Loop, Lifecycle, Resize, Config Updates & Disposal
   // =========================================================================
@@ -3444,11 +3500,12 @@ export class NativeSceneSession {
       cameraPosition: this.camera.position,
     });
 
-    // 6. Publish throttled HUD & special camera state snapshots
+    // 6. Publish throttled HUD, special camera state, and imperative minimap telemetry
     this._publishStaminaHud(false);
     this._publishFlashlightHud(false);
     this._publishWeaponHud(false);
     this._publishSpecialCameraState(false);
+    this._publishMinimapFrame();
   }
 
   _renderFrame() {
@@ -3507,6 +3564,7 @@ export class NativeSceneSession {
     this._paused = false;
     this._running = true;
     this._lastFrameTimeMs = null;
+    this._publishMinimapFrame();
     this._scheduleNextFrame();
   }
 
@@ -3693,6 +3751,8 @@ export class NativeSceneSession {
     this._onWeaponFeedback = null;
     this._onSpecialCameraStateChange = null;
     this._onCameraModeChange = null;
+    this._onMinimapFrame = null;
+    this._minimapFrameScratch = null;
     this._onFirstFrame = null;
     this._onContextLost = null;
     this._onError = null;

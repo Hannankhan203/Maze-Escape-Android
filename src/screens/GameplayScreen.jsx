@@ -13,6 +13,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import CenterCrosshair from '../components/game/CenterCrosshair';
 import { resolveCrosshairVisibility } from '../components/game/centerCrosshairState';
 import FlashlightIndicator from '../components/game/FlashlightIndicator';
+import Minimap3D from '../components/game/Minimap3D';
 import NativeGameplayViewport from '../components/game/NativeGameplayViewport';
 import PauseScreen from '../components/game/PauseScreen';
 import StaminaIndicator from '../components/game/StaminaIndicator';
@@ -79,6 +80,7 @@ const SPRINT_HIT_PADDING = 8;
 const TORCH_BUTTON_SIZE = 48;
 const JOYSTICK_HIT_PADDING = 14;
 const WEAPON_FEEDBACK_DURATION_MS = 1500;
+const EMPTY_ARRAY = Object.freeze([]);
 
 function buildInitialWeaponHud(sourceState = null) {
   const maxFlareAmmo =
@@ -135,7 +137,7 @@ export default function GameplayScreen({
   onOpenAuthModal = null,
 }) {
   const insets = useSafeAreaInsets();
-  const { width: windowWidth } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const settingsContext = useSettingsOptional();
   const retryCloudSync = settingsContext?.retryCloudSync ?? null;
   const flushCloudSync = settingsContext?.flushCloudSync ?? null;
@@ -185,6 +187,7 @@ export default function GameplayScreen({
     () => !AppState.currentState || AppState.currentState === 'active'
   );
   const [viewportSessionKey, setViewportSessionKey] = useState(0);
+  const [runId, setRunId] = useState(1);
 
   // Lazily create or restore the maze scene data once per gameplay session so
   // re-renders, resizes, settings changes, and GL recovery reuse the exact maze
@@ -284,6 +287,7 @@ export default function GameplayScreen({
   );
 
   const viewportBridgeRef = useRef(null);
+  const minimapRef = useRef(null);
   const joystickRef = useRef(null);
   const coordinatorRef = useRef(null);
   const coordinatorWindowOriginRef = useRef({ x: 0, y: 0 });
@@ -662,6 +666,7 @@ export default function GameplayScreen({
     prevFlashlightActiveRef.current = false;
     setWeaponHud(buildInitialWeaponHud());
     setViewportSessionKey((prev) => prev + 1);
+    setRunId((prev) => prev + 1);
     setIsPauseMenuOpen(false);
   }, [
     activeMazeSceneData,
@@ -718,6 +723,7 @@ export default function GameplayScreen({
       prevFlashlightActiveRef.current = false;
       setWeaponHud(buildInitialWeaponHud(nextProgress));
       setViewportSessionKey((prev) => prev + 1);
+      setRunId((prev) => prev + 1);
       setIsPauseMenuOpen(false);
       return nextProgress;
     },
@@ -857,6 +863,10 @@ export default function GameplayScreen({
     ) {
       updateSettingFnRef.current('gameplay', 'cameraMode', normalized);
     }
+  }, []);
+
+  const handleMinimapFrame = useCallback((frameData) => {
+    minimapRef.current?.syncFrame?.(frameData);
   }, []);
 
   const handleWeaponFeedback = useCallback((feedback) => {
@@ -1234,6 +1244,83 @@ export default function GameplayScreen({
     };
   }, [flashlightKeyBinding, handleToggleFlashlight, isTorchBlocked]);
 
+  const wayfinderEnabled = Boolean(
+    settingsContext?.gameplay?.wayfinderGuide ?? true
+  );
+  const wayfinderKeyBinding =
+    settingsContext?.controls?.keyBindings?.wayfinder || 'h';
+  const isGameOver = Boolean(sessionProgress?.isGameOver);
+  const hasWon = Boolean(sessionProgress?.hasWon);
+  const isWayfinderKeyBlocked = Boolean(
+    controlsBlocked ||
+      !wayfinderEnabled ||
+      isGameOver ||
+      hasWon ||
+      showTouchControls
+  );
+
+  useEffect(() => {
+    if (
+      Platform.OS !== 'web' ||
+      typeof window === 'undefined' ||
+      isWayfinderKeyBlocked
+    ) {
+      return undefined;
+    }
+
+    const boundToken = normalizeBindingKeyToken(wayfinderKeyBinding) || 'h';
+    const expectedCode =
+      boundToken === 'space'
+        ? 'Space'
+        : boundToken.length === 1 && boundToken >= 'a' && boundToken <= 'z'
+          ? `Key${boundToken.toUpperCase()}`
+          : null;
+
+    const handleWayfinderKeyDown = (event) => {
+      if (
+        !event ||
+        event.defaultPrevented ||
+        event.repeat ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey
+      ) {
+        return;
+      }
+      const target = event.target;
+      if (target && typeof target.tagName === 'string') {
+        const tag = target.tagName.toUpperCase();
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          target.isContentEditable
+        ) {
+          return;
+        }
+      }
+      const normalizedEventKey =
+        typeof event.key === 'string'
+          ? normalizeBindingKeyToken(event.key)
+          : '';
+      const keyMatch = Boolean(
+        normalizedEventKey && normalizedEventKey === boundToken
+      );
+      const codeMatch =
+        expectedCode &&
+        typeof event.code === 'string' &&
+        event.code === expectedCode;
+      if (keyMatch || codeMatch) {
+        minimapRef.current?.triggerHint?.();
+      }
+    };
+
+    window.addEventListener('keydown', handleWayfinderKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleWayfinderKeyDown);
+    };
+  }, [isWayfinderKeyBlocked, wayfinderKeyBinding]);
+
   const handleToggleFlareGun = useCallback(() => {
     if (controlsBlocked) return;
     viewportBridgeRef.current?.toggleFlareGun?.();
@@ -1299,6 +1386,39 @@ export default function GameplayScreen({
   const isTorchDisabled = Boolean(
     isTorchBlocked || (!flashlightHud.active && flashlightHud.battery <= 0)
   );
+  const activeMinimapMaze = activeMazeSceneData?.maze || null;
+  const minimapLevel =
+    activeMazeSceneData?.metadata?.level ??
+    sessionProgress?.currentLevel ??
+    initialLevel;
+  const minimapPlayerCell =
+    sessionProgress?.playerPos || activeMinimapMaze?.start || null;
+  const minimapItems = Array.isArray(sessionProgress?.items)
+    ? sessionProgress.items
+    : EMPTY_ARRAY;
+  const minimapKeycards = Array.isArray(sessionProgress?.keycards)
+    ? sessionProgress.keycards
+    : EMPTY_ARRAY;
+  const minimapEchoPath = Array.isArray(sessionProgress?.echoPath)
+    ? sessionProgress.echoPath
+    : EMPTY_ARRAY;
+  const activeMinimapEffects =
+    isGameOver || hasWon ? null : sessionProgress?.activeEffects || null;
+  const isMinimapVisible = Boolean(
+    activeMinimapMaze &&
+      !isTransitioning &&
+      !isPauseMenuOpen &&
+      !isExternalOverlayOpen &&
+      isAppActive
+  );
+  const minimapBottomOffset = isTouchHudVisible
+    ? bottomInset + DEFAULT_JOYSTICK_BASE_SIZE + 16
+    : bottomInset;
+  const topHudClearance = topInset + (isCompactTopHud ? 70 : 40);
+  const availableMinimapHeight =
+    windowHeight > 0
+      ? Math.max(54, windowHeight - minimapBottomOffset - topHudClearance - 24)
+      : null;
 
   return (
     <View
@@ -1341,6 +1461,7 @@ export default function GameplayScreen({
           onWeaponFeedback={handleWeaponFeedback}
           onSpecialCameraStateChange={handleSpecialCameraStateChange}
           onCameraModeChange={handleViewportCameraModeChange}
+          onMinimapFrame={handleMinimapFrame}
           onReady={onViewportReady}
           onContextLost={handleViewportContextLost}
           onError={handleViewportError}
@@ -1578,6 +1699,44 @@ export default function GameplayScreen({
           <View style={styles.hidingLeakAlertBadge}>
             <Text style={styles.hidingLeakAlertText}>{HIDING_LEAK_PROMPT}</Text>
           </View>
+        </View>
+      ) : null}
+
+      {activeMinimapMaze ? (
+        <View
+          pointerEvents="none"
+          accessible={false}
+          importantForAccessibility="no-hide-descendants"
+          style={[
+            styles.minimapHudOverlay,
+            {
+              bottom: minimapBottomOffset,
+              left: leftInset,
+            },
+            !isMinimapVisible ? styles.minimapHudOverlayHidden : null,
+          ]}
+          testID="gameplay-minimap-overlay"
+        >
+          <Minimap3D
+            ref={minimapRef}
+            maze={activeMinimapMaze}
+            runId={runId}
+            currentLevel={minimapLevel}
+            playerCell={minimapPlayerCell}
+            items={minimapItems}
+            keycards={minimapKeycards}
+            echoPath={minimapEchoPath}
+            activeEffects={activeMinimapEffects}
+            hazards={
+              sessionProgress?.hazards ?? activeMinimapMaze?.hazards ?? null
+            }
+            enemies={sessionProgress?.enemies ?? null}
+            objectivesEnabled={Boolean(sessionProgress?.objectivesEnabled)}
+            isExitLocked={Boolean(sessionProgress?.isExitLocked)}
+            controlsEnabled={!controlsBlocked && !isGameOver && !hasWon}
+            wayfinderEnabled={wayfinderEnabled}
+            maxAllowedHeight={availableMinimapHeight}
+          />
         </View>
       ) : null}
 
@@ -1895,6 +2054,13 @@ const styles = StyleSheet.create({
     zIndex: 20,
     alignItems: 'flex-end',
     gap: 5,
+  },
+  minimapHudOverlay: {
+    position: 'absolute',
+    zIndex: 18,
+  },
+  minimapHudOverlayHidden: {
+    opacity: 0,
   },
   hidingLeakAlertContainer: {
     position: 'absolute',

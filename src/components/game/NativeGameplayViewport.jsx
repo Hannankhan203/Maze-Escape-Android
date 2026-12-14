@@ -76,6 +76,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     onWeaponFeedback = null,
     onSpecialCameraStateChange = null,
     onCameraModeChange = null,
+    onMinimapFrame = null,
     onReady = null,
     onMovementBridgeReady = null,
     onContextLost = null,
@@ -142,6 +143,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   const onWeaponFeedbackRef = useRef(onWeaponFeedback);
   const onSpecialCameraStateChangeRef = useRef(onSpecialCameraStateChange);
   const onCameraModeChangeRef = useRef(onCameraModeChange);
+  const onMinimapFrameRef = useRef(onMinimapFrame);
   const lookRegionBoundsRef = useRef(null);
   const gestureRef = useRef({
     activeTouchId: null,
@@ -165,6 +167,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   onWeaponFeedbackRef.current = onWeaponFeedback;
   onSpecialCameraStateChangeRef.current = onSpecialCameraStateChange;
   onCameraModeChangeRef.current = onCameraModeChange;
+  onMinimapFrameRef.current = onMinimapFrame;
 
   const effectivePaused = Boolean(isPaused || !isAppActive);
   const interactionBlocked = Boolean(effectivePaused || isInteractionDisabled);
@@ -1007,6 +1010,14 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
             }
             if (typeof onCameraModeChangeRef.current === 'function') {
               onCameraModeChangeRef.current(nextCameraMode);
+            }
+          },
+          onMinimapFrame: (minimapFrame) => {
+            if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
+              return;
+            }
+            if (typeof onMinimapFrameRef.current === 'function') {
+              onMinimapFrameRef.current(minimapFrame);
             }
           },
           onFirstFrame: () => {

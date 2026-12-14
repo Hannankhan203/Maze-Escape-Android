@@ -714,12 +714,13 @@ function SettingsViewInner({
 
           <SettingsToggleRow
             title="Wayfinder Objective Compass"
-            description="Allows activating directional objective hints toward Resonance Keycards and extraction."
+            description="Displays the minimap Wayfinder compass ring and allows directional objective hints toward Resonance Keycards and extraction."
             value={gameplay.wayfinderGuide}
             onValueChange={(val) =>
               updateSetting('gameplay', 'wayfinderGuide', val)
             }
-            scopeTag="Gameplay Pending"
+            scopeTag="Live"
+            scopeActive
             testID="setting-gameplay-wayfinder"
           />
 
