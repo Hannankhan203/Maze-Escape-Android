@@ -2216,15 +2216,21 @@ export function gameReducer(state, action) {
         action.itemId !== undefined &&
         action.itemId !== null &&
         action.itemId !== '';
-      const targetItem = hasExplicitId
-        ? state.items.find((item) => item.id === action.itemId)
-        : targetPosition
-          ? state.items.find(
-              (item) =>
-                item.row === targetPosition.row &&
-                item.col === targetPosition.col
-            )
-          : null;
+      let targetItem = hasExplicitId
+        ? state.items.find((item) => item?.id === action.itemId) || null
+        : null;
+      if (!targetItem && targetPosition) {
+        targetItem =
+          state.items.find(
+            (item) =>
+              item &&
+              item.row === targetPosition.row &&
+              item.col === targetPosition.col &&
+              (!hasExplicitId ||
+                !item.id ||
+                String(action.itemId).startsWith('item-'))
+          ) || null;
+      }
       if (!targetItem) return state;
 
       const resolvedMaxHealth = Math.max(1, Number(state.maxHealth) || 100);
@@ -2412,14 +2418,21 @@ export function gameReducer(state, action) {
         action.keycardId !== undefined &&
         action.keycardId !== null &&
         action.keycardId !== '';
-      const targetKeycard = hasExplicitId
-        ? state.keycards.find((kc) => kc.id === action.keycardId)
-        : targetPosition
-          ? state.keycards.find(
-              (kc) =>
-                kc.row === targetPosition.row && kc.col === targetPosition.col
-            )
-          : null;
+      let targetKeycard = hasExplicitId
+        ? state.keycards.find((kc) => kc?.id === action.keycardId) || null
+        : null;
+      if (!targetKeycard && targetPosition) {
+        targetKeycard =
+          state.keycards.find(
+            (kc) =>
+              kc &&
+              kc.row === targetPosition.row &&
+              kc.col === targetPosition.col &&
+              (!hasExplicitId ||
+                !kc.id ||
+                String(action.keycardId).startsWith('keycard-'))
+          ) || null;
+      }
       if (!targetKeycard) return state;
 
       const keycardResult = collectKeycardAtPosition(

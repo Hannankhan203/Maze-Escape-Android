@@ -1946,10 +1946,23 @@ export default function GameplayScreen({
       }
       const current = flushPendingAbilityTick();
       const nextProgress = gameReducer(current, action);
-      dispatchProgress(action);
       if (nextProgress !== current) {
+        if (
+          nextProgress.flareAmmo !== current.flareAmmo ||
+          nextProgress.maxFlareAmmo !== current.maxFlareAmmo ||
+          nextProgress.chamberLoaded !== current.chamberLoaded
+        ) {
+          lastSyncedWeaponAmmoRef.current = {
+            flareAmmo: nextProgress.flareAmmo,
+            maxFlareAmmo: nextProgress.maxFlareAmmo,
+            chamberLoaded: Boolean(nextProgress.chamberLoaded),
+          };
+        }
         sessionProgressRef.current = nextProgress;
+        dispatchProgress(action);
         emitProgressEventFeedback(nextProgress.lastEvent);
+      } else {
+        dispatchProgress(action);
       }
     },
     [emitProgressEventFeedback, flushPendingAbilityTick, flushPendingPlayerCell]

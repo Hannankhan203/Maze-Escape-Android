@@ -483,8 +483,9 @@ export function syncExitGateOutlineColor(
 export function syncCollectibleHighContrast(mesh, enabled) {
   if (!mesh?.userData) return;
   let outline = mesh.userData.highContrastOutline;
+  const effectiveEnabled = Boolean(enabled && !mesh.userData.pendingCollected);
 
-  if (enabled && !outline) {
+  if (effectiveEnabled && !outline) {
     const kind =
       mesh.userData.collectibleKind ||
       (mesh.userData.ringMesh && mesh.userData.moteMesh ? 'echo_marker' : null);
@@ -542,7 +543,7 @@ export function syncCollectibleHighContrast(mesh, enabled) {
   }
 
   if (outline) {
-    outline.visible = Boolean(enabled);
+    outline.visible = effectiveEnabled;
   }
 }
 

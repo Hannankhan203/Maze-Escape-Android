@@ -303,11 +303,13 @@ export class NativeSceneSession {
     this._lastEmittedCellRow = -1;
     this._lastEmittedCellCol = -1;
     this._prevPlayerPosScratch = { x: 0, y: 0, z: 0 };
+    this._midPlayerPosScratch = { x: 0, y: 0, z: 0 };
     this._currPlayerPosScratch = { x: 0, y: 0, z: 0 };
     this._lastEmittedCellKey = null;
     this._lastRejectedNotifyById = new Map();
     this._rejectedProximityById = new Map();
-    this._pendingPickupAtById = new Map();
+    this._pendingItemPickups = new Map();
+    this._pendingKeycardPickups = new Map();
     this._inLockedExitZone = false;
     this._lastLockedExitAttemptMs = 0;
     const initMaze = this.mazeSceneData?.maze ?? null;
@@ -333,6 +335,29 @@ export class NativeSceneSession {
             ),
       activeEffects: options.initialGameplayState?.activeEffects || null,
     };
+    const rawInitialGameplay = options.initialGameplayState;
+    this._initialGameplayStateToSync =
+      rawInitialGameplay &&
+      typeof rawInitialGameplay === 'object' &&
+      (Array.isArray(rawInitialGameplay.items) ||
+        Array.isArray(rawInitialGameplay.keycards) ||
+        Array.isArray(rawInitialGameplay.echoPath) ||
+        typeof rawInitialGameplay.isExitLocked === 'boolean' ||
+        typeof rawInitialGameplay.objectivesEnabled === 'boolean')
+        ? {
+            ...this._gameplayState,
+            items: rawInitialGameplay.items,
+            keycards: rawInitialGameplay.keycards,
+            echoPath: rawInitialGameplay.echoPath,
+            maze: rawInitialGameplay.maze,
+            ...(this._initialSnapshot?.weapon
+              ? {}
+              : {
+                  flareAmmo: rawInitialGameplay.flareAmmo,
+                  maxFlareAmmo: rawInitialGameplay.maxFlareAmmo,
+                }),
+          }
+        : null;
 
     // Authoritative Player Flashlight ("Character Torch") & battery state
     this._flashlightActive = INITIAL_FLASHLIGHT_ACTIVE;
@@ -388,8 +413,20 @@ export class NativeSceneSession {
     // Authoritative Flare Gun weapon state machine
     this._equippedSlot = WEAPON_SLOTS.EMPTY_HANDS;
     this._weaponState = WEAPON_STATES.EMPTY_HANDS;
-    this._maxFlareAmmo = MAX_FLARE_AMMO;
-    this._flareAmmo = STARTING_FLARE_AMMO;
+    this._maxFlareAmmo =
+      Number.isFinite(options.initialGameplayState?.maxFlareAmmo) &&
+      options.initialGameplayState.maxFlareAmmo > 0
+        ? Math.max(0, Math.round(options.initialGameplayState.maxFlareAmmo))
+        : MAX_FLARE_AMMO;
+    this._flareAmmo = Number.isFinite(options.initialGameplayState?.flareAmmo)
+      ? Math.max(
+          0,
+          Math.min(
+            this._maxFlareAmmo,
+            Math.round(options.initialGameplayState.flareAmmo)
+          )
+        )
+      : Math.min(this._maxFlareAmmo, STARTING_FLARE_AMMO);
     this._chamberLoaded = normalizeFlareChamberLoaded(
       undefined,
       this._flareAmmo
@@ -521,6 +558,7 @@ export class NativeSceneSession {
     };
     this._collectibleUpdateOptionsScratch = {
       prevPlayerWorldPos: this._prevPlayerPosScratch,
+      midPlayerWorldPos: null,
       onCollectKeycard: null,
       evaluatePickups: false,
       playerRadius: undefined,
@@ -3713,27 +3751,39 @@ export class NativeSceneSession {
     if (this.isDisposed || !nextState || typeof nextState !== 'object') return;
 
     if (options.isReset) {
-      this._pendingPickupAtById.clear();
+      this._pendingItemPickups.clear();
+      this._pendingKeycardPickups.clear();
       this._lastRejectedNotifyById.clear();
       this._rejectedProximityById.clear();
       this._inLockedExitZone = false;
       this._lastLockedExitAttemptMs = 0;
     } else {
-      if (Array.isArray(nextState.items)) {
+      const nowMs = nowMilliseconds();
+      const cm = this.mazeController?.collectibleManager;
+      if (Array.isArray(nextState.items) && this._pendingItemPickups.size > 0) {
         const activeIds = new Set(nextState.items.map((it) => it?.id).filter(Boolean));
-        for (const id of this._pendingPickupAtById.keys()) {
-          if (!String(id).startsWith('keycard-') && !activeIds.has(id)) {
-            this._pendingPickupAtById.delete(id);
+        for (const [id, pending] of this._pendingItemPickups.entries()) {
+          if (!activeIds.has(id)) {
+            this._pendingItemPickups.delete(id);
+          } else if (nowMs - pending.atMs >= 2000) {
+            this._pendingItemPickups.delete(id);
+            cm?.restorePendingItem?.(id);
           }
         }
       }
-      if (Array.isArray(nextState.keycards)) {
+      if (
+        Array.isArray(nextState.keycards) &&
+        this._pendingKeycardPickups.size > 0
+      ) {
         const activeKeys = new Set(
           nextState.keycards.map((k) => k?.id).filter(Boolean)
         );
-        for (const id of this._pendingPickupAtById.keys()) {
-          if (String(id).startsWith('keycard-') && !activeKeys.has(id)) {
-            this._pendingPickupAtById.delete(id);
+        for (const [id, pending] of this._pendingKeycardPickups.entries()) {
+          if (!activeKeys.has(id)) {
+            this._pendingKeycardPickups.delete(id);
+          } else if (nowMs - pending.atMs >= 2000) {
+            this._pendingKeycardPickups.delete(id);
+            cm?.restorePendingKeycard?.(id);
           }
         }
       }
@@ -3830,14 +3880,16 @@ export class NativeSceneSession {
 
   _handleItemContact = (entry, contact) => {
     if (!entry || this.isDisposed) return;
+    if (entry.pendingCollected || (entry.id && this._pendingItemPickups.has(entry.id))) {
+      return;
+    }
     const nowMs = nowMilliseconds();
-    const pendingAt = this._pendingPickupAtById.get(entry.id) || 0;
-    if (nowMs - pendingAt < 350) return;
 
     const prevBattery = this._battery;
     const maxBattery = this._maxBattery;
     const prevFlareAmmo = this._flareAmmo;
     const maxFlareAmmo = this._maxFlareAmmo;
+    let shouldPublishWeaponHud = false;
 
     if (entry.type === COLLECTIBLE_TYPES.HEALTH_CAPSULE) {
       const hp = this._gameplayState.health ?? 100;
@@ -3846,6 +3898,11 @@ export class NativeSceneSession {
         this._emitPickupRejected(entry, 'health_full', nowMs, contact);
         return;
       }
+      const restorePct = Number.isFinite(entry.restorePercent)
+        ? entry.restorePercent
+        : 35;
+      const healAmount = Math.round((maxHp * restorePct) / 100);
+      this._gameplayState.health = Math.min(maxHp, hp + healAmount);
     } else if (entry.type === COLLECTIBLE_TYPES.ENERGY_CELL) {
       if (this._battery >= this._maxBattery - 1e-4) {
         this._emitPickupRejected(entry, 'battery_full', nowMs, contact);
@@ -3864,13 +3921,16 @@ export class NativeSceneSession {
       const reward = Number.isFinite(entry.ammoAmount) ? entry.ammoAmount : 2;
       const gained = Math.max(0, Math.min(this._maxFlareAmmo - this._flareAmmo, reward));
       this._flareAmmo += gained;
-      this._publishWeaponHud(true);
+      shouldPublishWeaponHud = true;
     }
 
     if (entry.id) {
       this._rejectedProximityById.delete(entry.id);
+      this._pendingItemPickups.set(entry.id, { atMs: nowMs });
+      this.mazeController?.collectibleManager?.consumePendingItem?.(entry.id, {
+        spawnBurst: true,
+      });
     }
-    this._pendingPickupAtById.set(entry.id, nowMs);
     if (this._onCollectiblePickup) {
       const enrichedContact =
         contact && typeof contact === 'object'
@@ -3893,14 +3953,23 @@ export class NativeSceneSession {
         // Isolate gameplay listener errors from render loop.
       }
     }
+    if (shouldPublishWeaponHud) {
+      this._publishWeaponHud(true);
+    }
   };
 
   _handleKeycardContact = (entry, contact) => {
     if (!entry || this.isDisposed) return;
+    if (entry.pendingCollected || (entry.id && this._pendingKeycardPickups.has(entry.id))) {
+      return;
+    }
     const nowMs = nowMilliseconds();
-    const pendingAt = this._pendingPickupAtById.get(entry.id) || 0;
-    if (nowMs - pendingAt < 350) return;
-    this._pendingPickupAtById.set(entry.id, nowMs);
+    if (entry.id) {
+      this._pendingKeycardPickups.set(entry.id, { atMs: nowMs });
+      this.mazeController?.collectibleManager?.consumePendingKeycard?.(entry.id, {
+        spawnBurst: true,
+      });
+    }
     if (this._onKeycardPickup) {
       try {
         this._onKeycardPickup(entry, contact);
@@ -3923,7 +3992,7 @@ export class NativeSceneSession {
     if (currPos && this._rejectedProximityById.size > 0) {
       for (const [id, rec] of this._rejectedProximityById.entries()) {
         const itemEntry = cm?.items?.get(id);
-        if (!itemEntry || !itemEntry.worldPos) {
+        if (!itemEntry || itemEntry.pendingCollected || !itemEntry.worldPos) {
           this._rejectedProximityById.delete(id);
           continue;
         }
@@ -3938,6 +4007,14 @@ export class NativeSceneSession {
     if (cm && !cm.isDisposed) {
       const updateOpts = this._collectibleUpdateOptionsScratch;
       updateOpts.prevPlayerWorldPos = this._prevPlayerPosScratch;
+      if (moveResult?.midPosition) {
+        this._midPlayerPosScratch.x = moveResult.midPosition.x;
+        this._midPlayerPosScratch.y = moveResult.midPosition.y ?? 0;
+        this._midPlayerPosScratch.z = moveResult.midPosition.z;
+        updateOpts.midPlayerWorldPos = this._midPlayerPosScratch;
+      } else {
+        updateOpts.midPlayerWorldPos = null;
+      }
       updateOpts.onCollectKeycard = this._handleKeycardContact;
       updateOpts.evaluatePickups = canEvaluateGameplay;
       updateOpts.playerRadius = this.playerController?.config?.radius;
@@ -4723,6 +4800,7 @@ export class NativeSceneSession {
     }
     if (this._collectibleUpdateOptionsScratch) {
       this._collectibleUpdateOptionsScratch.prevPlayerWorldPos = null;
+      this._collectibleUpdateOptionsScratch.midPlayerWorldPos = null;
       this._collectibleUpdateOptionsScratch.onCollectKeycard = null;
       this._collectibleUpdateOptionsScratch = null;
     }
@@ -4740,7 +4818,8 @@ export class NativeSceneSession {
     this._minimapDirty = false;
     this._lastRejectedNotifyById?.clear?.();
     this._rejectedProximityById?.clear?.();
-    this._pendingPickupAtById?.clear?.();
+    this._pendingItemPickups?.clear?.();
+    this._pendingKeycardPickups?.clear?.();
     this._inLockedExitZone = false;
     this._onCollectiblePickup = null;
     this._onKeycardPickup = null;

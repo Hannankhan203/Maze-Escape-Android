@@ -10,68 +10,70 @@ import { DEFAULT_PLAYER_MODEL_CONFIG } from './buildPlayer';
 export const PLAYER_CAPSULE_HEIGHT = DEFAULT_PLAYER_MODEL_CONFIG.height;
 
 /**
- * Compact 3D pickup collider dimensions (`radius`, `halfHeight`) for every
- * collectible type, derived directly from each mesh's physical visible geometry
- * in `buildCollectibles.js`.
+ * Calibrated 3D pickup collider dimensions (`radius`, `halfHeight`) for every
+ * collectible type. Sized around each mesh's aura, halo, and high-contrast
+ * bounding volume (`width ~ 0.84m`) so the combined player + collectible reach
+ * (`0.75 + 0.54..0.58 = 1.29..1.33m`) covers the entire walkable 4.0m corridor
+ * width (`[-1.25m, +1.25m]`) on first contact without crossing adjacent walls (`2.0m`).
  */
 export const COLLECTIBLE_COLLIDER_SPECS = Object.freeze({
   [COLLECTIBLE_TYPES.HEALTH_CAPSULE]: Object.freeze({
-    radius: 0.24,
-    halfHeight: 0.33,
+    radius: 0.54,
+    halfHeight: 0.44,
   }),
   [COLLECTIBLE_TYPES.SOUL_SHARDS]: Object.freeze({
-    radius: 0.24,
-    halfHeight: 0.34,
+    radius: 0.55,
+    halfHeight: 0.45,
   }),
   [COLLECTIBLE_TYPES.SPECTRAL_COMPASS]: Object.freeze({
-    radius: 0.26,
-    halfHeight: 0.28,
+    radius: 0.55,
+    halfHeight: 0.42,
   }),
   [COLLECTIBLE_TYPES.PHANTOM_VEIL]: Object.freeze({
-    radius: 0.26,
-    halfHeight: 0.28,
+    radius: 0.55,
+    halfHeight: 0.42,
   }),
   [COLLECTIBLE_TYPES.ENERGY_CELL]: Object.freeze({
-    radius: 0.24,
-    halfHeight: 0.3,
+    radius: 0.54,
+    halfHeight: 0.44,
   }),
   [COLLECTIBLE_TYPES.WARDING_CHARM]: Object.freeze({
-    radius: 0.26,
-    halfHeight: 0.28,
+    radius: 0.55,
+    halfHeight: 0.42,
   }),
   [COLLECTIBLE_TYPES.TIME_FRAGMENT]: Object.freeze({
-    radius: 0.31,
-    halfHeight: 0.32,
+    radius: 0.57,
+    halfHeight: 0.46,
   }),
   [COLLECTIBLE_TYPES.WATCHERS_EYE]: Object.freeze({
-    radius: 0.3,
-    halfHeight: 0.3,
+    radius: 0.56,
+    halfHeight: 0.44,
   }),
   [COLLECTIBLE_TYPES.ECHO_PULSE]: Object.freeze({
-    radius: 0.32,
-    halfHeight: 0.32,
+    radius: 0.57,
+    halfHeight: 0.46,
   }),
   [COLLECTIBLE_TYPES.SPIRIT_LANTERN]: Object.freeze({
-    radius: 0.24,
-    halfHeight: 0.3,
+    radius: 0.54,
+    halfHeight: 0.44,
   }),
   [COLLECTIBLE_TYPES.ECHO_REVEAL]: Object.freeze({
-    radius: 0.26,
-    halfHeight: 0.28,
+    radius: 0.55,
+    halfHeight: 0.42,
   }),
   [COLLECTIBLE_TYPES.FLARE_AMMO]: Object.freeze({
-    radius: 0.25,
-    halfHeight: 0.27,
+    radius: 0.55,
+    halfHeight: 0.42,
   }),
   resonance_keycard: Object.freeze({
-    radius: 0.28,
-    halfHeight: 0.34,
+    radius: 0.58,
+    halfHeight: 0.48,
   }),
 });
 
 export const DEFAULT_COLLECTIBLE_COLLIDER_SPEC = Object.freeze({
-  radius: 0.26,
-  halfHeight: 0.3,
+  radius: 0.55,
+  halfHeight: 0.44,
 });
 
 const OVERLAP_EPSILON = 1e-6;

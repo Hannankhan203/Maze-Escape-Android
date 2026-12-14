@@ -225,6 +225,8 @@ export class PlayerController {
       rightZ: 0,
     };
     this._blockingCellsScratch = [];
+    this._midPositionScratch = { x: 0, y: 0, z: 0 };
+    this._hasMidPosition = false;
     this._collisionOutScratch = {
       x: 0,
       z: 0,
@@ -234,6 +236,9 @@ export class PlayerController {
       hitZ: false,
       blockingCells: this._blockingCellsScratch,
       substeps: 0,
+      hasMidpoint: false,
+      midX: 0,
+      midZ: 0,
     };
     this._collisionOptionsScratch = {
       radius: this.config.radius,
@@ -252,6 +257,7 @@ export class PlayerController {
       isExhausted: false,
       yaw: 0,
       position: this._position,
+      midPosition: null,
       moveDirection: this._moveDirection,
       currentCell: null,
     };
@@ -616,6 +622,7 @@ export class PlayerController {
     res.isExhausted = this._isExhausted;
     res.yaw = this._yaw;
     res.position = this._position;
+    res.midPosition = this._hasMidPosition ? this._midPositionScratch : null;
     res.moveDirection = this._moveDirection;
     res.currentCell = this._hasCurrentCell ? this._currentCell : null;
     return res;
@@ -632,6 +639,7 @@ export class PlayerController {
    */
   update(deltaSec, inputState = null, basisVectors = null, options = null) {
     if (this._disposed) {
+      this._hasMidPosition = false;
       return this._populateUpdateResult(false, false);
     }
 
@@ -648,6 +656,7 @@ export class PlayerController {
       this._moved = false;
       this._isSprinting = false;
       this._actualSpeed = 0;
+      this._hasMidPosition = false;
       this._moveDirection.x = 0;
       this._moveDirection.z = 0;
       return this._populateUpdateResult(false, false);
@@ -657,6 +666,7 @@ export class PlayerController {
       this._moved = false;
       this._isSprinting = false;
       this._actualSpeed = 0;
+      this._hasMidPosition = false;
       this._moveDirection.x = 0;
       this._moveDirection.z = 0;
       this._stepStaminaRegen(dt);
@@ -745,6 +755,8 @@ export class PlayerController {
     let collided = false;
     let hitBoundary = false;
 
+    this._hasMidPosition = false;
+
     if (this._maze?.grid) {
       const moveRes = moveWithSubsteps(
         startX,
@@ -758,6 +770,12 @@ export class PlayerController {
       nextZ = moveRes.z;
       collided = moveRes.collided;
       hitBoundary = moveRes.hitBoundary;
+      if (moveRes.hasMidpoint) {
+        this._hasMidPosition = true;
+        this._midPositionScratch.x = moveRes.midX;
+        this._midPositionScratch.y = this._position.y;
+        this._midPositionScratch.z = moveRes.midZ;
+      }
     }
 
     const actualDistance = Math.hypot(nextX - startX, nextZ - startZ);

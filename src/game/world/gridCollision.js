@@ -576,6 +576,9 @@ export function moveWithSubsteps(
     out.hitZ = false;
     out.blockingCells = blockingCells;
     out.substeps = 0;
+    out.hasMidpoint = false;
+    out.midX = safeStartX;
+    out.midZ = safeStartZ;
     return out;
   }
 
@@ -610,6 +613,9 @@ export function moveWithSubsteps(
       out.hitZ = false;
       out.blockingCells = blockingCells;
       out.substeps = steps;
+      out.hasMidpoint = false;
+      out.midX = safeStartX;
+      out.midZ = safeStartZ;
       return out;
     }
 
@@ -620,6 +626,9 @@ export function moveWithSubsteps(
     let hitX = false;
     let hitZ = false;
     const stepState = frame.stepState;
+    const midStepIndex = (steps - 1) >> 1;
+    let midX = safeStartX;
+    let midZ = safeStartZ;
 
     for (let i = 0; i < steps; i += 1) {
       runCollisionStep(
@@ -637,6 +646,11 @@ export function moveWithSubsteps(
       curX = stepState.x;
       curZ = stepState.z;
 
+      if (i === midStepIndex) {
+        midX = curX;
+        midZ = curZ;
+      }
+
       if (stepState.collided) collided = true;
       if (stepState.hitBoundary) hitBoundary = true;
       if (stepState.hitX) hitX = true;
@@ -651,6 +665,9 @@ export function moveWithSubsteps(
     out.hitZ = hitZ;
     out.blockingCells = blockingCells;
     out.substeps = steps;
+    out.hasMidpoint = Boolean(collided && steps > 1);
+    out.midX = out.hasMidpoint ? midX : curX;
+    out.midZ = out.hasMidpoint ? midZ : curZ;
     return out;
   } finally {
     releaseCollisionScratchFrame();

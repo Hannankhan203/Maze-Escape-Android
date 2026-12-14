@@ -156,6 +156,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   const onCameraModeChangeRef = useRef(onCameraModeChange);
   const onMinimapFrameRef = useRef(onMinimapFrame);
   const initialGameplayStateRef = useRef(initialGameplayState);
+  const sessionSyncedGameplayRef = useRef(null);
   const onCollectiblePickupRef = useRef(onCollectiblePickup);
   const onKeycardPickupRef = useRef(onKeycardPickup);
   const onPickupRejectedRef = useRef(onPickupRejected);
@@ -496,6 +497,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   const syncGameplayState = useCallback((nextState, options = {}) => {
     const activeSession = sessionRef.current;
     if (activeSession && !activeSession.isDisposed) {
+      sessionSyncedGameplayRef.current = activeSession;
       activeSession.syncGameplayState(nextState, options);
       return true;
     }
@@ -1170,6 +1172,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
         }
 
         sessionRef.current = session;
+        sessionSyncedGameplayRef.current = null;
 
         const isCancelled = () =>
           !isMountedRef.current ||
@@ -1182,6 +1185,16 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
           .then((initialized) => {
             if (!initialized || isCancelled()) {
               return;
+            }
+            if (
+              sessionSyncedGameplayRef.current !== session &&
+              initialGameplayStateRef.current &&
+              typeof initialGameplayStateRef.current === 'object'
+            ) {
+              session.syncGameplayState(initialGameplayStateRef.current, {
+                spawnBursts: false,
+                isReset: true,
+              });
             }
             const latestLayout = layoutSizeRef.current;
             if (latestLayout.width > 0 && latestLayout.height > 0) {
