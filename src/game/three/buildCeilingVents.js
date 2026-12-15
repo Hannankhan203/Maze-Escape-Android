@@ -129,34 +129,39 @@ function createVentDataTexture(data, size, { srgb, anisotropy, qualityPreset }) 
 
 function createGalvanizedBuildState(presetId) {
   const size = GALVANIZED_SIZES[presetId] || 64;
+  const invSize = 1 / size;
   const preset = RENDER_QUALITY_PRESETS[presetId];
   const anisotropy = preset?.textures?.anisotropyCap ?? 1;
   const generateDetailMaps = presetId !== 'performance';
 
   const albedoBytes = new Uint8Array(size * size * 4);
   const roughBytes = generateDetailMaps ? new Uint8Array(size * size * 4) : null;
-  const bumpBytes = generateDetailMaps ? new Uint8Array(size * size * 4) : null;
   const cellFreq = 10;
 
   const processRows = (startY, endY) => {
     for (let y = startY; y < endY; y += 1) {
-      const v = y / size;
-      const cy = Math.floor(v * cellFreq);
+      const v = y * invSize;
+      const vFreq = v * cellFreq;
+      const cy = Math.floor(vFreq);
+      const cyNext = (cy + 1) % cellFreq;
+      const fy = vFreq % 1;
+      const grimeY = Math.floor(v * 4);
       const seamV = Math.min(v % 0.5, 0.5 - (v % 0.5)) * size;
+      const rowBase = y * size;
+
       for (let x = 0; x < size; x += 1) {
-        const u = x / size;
-        const cx = Math.floor(u * cellFreq);
+        const u = x * invSize;
+        const uFreq = u * cellFreq;
+        const cx = Math.floor(uFreq);
         const seamU = Math.min(u % 0.5, 0.5 - (u % 0.5)) * size;
 
         // Galvanized zinc crystal spangle + fine brushed sheet streak
         const crystalA = hash2i(cx, cy, 211);
-        const crystalB = hash2i((cx + 1) % cellFreq, (cy + 1) % cellFreq, 241);
-        const fx = (u * cellFreq) % 1;
-        const fy = (v * cellFreq) % 1;
+        const crystalB = hash2i((cx + 1) % cellFreq, cyNext, 241);
+        const fx = uFreq % 1;
         const spangle = (fx + fy > 1 ? crystalB : crystalA) - 0.5;
         const brush = (hash2i(x >> 1, y, 307) - 0.5) * 0.08;
-        const grime =
-          (hash2i(Math.floor(u * 4), Math.floor(v * 4), 409) - 0.5) * 0.14;
+        const grime = (hash2i(Math.floor(u * 4), grimeY, 409) - 0.5) * 0.14;
 
         const seamDist = Math.min(seamU, seamV);
         const seamGroove = seamDist < 1.6 ? (1 - seamDist / 1.6) * 0.28 : 0;
@@ -167,7 +172,7 @@ function createGalvanizedBuildState(presetId) {
           0.95
         );
 
-        const p = (y * size + x) * 4;
+        const p = (rowBase + x) * 4;
         const rCol = clamp(Math.round((lum - 0.015) * 255), 0, 255);
         const gCol = clamp(Math.round(lum * 255), 0, 255);
         const bCol = clamp(Math.round((lum + 0.025) * 255), 0, 255);
@@ -183,23 +188,12 @@ function createGalvanizedBuildState(presetId) {
             0.34,
             0.92
           );
-          const bump = clamp(
-            0.56 + spangle * 0.16 + brush * 0.8 - seamGroove * 0.65,
-            0.1,
-            0.95
-          );
           const rv = Math.round(rough * 255);
-          const bv = Math.round(bump * 255);
 
           roughBytes[p] = rv;
           roughBytes[p + 1] = rv;
           roughBytes[p + 2] = rv;
           roughBytes[p + 3] = 255;
-
-          bumpBytes[p] = bv;
-          bumpBytes[p + 1] = bv;
-          bumpBytes[p + 2] = bv;
-          bumpBytes[p + 3] = 255;
         }
       }
     }
@@ -218,13 +212,7 @@ function createGalvanizedBuildState(presetId) {
           qualityPreset: presetId,
         })
       : null,
-    bumpMap: generateDetailMaps
-      ? createVentDataTexture(bumpBytes, size, {
-          srgb: false,
-          anisotropy,
-          qualityPreset: presetId,
-        })
-      : null,
+    bumpMap: null,
     size,
     qualityPreset: presetId,
     disposed: false,
@@ -303,7 +291,7 @@ export async function warmGalvanizedMetalTextureSetAsync(
     const completed = await runChunkedRowsAsync(state.size, state.processRows, {
       shouldCancel,
       budgetMs,
-      maxRowsPerSlice: 32,
+      maxRowsPerSlice: 128,
       stepRows: 8,
     });
     if (!completed || shouldCancel?.()) {

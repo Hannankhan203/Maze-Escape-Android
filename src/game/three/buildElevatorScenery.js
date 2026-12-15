@@ -383,6 +383,7 @@ function createElevatorDataTexture(data, size, { srgb, anisotropy, qualityPreset
 
 function createElevatorTextureBuildState(presetId) {
   const size = ELEVATOR_TEX_SIZES[presetId] || 64;
+  const invSize = 1 / size;
   const anisotropy = RENDER_QUALITY_PRESETS[presetId]?.textures?.anisotropyCap ?? 1;
   const generateDetailMaps = shouldUseSurfaceDetailMaps(presetId);
 
@@ -394,24 +395,34 @@ function createElevatorTextureBuildState(presetId) {
 
   const processRows = (startY, endY) => {
     for (let y = startY; y < endY; y += 1) {
-      const v = y / size;
+      const v = y * invSize;
       const seamV = Math.min(v % 0.5, 0.5 - (v % 0.5)) * size;
+      const patchY = Math.floor(v * 8);
+      const dvRivet = Math.abs(((v * 2) % 1) - 0.08) * size;
+      const rivetCheckY = dvRivet < 1.8;
+      const dvRivetSq = dvRivet * dvRivet;
+      const rowBase = y * size;
+
       for (let x = 0; x < size; x += 1) {
-        const u = x / size;
+        const u = x * invSize;
         const seamU = Math.min(u % 0.5, 0.5 - (u % 0.5)) * size;
 
         const brush = (hash2i(x >> 1, y, 2111) - 0.5) * 0.08;
-        const patch = (hash2i(Math.floor(u * 8), Math.floor(v * 8), 2143) - 0.5) * 0.14;
+        const patch = (hash2i(Math.floor(u * 8), patchY, 2143) - 0.5) * 0.14;
         const seam = Math.min(seamU, seamV) < 1.5 ? 0.24 : 0;
 
         // Subtle corner rivets near panel seams
-        const duRivet = Math.abs(((u * 2) % 1) - 0.08) * size;
-        const dvRivet = Math.abs(((v * 2) % 1) - 0.08) * size;
-        const rivet = Math.hypot(duRivet, dvRivet) < 1.8 ? 0.16 : 0;
+        let rivet = 0;
+        if (rivetCheckY) {
+          const duRivet = Math.abs(((u * 2) % 1) - 0.08) * size;
+          if (duRivet < 1.8 && duRivet * duRivet + dvRivetSq < 3.24) {
+            rivet = 0.16;
+          }
+        }
 
         const lum = clamp(0.76 + brush + patch - seam + rivet, 0.34, 0.96);
 
-        const p = (y * size + x) * 4;
+        const p = (rowBase + x) * 4;
         const cv = Math.round(lum * 255);
         panelBytes[p] = cv;
         panelBytes[p + 1] = cv;
@@ -538,7 +549,7 @@ export async function warmElevatorTextureSetAsync(
     const completed = await runChunkedRowsAsync(state.size, state.processRows, {
       shouldCancel,
       budgetMs,
-      maxRowsPerSlice: 32,
+      maxRowsPerSlice: 128,
       stepRows: 8,
     });
     if (!completed || shouldCancel?.()) return null;

@@ -353,12 +353,7 @@ function buildPerimeterRingPositions(halfW, halfD, margin, spacing, seedOffset =
   return out;
 }
 
-/**
- * Builds the procedural underground facility backdrop scaled to the active maze.
- * Detailed outer infrastructure lives in `extendedGroup` and beacon halos in
- * `beaconHaloMesh` so quality presets toggle detail live without rebuilding.
- */
-export function buildUndergroundBackdrop(
+function createBackdropContext(
   maze,
   {
     qualityPreset = DEFAULT_RENDER_QUALITY_PRESET,
@@ -386,6 +381,43 @@ export function buildUndergroundBackdrop(
   const extendedGroup = new THREE.Group();
   extendedGroup.name = 'backdrop-extended-layer';
   root.add(coreGroup, extendedGroup);
+
+  return {
+    mazeWidth,
+    mazeDepth,
+    halfW,
+    halfD,
+    maxSpan,
+    preset,
+    resolvedSurfaceSet,
+    shaftCutouts,
+    root,
+    coreGroup,
+    extendedGroup,
+    vaultDeckY: 14.2,
+    pierBaseY: -0.72,
+    apronMesh: null,
+    apronMat: null,
+    pierMat: null,
+    innerPierPositions: [],
+    outerPierPositions: [],
+    innerPiersMesh: null,
+    outerPiersMesh: null,
+    vaultMesh: null,
+    vaultMat: null,
+    gantryMat: null,
+    ductMat: null,
+    cableMat: null,
+  };
+}
+
+function addBackdropSkyAndApron(ctx) {
+  const {
+    maxSpan,
+    resolvedSurfaceSet,
+    coreGroup,
+    pierBaseY,
+  } = ctx;
 
   // -------------------------------------------------------------------------
   // 1. Cavern Sky Dome (always visible, fog-free horizon match to 0x0b111b)
@@ -416,26 +448,31 @@ export function buildUndergroundBackdrop(
   );
   const apronMesh = new THREE.Mesh(apronGeo, apronMat);
   apronMesh.name = 'backdrop-subfloor-apron';
-  apronMesh.position.y = -0.72;
+  apronMesh.position.y = pierBaseY;
   apronMesh.castShadow = false;
   apronMesh.receiveShadow = false;
   coreGroup.add(apronMesh);
 
+  ctx.apronMesh = apronMesh;
+  ctx.apronMat = apronMat;
+}
+
+function addBackdropPiers(ctx) {
+  const {
+    halfW,
+    halfD,
+    maxSpan,
+    resolvedSurfaceSet,
+    coreGroup,
+    extendedGroup,
+    vaultDeckY,
+    pierBaseY,
+  } = ctx;
+
   // -------------------------------------------------------------------------
   // 3. Instanced Outer Concrete Cavern Support Piers (Inner + Outer Rings)
   // -------------------------------------------------------------------------
-  const vaultDeckY = 14.2;
-  const pierBaseY = -0.72;
   const pierHeight = vaultDeckY - pierBaseY;
-
-  const pierMat = createTieredMaterial(
-    {
-      color: BACKDROP_PALETTE.pierConcrete,
-      map: resolvedSurfaceSet.wall.map,
-      vertexColors: true,
-    },
-    { useLambert: true, lambertColorLift: 0.03 }
-  );
 
   const innerSpacing = Math.max(16, Math.min(26, maxSpan * 0.28));
   const innerPierPositions = buildPerimeterRingPositions(
@@ -445,17 +482,6 @@ export function buildUndergroundBackdrop(
     innerSpacing,
     10
   );
-  const innerPiersMesh = buildInstancedConcretePiers(
-    innerPierPositions,
-    pierHeight,
-    pierBaseY,
-    pierMat,
-    'backdrop-inner-piers'
-  );
-  if (innerPiersMesh) {
-    coreGroup.add(innerPiersMesh);
-  }
-
   const outerSpacing = Math.max(22, Math.min(34, maxSpan * 0.36));
   const outerPierPositions = buildPerimeterRingPositions(
     halfW,
@@ -464,16 +490,60 @@ export function buildUndergroundBackdrop(
     outerSpacing,
     110
   );
-  const outerPiersMesh = buildInstancedConcretePiers(
-    outerPierPositions,
-    pierHeight,
-    pierBaseY,
-    pierMat,
-    'backdrop-outer-piers'
-  );
-  if (outerPiersMesh) {
-    extendedGroup.add(outerPiersMesh);
+
+  let pierMat = null;
+  let innerPiersMesh = null;
+  let outerPiersMesh = null;
+
+  if (innerPierPositions.length > 0 || outerPierPositions.length > 0) {
+    pierMat = createTieredMaterial(
+      {
+        color: BACKDROP_PALETTE.pierConcrete,
+        map: resolvedSurfaceSet.wall.map,
+        vertexColors: true,
+      },
+      { useLambert: true, lambertColorLift: 0.03 }
+    );
+
+    innerPiersMesh = buildInstancedConcretePiers(
+      innerPierPositions,
+      pierHeight,
+      pierBaseY,
+      pierMat,
+      'backdrop-inner-piers'
+    );
+    if (innerPiersMesh) {
+      coreGroup.add(innerPiersMesh);
+    }
+
+    outerPiersMesh = buildInstancedConcretePiers(
+      outerPierPositions,
+      pierHeight,
+      pierBaseY,
+      pierMat,
+      'backdrop-outer-piers'
+    );
+    if (outerPiersMesh) {
+      extendedGroup.add(outerPiersMesh);
+    }
   }
+
+  ctx.pierMat = pierMat;
+  ctx.innerPierPositions = innerPierPositions;
+  ctx.outerPierPositions = outerPierPositions;
+  ctx.innerPiersMesh = innerPiersMesh;
+  ctx.outerPiersMesh = outerPiersMesh;
+}
+
+function addBackdropVaultRoof(ctx) {
+  const {
+    mazeWidth,
+    mazeDepth,
+    shaftCutouts,
+    resolvedSurfaceSet,
+    coreGroup,
+    vaultDeckY,
+  } = ctx;
 
   // -------------------------------------------------------------------------
   // 4. Upper Cavern Concrete Roof Deck & Transfer Girders (Cutout-Aware)
@@ -519,28 +589,40 @@ export function buildUndergroundBackdrop(
     }
   }
 
-  const vaultMat = createTieredMaterial(
-    {
-      color: BACKDROP_PALETTE.vaultDeck,
-      map: resolvedSurfaceSet.ceiling.map,
-      vertexColors: true,
-    },
-    { useLambert: true, lambertColorLift: 0.03 }
-  );
-
   const vaultGeo = buildMergedBoxesWithCulling(vaultBoxes, {
     tileUnits: CELL_SIZE * 3,
     worldTileUVs: true,
     includeVertexColors: true,
   });
+  let vaultMat = null;
   let vaultMesh = null;
   if (vaultGeo) {
+    vaultMat = createTieredMaterial(
+      {
+        color: BACKDROP_PALETTE.vaultDeck,
+        map: resolvedSurfaceSet.ceiling.map,
+        vertexColors: true,
+      },
+      { useLambert: true, lambertColorLift: 0.03 }
+    );
     vaultMesh = new THREE.Mesh(vaultGeo, vaultMat);
     vaultMesh.name = 'backdrop-cavern-vault-roof';
     vaultMesh.castShadow = false;
     vaultMesh.receiveShadow = false;
     coreGroup.add(vaultMesh);
   }
+
+  ctx.vaultMat = vaultMat;
+  ctx.vaultMesh = vaultMesh;
+}
+
+function addBackdropGantries(ctx) {
+  const {
+    mazeWidth,
+    mazeDepth,
+    shaftCutouts,
+    extendedGroup,
+  } = ctx;
 
   // -------------------------------------------------------------------------
   // 5. Overhead Steel Gantries & Cross-Trusses (Extended Layer, y = 11.4..13.5m)
@@ -610,29 +692,41 @@ export function buildUndergroundBackdrop(
     }
   }
 
-  const gantryMat = createTieredMaterial(
-    {
-      color: BACKDROP_PALETTE.gantrySteel,
-      roughness: 0.72,
-      metalness: 0.52,
-      vertexColors: true,
-    },
-    { useLambert: true, lambertColorLift: 0.04 }
-  );
-
   const gantryGeo = buildMergedBoxesWithCulling(gantryBoxes, {
     tileUnits: 2.5,
     worldTileUVs: false,
     includeVertexColors: true,
   });
-  let gantryMesh = null;
+  let gantryMat = null;
   if (gantryGeo) {
-    gantryMesh = new THREE.Mesh(gantryGeo, gantryMat);
+    gantryMat = createTieredMaterial(
+      {
+        color: BACKDROP_PALETTE.gantrySteel,
+        roughness: 0.72,
+        metalness: 0.52,
+        vertexColors: true,
+      },
+      { useLambert: true, lambertColorLift: 0.04 }
+    );
+    const gantryMesh = new THREE.Mesh(gantryGeo, gantryMat);
     gantryMesh.name = 'backdrop-overhead-gantries';
     gantryMesh.castShadow = false;
     gantryMesh.receiveShadow = false;
     extendedGroup.add(gantryMesh);
   }
+
+  ctx.gantryMat = gantryMat;
+}
+
+function addBackdropDucts(ctx) {
+  const {
+    mazeWidth,
+    mazeDepth,
+    halfW,
+    halfD,
+    pierBaseY,
+    extendedGroup,
+  } = ctx;
 
   // -------------------------------------------------------------------------
   // 6. Suspended Industrial HVAC Trunk Ducts & Perimeter Risers (Extended)
@@ -704,33 +798,44 @@ export function buildUndergroundBackdrop(
     });
   }
 
-  const ductMat = createTieredMaterial(
-    {
-      color: BACKDROP_PALETTE.hvacDuct,
-      roughness: 0.62,
-      metalness: 0.48,
-      vertexColors: true,
-    },
-    { useLambert: true, lambertColorLift: 0.04 }
-  );
-
   const ductGeo = buildMergedBoxesWithCulling(ductBoxes, {
     tileUnits: 3.0,
     worldTileUVs: false,
     includeVertexColors: true,
   });
-  let ductMesh = null;
+  let ductMat = null;
   if (ductGeo) {
-    ductMesh = new THREE.Mesh(ductGeo, ductMat);
+    ductMat = createTieredMaterial(
+      {
+        color: BACKDROP_PALETTE.hvacDuct,
+        roughness: 0.62,
+        metalness: 0.48,
+        vertexColors: true,
+      },
+      { useLambert: true, lambertColorLift: 0.04 }
+    );
+    const ductMesh = new THREE.Mesh(ductGeo, ductMat);
     ductMesh.name = 'backdrop-cavern-hvac-ducts';
     ductMesh.castShadow = false;
     ductMesh.receiveShadow = false;
     extendedGroup.add(ductMesh);
   }
 
+  ctx.ductMat = ductMat;
+}
+
+function addBackdropCables(ctx) {
+  const {
+    halfW,
+    halfD,
+    extendedGroup,
+  } = ctx;
+
   // -------------------------------------------------------------------------
   // 7. Draped Catenary Power Cables (Extended Layer, y >= 8.6m, Cutout-Safe)
   // -------------------------------------------------------------------------
+  const ductSideX = halfW + 9.5;
+  const ductSideZ = halfD + 9.5;
   const cableGeos = [];
   const cablePerimeterPairs = [
     [new THREE.Vector3(-ductSideX, 11.4, -ductSideZ * 0.7), new THREE.Vector3(-ductSideX, 11.4, ductSideZ * 0.7)],
@@ -748,26 +853,49 @@ export function buildUndergroundBackdrop(
     cableGeos.push(tubeGeo);
   }
 
-  let cableMesh = null;
-  const cableMat = createTieredMaterial(
-    {
-      color: BACKDROP_PALETTE.cableSheath,
-      roughness: 0.84,
-      metalness: 0.18,
-    },
-    { useLambert: true, lambertColorLift: 0.03 }
-  );
   const mergedCableGeo = mergeIndexedGeometries(cableGeos, {
     includeVertexColors: false,
     disposeInputs: true,
   });
+  let cableMat = null;
   if (mergedCableGeo) {
-    cableMesh = new THREE.Mesh(mergedCableGeo, cableMat);
+    cableMat = createTieredMaterial(
+      {
+        color: BACKDROP_PALETTE.cableSheath,
+        roughness: 0.84,
+        metalness: 0.18,
+      },
+      { useLambert: true, lambertColorLift: 0.03 }
+    );
+    const cableMesh = new THREE.Mesh(mergedCableGeo, cableMat);
     cableMesh.name = 'backdrop-catenary-cables';
     cableMesh.castShadow = false;
     cableMesh.receiveShadow = false;
     extendedGroup.add(cableMesh);
   }
+
+  ctx.cableMat = cableMat;
+}
+
+function addBackdropBeaconsAndFinalize(ctx) {
+  const {
+    preset,
+    root,
+    coreGroup,
+    extendedGroup,
+    apronMesh,
+    innerPiersMesh,
+    outerPiersMesh,
+    vaultMesh,
+    apronMat,
+    pierMat,
+    vaultMat,
+    gantryMat,
+    ductMat,
+    cableMat,
+    innerPierPositions,
+    outerPierPositions,
+  } = ctx;
 
   // -------------------------------------------------------------------------
   // 8. Dim Distant Industrial Warning Beacons (Emissive + Optional Halo)
@@ -785,26 +913,28 @@ export function buildUndergroundBackdrop(
     });
   }
 
-  const beaconUnit = getPooledBeaconUnitGeometries();
-  const beaconBulbMat = new THREE.MeshBasicMaterial({
-    color: 0xffffff,
-    fog: true,
-  });
-  const beaconHaloMat = new THREE.MeshBasicMaterial({
-    map: getPooledBeaconHaloTexture(),
-    color: 0xffffff,
-    transparent: true,
-    opacity: 0.42,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-    fog: true,
-  });
-
+  let beaconBulbMat = null;
+  let beaconHaloMat = null;
   let beaconBulbMesh = null;
   let beaconHaloMesh = null;
 
   if (beaconPositions.length > 0) {
+    const beaconUnit = getPooledBeaconUnitGeometries();
+    beaconBulbMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      fog: true,
+    });
+    beaconHaloMat = new THREE.MeshBasicMaterial({
+      map: getPooledBeaconHaloTexture(),
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.42,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      fog: true,
+    });
+
     beaconBulbMesh = new THREE.InstancedMesh(
       beaconUnit.bulbGeo,
       beaconBulbMat,
@@ -889,6 +1019,73 @@ export function buildUndergroundBackdrop(
 
   syncUndergroundBackdropQuality(root, preset);
   return root;
+}
+
+/**
+ * Builds the procedural underground facility backdrop scaled to the active maze.
+ * Detailed outer infrastructure lives in `extendedGroup` and beacon halos in
+ * `beaconHaloMesh` so quality presets toggle detail live without rebuilding.
+ */
+export function buildUndergroundBackdrop(
+  maze,
+  {
+    qualityPreset = DEFAULT_RENDER_QUALITY_PRESET,
+    shaftCutouts = [],
+    surfaceSet = null,
+  } = {}
+) {
+  const ctx = createBackdropContext(maze, {
+    qualityPreset,
+    shaftCutouts,
+    surfaceSet,
+  });
+  addBackdropSkyAndApron(ctx);
+  addBackdropPiers(ctx);
+  addBackdropVaultRoof(ctx);
+  addBackdropGantries(ctx);
+  addBackdropDucts(ctx);
+  addBackdropCables(ctx);
+  return addBackdropBeaconsAndFinalize(ctx);
+}
+
+/**
+ * Cancellable, time-sliced async variant of `buildUndergroundBackdrop` so the
+ * High-preset cavern backdrop yields to the JS event loop via `checkpoint`
+ * between geometry/cutout stages.
+ */
+export async function buildUndergroundBackdropAsync(
+  maze,
+  {
+    qualityPreset = DEFAULT_RENDER_QUALITY_PRESET,
+    shaftCutouts = [],
+    surfaceSet = null,
+    checkpoint = null,
+  } = {}
+) {
+  const ctx = createBackdropContext(maze, {
+    qualityPreset,
+    shaftCutouts,
+    surfaceSet,
+  });
+  const stages = [
+    addBackdropSkyAndApron,
+    addBackdropPiers,
+    addBackdropVaultRoof,
+    addBackdropGantries,
+    addBackdropDucts,
+    addBackdropCables,
+    addBackdropBeaconsAndFinalize,
+  ];
+
+  for (let i = 0; i < stages.length; i += 1) {
+    if (checkpoint && !(await checkpoint())) {
+      disposeUndergroundBackdrop(ctx.root);
+      return null;
+    }
+    stages[i](ctx);
+  }
+
+  return ctx.root;
 }
 
 /**

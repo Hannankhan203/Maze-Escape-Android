@@ -308,25 +308,6 @@ function createPlayerDataTexture(bytes, width, height, srgb, presetSpec) {
   return markSharedResource(tex);
 }
 
-function samplePeriodicGrid(grid, u, v, gridSize) {
-  const mask = gridSize - 1;
-  const fx = (u >= 0 && u < 1 ? u : ((u % 1) + 1) % 1) * gridSize;
-  const fy = (v >= 0 && v < 1 ? v : ((v % 1) + 1) % 1) * gridSize;
-  const x0 = Math.floor(fx);
-  const y0 = Math.floor(fy);
-  const tx = fx - x0;
-  const ty = fy - y0;
-  const ix0 = x0 & mask;
-  const ix1 = (ix0 + 1) & mask;
-  const iy0 = y0 & mask;
-  const iy1 = (iy0 + 1) & mask;
-  const r0 = iy0 * gridSize;
-  const r1 = iy1 * gridSize;
-  const nx0 = grid[r0 + ix0] + (grid[r0 + ix1] - grid[r0 + ix0]) * tx;
-  const nx1 = grid[r1 + ix0] + (grid[r1 + ix1] - grid[r1 + ix0]) * tx;
-  return nx0 + (nx1 - nx0) * ty;
-}
-
 function createFbmGridPass(
   gridSize,
   basePeriod,
@@ -342,7 +323,7 @@ function createFbmGridPass(
     grid,
     pass: {
       rows: gridSize,
-      maxRowsPerSlice: 16,
+      maxRowsPerSlice: 64,
       run(startY, endY) {
         for (let gy = startY; gy < endY; gy += 1) {
           const v = gy * inv * vScale + vOffset;
@@ -423,6 +404,7 @@ function createPlayerSurfacePassRunner(
 ) {
   const TWO_PI = Math.PI * 2;
   const invTarget = 1 / targetSize;
+  const gridMask = fbmGridSize - 1;
 
   if (surfaceKey === 'skin') {
     const { undertoneGrid, capillaryGrid, warmthGrid } = grids;
@@ -432,24 +414,93 @@ function createPlayerSurfacePassRunner(
     return (startY, endY) => {
       for (let py = startY; py < endY; py += 1) {
         const v = py * invTarget;
+        const fy = v * fbmGridSize;
+        const y0 = Math.floor(fy);
+        const ty = fy - y0;
+        const iy0 = y0 & gridMask;
+        const iy1 = (iy0 + 1) & gridMask;
+        const r0 = iy0 * fbmGridSize;
+        const r1 = iy1 * fbmGridSize;
+
+        // Hoisted microGrain Y (grainFreq, 1181)
+        const mgFy = v * grainFreq;
+        const mgY0 = Math.floor(mgFy);
+        const mgTy = mgFy - mgY0;
+        const mgSy = mgTy * mgTy * (3 - 2 * mgTy);
+        const mgIy0 = mgY0 < grainFreq ? mgY0 : mgY0 % grainFreq;
+        const mgIy1 = mgIy0 + 1 < grainFreq ? mgIy0 + 1 : 0;
+
+        // Hoisted poreNoise Y (v + 0.13, poreFreq, 1193)
+        const pnV = v + 0.13;
+        const pnVWrap = pnV < 1 ? pnV : ((pnV % 1) + 1) % 1;
+        const pnFy = pnVWrap * poreFreq;
+        const pnY0 = Math.floor(pnFy);
+        const pnTy = pnFy - pnY0;
+        const pnSy = pnTy * pnTy * (3 - 2 * pnTy);
+        const pnIy0 = pnY0 < poreFreq ? pnY0 : pnY0 % poreFreq;
+        const pnIy1 = pnIy0 + 1 < poreFreq ? pnIy0 + 1 : 0;
+
         const rowOff = py * targetSize;
         for (let px = 0; px < targetSize; px += 1) {
           const u = px * invTarget;
           const off = (rowOff + px) * 4;
           const micro = hash2i(px, py, 7919) - 0.5;
-          const undertone = samplePeriodicGrid(undertoneGrid, u, v, fbmGridSize);
-          const capillary = samplePeriodicGrid(capillaryGrid, u, v, fbmGridSize);
-          const warmth = samplePeriodicGrid(warmthGrid, u, v, fbmGridSize);
+
+          const fx = u * fbmGridSize;
+          const x0 = Math.floor(fx);
+          const tx = fx - x0;
+          const ix0 = x0 & gridMask;
+          const ix1 = (ix0 + 1) & gridMask;
+          const c00 = r0 + ix0;
+          const c10 = r0 + ix1;
+          const c01 = r1 + ix0;
+          const c11 = r1 + ix1;
+
+          const uNx0 = undertoneGrid[c00] + (undertoneGrid[c10] - undertoneGrid[c00]) * tx;
+          const uNx1 = undertoneGrid[c01] + (undertoneGrid[c11] - undertoneGrid[c01]) * tx;
+          const undertone = uNx0 + (uNx1 - uNx0) * ty;
+
+          const capNx0 = capillaryGrid[c00] + (capillaryGrid[c10] - capillaryGrid[c00]) * tx;
+          const capNx1 = capillaryGrid[c01] + (capillaryGrid[c11] - capillaryGrid[c01]) * tx;
+          const capillary = capNx0 + (capNx1 - capNx0) * ty;
+
+          const wNx0 = warmthGrid[c00] + (warmthGrid[c10] - warmthGrid[c00]) * tx;
+          const wNx1 = warmthGrid[c01] + (warmthGrid[c11] - warmthGrid[c01]) * tx;
+          const warmth = wNx0 + (wNx1 - wNx0) * ty;
+
           const creaseDiag =
             Math.sin((u * 14 + v * 9 + undertone * 1.4) * TWO_PI) * 0.5 + 0.5;
-          const microGrain = samplePeriodicNoise(u, v, grainFreq, grainFreq, 1181);
-          const poreNoise = samplePeriodicNoise(
-            u + 0.07,
-            v + 0.13,
-            poreFreq,
-            poreFreq,
-            1193
-          );
+
+          const mgFx = u * grainFreq;
+          const mgX0 = Math.floor(mgFx);
+          const mgTx = mgFx - mgX0;
+          const mgSx = mgTx * mgTx * (3 - 2 * mgTx);
+          const mgIx0 = mgX0 < grainFreq ? mgX0 : mgX0 % grainFreq;
+          const mgIx1 = mgIx0 + 1 < grainFreq ? mgIx0 + 1 : 0;
+          const mgN00 = hash2i(mgIx0, mgIy0, 1181);
+          const mgN10 = hash2i(mgIx1, mgIy0, 1181);
+          const mgN01 = hash2i(mgIx0, mgIy1, 1181);
+          const mgN11 = hash2i(mgIx1, mgIy1, 1181);
+          const microGrain =
+            (mgN00 + (mgN10 - mgN00) * mgSx) +
+            ((mgN01 + (mgN11 - mgN01) * mgSx) - (mgN00 + (mgN10 - mgN00) * mgSx)) * mgSy;
+
+          const pnU = u + 0.07;
+          const pnUWrap = pnU < 1 ? pnU : ((pnU % 1) + 1) % 1;
+          const pnFx = pnUWrap * poreFreq;
+          const pnX0 = Math.floor(pnFx);
+          const pnTx = pnFx - pnX0;
+          const pnSx = pnTx * pnTx * (3 - 2 * pnTx);
+          const pnIx0 = pnX0 < poreFreq ? pnX0 : pnX0 % poreFreq;
+          const pnIx1 = pnIx0 + 1 < poreFreq ? pnIx0 + 1 : 0;
+          const pnN00 = hash2i(pnIx0, pnIy0, 1193);
+          const pnN10 = hash2i(pnIx1, pnIy0, 1193);
+          const pnN01 = hash2i(pnIx0, pnIy1, 1193);
+          const pnN11 = hash2i(pnIx1, pnIy1, 1193);
+          const poreNoise =
+            (pnN00 + (pnN10 - pnN00) * pnSx) +
+            ((pnN01 + (pnN11 - pnN01) * pnSx) - (pnN00 + (pnN10 - pnN00) * pnSx)) * pnSy;
+
           const poreIndent = smoothstep(0.76, 0.97, poreNoise);
 
           if (writeAlbedo) {
@@ -506,32 +557,89 @@ function createPlayerSurfacePassRunner(
     return (startY, endY) => {
       for (let py = startY; py < endY; py += 1) {
         const v = py * invTarget;
-        const vFine = v * 0.1;
-        const vBundle = v * 0.18;
+        const fy = v * fbmGridSize;
+        const y0 = Math.floor(fy);
+        const ty = fy - y0;
+        const iy0 = y0 & gridMask;
+        const iy1 = (iy0 + 1) & gridMask;
+        const r0 = iy0 * fbmGridSize;
+        const r1 = iy1 * fbmGridSize;
+
+        // Hoisted fineStrand Y (v * 0.1, periodY = 5, seed = 2153)
+        const fsFy = v * 0.1 * 5;
+        const fsY0 = Math.floor(fsFy);
+        const fsTy = fsFy - fsY0;
+        const fsSy = fsTy * fsTy * (3 - 2 * fsTy);
+        const fsIy0 = fsY0 < 5 ? fsY0 : fsY0 % 5;
+        const fsIy1 = fsIy0 + 1 < 5 ? fsIy0 + 1 : 0;
+
+        // Hoisted bundleShade Y (v * 0.18, periodY = 4, seed = 2179)
+        const bsFy = v * 0.18 * 4;
+        const bsY0 = Math.floor(bsFy);
+        const bsTy = bsFy - bsY0;
+        const bsSy = bsTy * bsTy * (3 - 2 * bsTy);
+        const bsIy0 = bsY0 < 4 ? bsY0 : bsY0 % 4;
+        const bsIy1 = bsIy0 + 1 < 4 ? bsIy0 + 1 : 0;
+
         const rowOff = py * targetSize;
         for (let px = 0; px < targetSize; px += 1) {
           const u = px * invTarget;
           const off = (rowOff + px) * 4;
           const micro = hash2i(px, py, 7919) - 0.5;
-          const strandWarp =
-            samplePeriodicGrid(warpGrid, u, v, fbmGridSize) * 0.065;
+
+          const fx = u * fbmGridSize;
+          const x0 = Math.floor(fx);
+          const tx = fx - x0;
+          const ix0 = x0 & gridMask;
+          const ix1 = (ix0 + 1) & gridMask;
+          const c00 = r0 + ix0;
+          const c10 = r0 + ix1;
+          const c01 = r1 + ix0;
+          const c11 = r1 + ix1;
+
+          const wNx0 = warpGrid[c00] + (warpGrid[c10] - warpGrid[c00]) * tx;
+          const wNx1 = warpGrid[c01] + (warpGrid[c11] - warpGrid[c01]) * tx;
+          const strandWarp = (wNx0 + (wNx1 - wNx0) * ty) * 0.065;
+
+          const tNx0 = tonalGrid[c00] + (tonalGrid[c10] - tonalGrid[c00]) * tx;
+          const tNx1 = tonalGrid[c01] + (tonalGrid[c11] - tonalGrid[c01]) * tx;
+          const tonalWave = tNx0 + (tNx1 - tNx0) * ty;
+
           const primaryStrand =
             Math.sin((u * strandFreq + strandWarp * 8.0) * TWO_PI) * 0.5 + 0.5;
-          const fineStrand = samplePeriodicNoise(
-            u + strandWarp * 0.28,
-            vFine,
-            fineStrandFreq,
-            5,
-            2153
-          );
-          const bundleShade = samplePeriodicNoise(
-            u + strandWarp * 0.18,
-            vBundle,
-            bundleFreq,
-            4,
-            2179
-          );
-          const tonalWave = samplePeriodicGrid(tonalGrid, u, v, fbmGridSize);
+
+          const fsU = u + strandWarp * 0.28;
+          const fsUWrap = fsU >= 0 && fsU < 1 ? fsU : ((fsU % 1) + 1) % 1;
+          const fsFx = fsUWrap * fineStrandFreq;
+          const fsX0 = Math.floor(fsFx);
+          const fsTx = fsFx - fsX0;
+          const fsSx = fsTx * fsTx * (3 - 2 * fsTx);
+          const fsIx0 = fsX0 < fineStrandFreq ? fsX0 : fsX0 % fineStrandFreq;
+          const fsIx1 = fsIx0 + 1 < fineStrandFreq ? fsIx0 + 1 : 0;
+          const fsN00 = hash2i(fsIx0, fsIy0, 2153);
+          const fsN10 = hash2i(fsIx1, fsIy0, 2153);
+          const fsN01 = hash2i(fsIx0, fsIy1, 2153);
+          const fsN11 = hash2i(fsIx1, fsIy1, 2153);
+          const fineStrand =
+            (fsN00 + (fsN10 - fsN00) * fsSx) +
+            ((fsN01 + (fsN11 - fsN01) * fsSx) - (fsN00 + (fsN10 - fsN00) * fsSx)) * fsSy;
+
+          const bsU = u + strandWarp * 0.18;
+          const bsUWrap = bsU >= 0 && bsU < 1 ? bsU : ((bsU % 1) + 1) % 1;
+          const bsFx = bsUWrap * bundleFreq;
+          const bsX0 = Math.floor(bsFx);
+          const bsTx = bsFx - bsX0;
+          const bsSx = bsTx * bsTx * (3 - 2 * bsTx);
+          const bsIx0 = bsX0 < bundleFreq ? bsX0 : bsX0 % bundleFreq;
+          const bsIx1 = bsIx0 + 1 < bundleFreq ? bsIx0 + 1 : 0;
+          const bsN00 = hash2i(bsIx0, bsIy0, 2179);
+          const bsN10 = hash2i(bsIx1, bsIy0, 2179);
+          const bsN01 = hash2i(bsIx0, bsIy1, 2179);
+          const bsN11 = hash2i(bsIx1, bsIy1, 2179);
+          const bundleShade =
+            (bsN00 + (bsN10 - bsN00) * bsSx) +
+            ((bsN01 + (bsN11 - bsN01) * bsSx) - (bsN00 + (bsN10 - bsN00) * bsSx)) * bsSy;
+
           const specArg = (v - 0.52 + (strandWarp - 0.03) * 1.4) / 0.24;
           const specularBand = Math.exp(-(specArg * specArg));
 
@@ -586,7 +694,15 @@ function createPlayerSurfacePassRunner(
       for (let py = startY; py < endY; py += 1) {
         const v = py * invTarget;
         const ripV = smoothstep(0.92, 1.0, Math.abs(Math.cos(v * ripRad)));
+        const fy = v * fbmGridSize;
+        const y0 = Math.floor(fy);
+        const ty = fy - y0;
+        const iy0 = y0 & gridMask;
+        const iy1 = (iy0 + 1) & gridMask;
+        const r0 = iy0 * fbmGridSize;
+        const r1 = iy1 * fbmGridSize;
         const rowOff = py * targetSize;
+
         for (let px = 0; px < targetSize; px += 1) {
           const u = px * invTarget;
           const off = (rowOff + px) * 4;
@@ -596,7 +712,15 @@ function createPlayerSurfacePassRunner(
           const weave = twillDiag + (crossThread - twillDiag) * 0.24;
           const ripU = smoothstep(0.92, 1.0, Math.abs(Math.cos(u * ripRad)));
           const ripGrid = ripU > ripV ? ripU : ripV;
-          const wearFbm = samplePeriodicGrid(wearGrid, u, v, fbmGridSize);
+
+          const fx = u * fbmGridSize;
+          const x0 = Math.floor(fx);
+          const tx = fx - x0;
+          const ix0 = x0 & gridMask;
+          const ix1 = (ix0 + 1) & gridMask;
+          const wNx0 = wearGrid[r0 + ix0] + (wearGrid[r0 + ix1] - wearGrid[r0 + ix0]) * tx;
+          const wNx1 = wearGrid[r1 + ix0] + (wearGrid[r1 + ix1] - wearGrid[r1 + ix0]) * tx;
+          const wearFbm = wNx0 + (wNx1 - wNx0) * ty;
 
           if (writeAlbedo) {
             const lum =
@@ -645,19 +769,39 @@ function createPlayerSurfacePassRunner(
         const v = py * invTarget;
         const weft = Math.sin(v * weaveRad) * 0.5 + 0.5;
         const weftPart = weft * 0.48;
+        const fy = v * fbmGridSize;
+        const y0 = Math.floor(fy);
+        const ty = fy - y0;
+        const iy0 = y0 & gridMask;
+        const iy1 = (iy0 + 1) & gridMask;
+        const r0 = iy0 * fbmGridSize;
+        const r1 = iy1 * fbmGridSize;
         const rowOff = py * targetSize;
+
         for (let px = 0; px < targetSize; px += 1) {
           const u = px * invTarget;
           const off = (rowOff + px) * 4;
           const micro = hash2i(px, py, 7919) - 0.5;
           const warp = Math.sin(u * weaveRad) * 0.5 + 0.5;
           const canvas = warp * 0.52 + weftPart;
-          const brushed = samplePeriodicGrid(brushedGrid, u, v, fbmGridSize);
-          const sheenPatina = smoothstep(
-            0.58,
-            0.9,
-            samplePeriodicGrid(patinaGrid, u, v, fbmGridSize)
-          );
+
+          const fx = u * fbmGridSize;
+          const x0 = Math.floor(fx);
+          const tx = fx - x0;
+          const ix0 = x0 & gridMask;
+          const ix1 = (ix0 + 1) & gridMask;
+          const c00 = r0 + ix0;
+          const c10 = r0 + ix1;
+          const c01 = r1 + ix0;
+          const c11 = r1 + ix1;
+
+          const bNx0 = brushedGrid[c00] + (brushedGrid[c10] - brushedGrid[c00]) * tx;
+          const bNx1 = brushedGrid[c01] + (brushedGrid[c11] - brushedGrid[c01]) * tx;
+          const brushed = bNx0 + (bNx1 - bNx0) * ty;
+
+          const pNx0 = patinaGrid[c00] + (patinaGrid[c10] - patinaGrid[c00]) * tx;
+          const pNx1 = patinaGrid[c01] + (patinaGrid[c11] - patinaGrid[c01]) * tx;
+          const sheenPatina = smoothstep(0.58, 0.9, pNx0 + (pNx1 - pNx0) * ty);
 
           if (writeAlbedo) {
             const lum =
@@ -704,27 +848,105 @@ function createPlayerSurfacePassRunner(
     for (let py = startY; py < endY; py += 1) {
       const v = py * invTarget;
       const vBurn = v * 0.4;
+      const vBurnOffset = v * 0.25;
       const vOffset = v + 0.37;
+
+      const fy = v * fbmGridSize;
+      const y0 = Math.floor(fy);
+      const ty = fy - y0;
+      const iy0 = y0 & gridMask;
+      const iy1 = (iy0 + 1) & gridMask;
+      const r0 = iy0 * fbmGridSize;
+      const r1 = iy1 * fbmGridSize;
+
+      // Hoisted pebbleA Y (grainPeriod, 5101)
+      const paFy = v * grainPeriod;
+      const paY0 = Math.floor(paFy);
+      const paTy = paFy - paY0;
+      const paSy = paTy * paTy * (3 - 2 * paTy);
+      const paIy0 = paY0 < grainPeriod ? paY0 : paY0 % grainPeriod;
+      const paIy1 = paIy0 + 1 < grainPeriod ? paIy0 + 1 : 0;
+
+      // Hoisted pebbleB Y (vOffset, grainPeriodB, 5147)
+      const pbVWrap = vOffset < 1 ? vOffset : ((vOffset % 1) + 1) % 1;
+      const pbFy = pbVWrap * grainPeriodB;
+      const pbY0 = Math.floor(pbFy);
+      const pbTy = pbFy - pbY0;
+      const pbSy = pbTy * pbTy * (3 - 2 * pbTy);
+      const pbIy0 = pbY0 < grainPeriodB ? pbY0 : pbY0 % grainPeriodB;
+      const pbIy1 = pbIy0 + 1 < grainPeriodB ? pbIy0 + 1 : 0;
+
+      // Hoisted burnish Y (vBurn, 14, 5231)
+      const bnFy = vBurn * 14;
+      const bnY0 = Math.floor(bnFy);
+      const bnTy = bnFy - bnY0;
+      const bnSy = bnTy * bnTy * (3 - 2 * bnTy);
+      const bnIy0 = bnY0 < 14 ? bnY0 : bnY0 % 14;
+      const bnIy1 = bnIy0 + 1 < 14 ? bnIy0 + 1 : 0;
+
       const rowOff = py * targetSize;
       for (let px = 0; px < targetSize; px += 1) {
         const u = px * invTarget;
         const off = (rowOff + px) * 4;
         const micro = hash2i(px, py, 7919) - 0.5;
-        const pebbleA = samplePeriodicNoise(u, v, grainPeriod, grainPeriod, 5101);
-        const pebbleB = samplePeriodicNoise(
-          u + 0.21,
-          vOffset,
-          grainPeriodB,
-          grainPeriodB,
-          5147
-        );
+
+        const paFx = u * grainPeriod;
+        const paX0 = Math.floor(paFx);
+        const paTx = paFx - paX0;
+        const paSx = paTx * paTx * (3 - 2 * paTx);
+        const paIx0 = paX0 < grainPeriod ? paX0 : paX0 % grainPeriod;
+        const paIx1 = paIx0 + 1 < grainPeriod ? paIx0 + 1 : 0;
+        const paN00 = hash2i(paIx0, paIy0, 5101);
+        const paN10 = hash2i(paIx1, paIy0, 5101);
+        const paN01 = hash2i(paIx0, paIy1, 5101);
+        const paN11 = hash2i(paIx1, paIy1, 5101);
+        const pebbleA =
+          (paN00 + (paN10 - paN00) * paSx) +
+          ((paN01 + (paN11 - paN01) * paSx) - (paN00 + (paN10 - paN00) * paSx)) * paSy;
+
+        const pbU = u + 0.21;
+        const pbUWrap = pbU < 1 ? pbU : ((pbU % 1) + 1) % 1;
+        const pbFx = pbUWrap * grainPeriodB;
+        const pbX0 = Math.floor(pbFx);
+        const pbTx = pbFx - pbX0;
+        const pbSx = pbTx * pbTx * (3 - 2 * pbTx);
+        const pbIx0 = pbX0 < grainPeriodB ? pbX0 : pbX0 % grainPeriodB;
+        const pbIx1 = pbIx0 + 1 < grainPeriodB ? pbIx0 + 1 : 0;
+        const pbN00 = hash2i(pbIx0, pbIy0, 5147);
+        const pbN10 = hash2i(pbIx1, pbIy0, 5147);
+        const pbN01 = hash2i(pbIx0, pbIy1, 5147);
+        const pbN11 = hash2i(pbIx1, pbIy1, 5147);
+        const pebbleB =
+          (pbN00 + (pbN10 - pbN00) * pbSx) +
+          ((pbN01 + (pbN11 - pbN01) * pbSx) - (pbN00 + (pbN10 - pbN00) * pbSx)) * pbSy;
+
         const pebble = smoothstep(0.24, 0.78, pebbleA * 0.6 + pebbleB * 0.4);
-        const crease = samplePeriodicGrid(creaseGrid, u, v, fbmGridSize);
-        const burnish = smoothstep(
-          0.8,
-          0.97,
-          samplePeriodicNoise(u * 1.15 + v * 0.25, vBurn, 14, 14, 5231)
-        );
+
+        const fx = u * fbmGridSize;
+        const x0 = Math.floor(fx);
+        const tx = fx - x0;
+        const ix0 = x0 & gridMask;
+        const ix1 = (ix0 + 1) & gridMask;
+        const cNx0 = creaseGrid[r0 + ix0] + (creaseGrid[r0 + ix1] - creaseGrid[r0 + ix0]) * tx;
+        const cNx1 = creaseGrid[r1 + ix0] + (creaseGrid[r1 + ix1] - creaseGrid[r1 + ix0]) * tx;
+        const crease = cNx0 + (cNx1 - cNx0) * ty;
+
+        const bnU = u * 1.15 + vBurnOffset;
+        const bnUWrap = bnU < 1 ? bnU : ((bnU % 1) + 1) % 1;
+        const bnFx = bnUWrap * 14;
+        const bnX0 = Math.floor(bnFx);
+        const bnTx = bnFx - bnX0;
+        const bnSx = bnTx * bnTx * (3 - 2 * bnTx);
+        const bnIx0 = bnX0 < 14 ? bnX0 : bnX0 % 14;
+        const bnIx1 = bnIx0 + 1 < 14 ? bnIx0 + 1 : 0;
+        const bnN00 = hash2i(bnIx0, bnIy0, 5231);
+        const bnN10 = hash2i(bnIx1, bnIy0, 5231);
+        const bnN01 = hash2i(bnIx0, bnIy1, 5231);
+        const bnN11 = hash2i(bnIx1, bnIy1, 5231);
+        const burnishNoise =
+          (bnN00 + (bnN10 - bnN00) * bnSx) +
+          ((bnN01 + (bnN11 - bnN01) * bnSx) - (bnN00 + (bnN10 - bnN00) * bnSx)) * bnSy;
+        const burnish = smoothstep(0.8, 0.97, burnishNoise);
 
         if (writeAlbedo) {
           const lum =
@@ -788,7 +1010,7 @@ function createSurfaceBuffersBuilder(
   if (sameDetailSize) {
     passes.push({
       rows: size,
-      maxRowsPerSlice: 16,
+      maxRowsPerSlice: 128,
       run: createPlayerSurfacePassRunner(
         surfaceKey,
         fbmGridSize,
@@ -802,7 +1024,7 @@ function createSurfaceBuffersBuilder(
   } else {
     passes.push({
       rows: size,
-      maxRowsPerSlice: 16,
+      maxRowsPerSlice: 128,
       run: createPlayerSurfacePassRunner(
         surfaceKey,
         fbmGridSize,
@@ -816,7 +1038,7 @@ function createSurfaceBuffersBuilder(
     if (bump || rough) {
       passes.push({
         rows: detailSize,
-        maxRowsPerSlice: 16,
+        maxRowsPerSlice: 128,
         run: createPlayerSurfacePassRunner(
           surfaceKey,
           fbmGridSize,
@@ -996,7 +1218,7 @@ export async function warmPlayerTextureFamilyAsync(surfaceKey, options = {}) {
       const ok = await runChunkedRowsAsync(pass.rows, pass.run, {
         shouldCancel,
         budgetMs,
-        maxRowsPerSlice: pass.maxRowsPerSlice ?? 16,
+        maxRowsPerSlice: pass.maxRowsPerSlice ?? 128,
         stepRows: 8,
       });
       if (!ok) {

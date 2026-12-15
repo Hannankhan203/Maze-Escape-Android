@@ -13,6 +13,7 @@ import {
 } from './mazeSurfaceTextures';
 import {
   buildUndergroundBackdrop,
+  buildUndergroundBackdropAsync,
   disposeUndergroundBackdrop,
   syncUndergroundBackdropQuality,
   updateUndergroundBackdrop,
@@ -151,7 +152,7 @@ function buildVaultDustPoints(mazeWidth, mazeDepth, maxPoints) {
   return points;
 }
 
-export function buildEnvironment(
+function createEnvironmentBase(
   maze,
   {
     renderConfig = null,
@@ -236,20 +237,49 @@ export function buildEnvironment(
   plinthMesh.visible = showBackdropInitially;
   root.add(plinthMesh);
 
-  // -------------------------------------------------------------------------
-  // 3. Surrounding Underground Facility Backdrop (High preset only)
-  // -------------------------------------------------------------------------
-  let backdropGroup = null;
-  if (showBackdropInitially) {
-    backdropGroup = buildUndergroundBackdrop(maze, {
-      qualityPreset: preset,
-      shaftCutouts,
-      surfaceSet: resolvedSurfaceSet,
-    });
-    if (backdropGroup) {
-      backdropGroup.visible = true;
-      root.add(backdropGroup);
-    }
+  return {
+    root,
+    config,
+    preset,
+    resolvedSurfaceSet,
+    mazeWidth,
+    mazeDepth,
+    lightingGroup,
+    lights: {
+      ambientLight,
+      hemiLight,
+      keyLight,
+      fillLight,
+      spiritLanternLight,
+    },
+    useFillLightInitial,
+    plinthMesh,
+    plinthMat,
+    showBackdropInitially,
+    maze,
+    shaftCutouts,
+  };
+}
+
+function finalizeEnvironment(base, backdropGroup = null) {
+  const {
+    root,
+    config,
+    preset,
+    mazeWidth,
+    mazeDepth,
+    lightingGroup,
+    lights,
+    useFillLightInitial,
+    plinthMesh,
+    plinthMat,
+    maze,
+    shaftCutouts,
+  } = base;
+
+  if (backdropGroup) {
+    backdropGroup.visible = true;
+    root.add(backdropGroup);
   }
 
   // -------------------------------------------------------------------------
@@ -265,13 +295,7 @@ export function buildEnvironment(
   root.userData = {
     isEnvironmentRoot: true,
     lightingGroup,
-    lights: {
-      ambientLight,
-      hemiLight,
-      keyLight,
-      fillLight,
-      spiritLanternLight,
-    },
+    lights,
     useFillLight: useFillLightInitial,
     spiritLanternWeight: 0,
     baseLightIntensities: null,
@@ -288,6 +312,85 @@ export function buildEnvironment(
   };
 
   return root;
+}
+
+export function buildEnvironment(
+  maze,
+  {
+    renderConfig = null,
+    shaftCutouts = [],
+    surfaceSet = null,
+  } = {}
+) {
+  const base = createEnvironmentBase(maze, {
+    renderConfig,
+    shaftCutouts,
+    surfaceSet,
+  });
+
+  // -------------------------------------------------------------------------
+  // 3. Surrounding Underground Facility Backdrop (High preset only)
+  // -------------------------------------------------------------------------
+  let backdropGroup = null;
+  if (base.showBackdropInitially) {
+    backdropGroup = buildUndergroundBackdrop(maze, {
+      qualityPreset: base.preset,
+      shaftCutouts,
+      surfaceSet: base.resolvedSurfaceSet,
+    });
+  }
+
+  return finalizeEnvironment(base, backdropGroup);
+}
+
+/**
+ * Cancellable async variant of `buildEnvironment` that checkpoints between
+ * High-preset underground backdrop construction stages.
+ */
+export async function buildEnvironmentAsync(
+  maze,
+  {
+    renderConfig = null,
+    shaftCutouts = [],
+    surfaceSet = null,
+    checkpoint = null,
+  } = {}
+) {
+  const base = createEnvironmentBase(maze, {
+    renderConfig,
+    shaftCutouts,
+    surfaceSet,
+  });
+
+  let backdropGroup = null;
+  if (base.showBackdropInitially) {
+    backdropGroup = await buildUndergroundBackdropAsync(maze, {
+      qualityPreset: base.preset,
+      shaftCutouts,
+      surfaceSet: base.resolvedSurfaceSet,
+      checkpoint,
+    });
+    if (!backdropGroup) {
+      base.root.userData = {
+        lights: base.lights,
+        lightingGroup: base.lightingGroup,
+      };
+      disposeEnvironment(base.root);
+      return null;
+    }
+  }
+
+  if (checkpoint && !(await checkpoint())) {
+    base.root.userData = {
+      lights: base.lights,
+      lightingGroup: base.lightingGroup,
+      backdropGroup,
+    };
+    disposeEnvironment(base.root);
+    return null;
+  }
+
+  return finalizeEnvironment(base, backdropGroup);
 }
 
 /**

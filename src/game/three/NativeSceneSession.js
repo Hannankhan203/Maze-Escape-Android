@@ -847,7 +847,9 @@ export class NativeSceneSession {
     this._applyPresentationAndWeaponSync(0, null);
     this._applySpotlightLightState(this._elapsedSec);
     this._syncCameraFov(true);
-    this._prewarmFlashlightResources({ skipRender: this._paused });
+    this._prewarmFlashlightResources({
+      skipRender: this._paused || this._deferSceneBuild,
+    });
 
     this._appliedVisualSignature = this._buildVisualConfigSignature(appliedConfig);
     this._appliedPresetId = appliedConfig.presetId;
@@ -1009,6 +1011,63 @@ export class NativeSceneSession {
         if (!controller) {
           this._initializing = false;
           return false;
+        }
+
+        // Cooperatively pre-upload generated DataTextures in bounded ~6ms
+        // slices before _completeSceneSetup so compileScene() does not block
+        // EXGL on ~32+ High-preset mipmapped textures in a single JS turn.
+        const uploadResult = await this._preuploadTexturesInSlicesAsync(
+          typeof controller.collectPresetTextures === 'function'
+            ? controller.collectPresetTextures(builtConfig.presetId)
+            : null,
+          {
+            shouldCancel: () =>
+              checkCancelled() ||
+              this._pendingInitVersion !== initVersion ||
+              Boolean(this._pendingSceneReplacement),
+            sliceMs: 6,
+          }
+        );
+
+        if (checkCancelled()) {
+          if (typeof controller.dispose === 'function') {
+            controller.dispose();
+          }
+          this._pendingSceneReplacement = null;
+          this._initializing = false;
+          return false;
+        }
+
+        if (
+          !uploadResult.completed ||
+          this._pendingInitVersion !== initVersion ||
+          this._pendingSceneReplacement
+        ) {
+          if (typeof controller.dispose === 'function') {
+            controller.dispose();
+          }
+          continue;
+        }
+
+        if (uploadResult.uploadedAny) {
+          await yieldToEventLoop();
+          if (checkCancelled()) {
+            if (typeof controller.dispose === 'function') {
+              controller.dispose();
+            }
+            this._pendingSceneReplacement = null;
+            this._initializing = false;
+            return false;
+          }
+          if (
+            this._pendingInitVersion !== initVersion ||
+            this._pendingSceneReplacement
+          ) {
+            if (typeof controller.dispose === 'function') {
+              controller.dispose();
+            }
+            continue;
+          }
         }
 
         const completed = this._completeSceneSetup(controller, builtConfig);
@@ -4237,17 +4296,34 @@ export class NativeSceneSession {
     }
 
     const shadow = spot.shadow;
+    if (shadow.map) {
+      cache.hadShadowMap = true;
+      if (!cache.hasRendered) {
+        cache.hasRendered = true;
+      }
+    }
+
     const shadowMapEnabled = this.renderer?.shadowMap
       ? Boolean(this.renderer.shadowMap.enabled)
       : false;
     if (!spot.castShadow || !shadowMapEnabled || !spot.visible || !this._isFlashlightLit()) {
+      if (
+        spot.castShadow &&
+        shadowMapEnabled &&
+        spot.visible &&
+        !shadow.map &&
+        !cache.hadShadowMap
+      ) {
+        // Defer shadow-map allocation to the first presented render frame so
+        // async startup avoids a second full-scene pass before onFirstFrame().
+        shadow.needsUpdate = true;
+        cache.wasVisible = false;
+        cache.dirty = true;
+        return false;
+      }
       shadow.needsUpdate = false;
       cache.wasVisible = false;
       return false;
-    }
-
-    if (shadow.map) {
-      cache.hadShadowMap = true;
     }
 
     if (!options?.skipMatrixUpdate) {
@@ -6221,31 +6297,15 @@ export class NativeSceneSession {
       // Cooperatively pre-upload any un-uploaded preset DataTextures in bounded
       // time slices (~6ms) so _commitVisualConfig avoids both multi-texture
       // upload stalls and dozens of redundant Android macrotask timer hops.
-      if (
-        this.mazeController &&
-        typeof this.mazeController.collectPresetTextures === 'function' &&
-        typeof this.rendererAdapter?.preuploadTexture === 'function'
-      ) {
-        const textures = this.mazeController.collectPresetTextures(targetPreset);
-        let uploadSliceStart = nowMilliseconds();
-        for (let i = 0; i < textures.length; i += 1) {
-          if (isCancelled()) return;
-          const tex = textures[i];
-          if (!tex) continue;
-          if (this._preuploadedTextures && this._preuploadedTextures.has(tex)) {
-            continue;
+      if (typeof this.mazeController?.collectPresetTextures === 'function') {
+        const uploadResult = await this._preuploadTexturesInSlicesAsync(
+          this.mazeController.collectPresetTextures(targetPreset),
+          {
+            shouldCancel: isCancelled,
+            sliceMs: 6,
           }
-          if (this.rendererAdapter.preuploadTexture(tex)) {
-            this._preuploadedTextures?.add(tex);
-          }
-          if (
-            i + 1 < textures.length &&
-            nowMilliseconds() - uploadSliceStart >= 6
-          ) {
-            await yieldToEventLoop();
-            uploadSliceStart = nowMilliseconds();
-          }
-        }
+        );
+        if (!uploadResult.completed || isCancelled()) return;
       }
 
       if (isCancelled()) return;
@@ -6276,6 +6336,55 @@ export class NativeSceneSession {
         this._applyingVisualConfig = false;
       }
     }
+  }
+
+  async _preuploadTexturesInSlicesAsync(
+    textures,
+    { shouldCancel = null, sliceMs = 6 } = {}
+  ) {
+    const checkCancelled = () =>
+      this.isDisposed ||
+      (typeof shouldCancel === 'function' && Boolean(shouldCancel()));
+
+    if (checkCancelled()) {
+      return { completed: false, uploadedAny: false };
+    }
+    if (
+      !Array.isArray(textures) ||
+      textures.length === 0 ||
+      typeof this.rendererAdapter?.preuploadTexture !== 'function'
+    ) {
+      return { completed: true, uploadedAny: false };
+    }
+
+    let uploadedAny = false;
+    let sliceStart = nowMilliseconds();
+    for (let i = 0; i < textures.length; i += 1) {
+      if (checkCancelled()) {
+        return { completed: false, uploadedAny };
+      }
+      const tex = textures[i];
+      if (!tex) continue;
+      if (this._preuploadedTextures && this._preuploadedTextures.has(tex)) {
+        continue;
+      }
+      if (this.rendererAdapter.preuploadTexture(tex)) {
+        this._preuploadedTextures?.add(tex);
+        uploadedAny = true;
+      }
+      if (
+        i + 1 < textures.length &&
+        nowMilliseconds() - sliceStart >= sliceMs
+      ) {
+        await yieldToEventLoop();
+        if (checkCancelled()) {
+          return { completed: false, uploadedAny };
+        }
+        sliceStart = nowMilliseconds();
+      }
+    }
+
+    return { completed: true, uploadedAny };
   }
 
   updateConfig(partial = {}, updateOptions = {}) {

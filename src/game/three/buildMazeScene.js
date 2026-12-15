@@ -5,6 +5,7 @@ import { buildMazeMeshes, disposeMazeGroup } from './buildMazeMeshes';
 import {
   applyEnvironmentConfig,
   buildEnvironment,
+  buildEnvironmentAsync,
   disposeEnvironment,
   stepEnvironmentAtmosphere,
   stepSpiritLanternLighting,
@@ -1050,6 +1051,28 @@ function createMazeSceneController({
           addBundle(playerSet?.[PLAYER_TEXTURE_KEYS[i]]);
         }
       }
+      if (resolvedPreset === activeQualityPreset && root) {
+        root.traverse((node) => {
+          const mat = node?.material;
+          if (!mat) return;
+          const mats = Array.isArray(mat) ? mat : [mat];
+          for (let i = 0; i < mats.length; i += 1) {
+            const m = mats[i];
+            if (!m) continue;
+            if (m.map && !m.map.isRenderTargetTexture) addTex(m.map);
+            if (m.roughnessMap && !m.roughnessMap.isRenderTargetTexture) {
+              addTex(m.roughnessMap);
+            }
+            if (m.bumpMap && !m.bumpMap.isRenderTargetTexture) addTex(m.bumpMap);
+            if (m.emissiveMap && !m.emissiveMap.isRenderTargetTexture) {
+              addTex(m.emissiveMap);
+            }
+            if (m.alphaMap && !m.alphaMap.isRenderTargetTexture) {
+              addTex(m.alphaMap);
+            }
+          }
+        });
+      }
       return Array.from(unique);
     },
     async preparePresetResourcesAsync(targetPreset, prepOptions = {}) {
@@ -1474,14 +1497,17 @@ export async function buildMazeSceneAsync(
     });
 
     // 1. Underground Facility Environment, Vault Plinth, Backdrop, Fog & Global Lighting
-    parts.environmentGroup = buildEnvironment(maze, {
+    parts.environmentGroup = await buildEnvironmentAsync(maze, {
       renderConfig: activeConfig,
       shaftCutouts,
       surfaceSet,
+      checkpoint,
     });
-    if (parts.environmentGroup) {
-      root.add(parts.environmentGroup);
+    if (!parts.environmentGroup || isCancelled()) {
+      disposePartialSceneSubsystems(parts, scene);
+      return null;
     }
+    root.add(parts.environmentGroup);
 
     // 2. Procedural Concrete Maze Floor, Walls, Coping Caps & Coffered Ceiling
     if (maze) {
