@@ -13,6 +13,10 @@ import {
   getCollectibleSfxCueForItem,
   getCollectibleSfxSubtitle,
 } from './CollectibleSfxController';
+import {
+  ElevatorAudioController,
+  getElevatorCueSubtitle,
+} from './ElevatorAudioController';
 import { AudioEngineContext } from './useAudioEngine';
 
 const DEFAULT_SETTINGS = Object.freeze({
@@ -94,6 +98,10 @@ export function AudioEngineProvider({
   const pauseControllerRef = useRef(null);
   const flashlightSfxRef = useRef(null);
   const collectibleSfxRef = useRef(null);
+  const elevatorAudioRef = useRef(null);
+  const subtitleListenersRef = useRef(new Set());
+  const subtitleClearListenersRef = useRef(new Set());
+  const subtitleSeqRef = useRef(0);
   const audioSettingsRef = useRef(normalizedInitial);
   const isMountedRef = useRef(true);
   const isAppBackgroundedRef = useRef(
@@ -172,6 +180,92 @@ export function AudioEngineProvider({
     return collectibleSfxRef.current;
   }, []);
 
+  const emitAudioSubtitle = useCallback(
+    (entryOrText, options = {}) => {
+      if (!isMountedRef.current || !entryOrText) return false;
+      let text = '';
+      let id = null;
+      let category = 'sfx';
+      let priority = 5;
+
+      if (typeof entryOrText === 'string') {
+        text = entryOrText.trim();
+        id = options?.id ?? null;
+        category = options?.category ?? 'sfx';
+        priority = Number.isFinite(Number(options?.priority))
+          ? Number(options.priority)
+          : 5;
+      } else if (typeof entryOrText === 'object') {
+        text = typeof entryOrText.text === 'string' ? entryOrText.text.trim() : '';
+        id = entryOrText.id ?? options?.id ?? null;
+        category = entryOrText.category ?? options?.category ?? 'sfx';
+        priority = Number.isFinite(Number(entryOrText.priority))
+          ? Number(entryOrText.priority)
+          : Number.isFinite(Number(options?.priority))
+            ? Number(options.priority)
+            : 5;
+      }
+
+      if (!text) return false;
+      subtitleSeqRef.current += 1;
+      const finalId =
+        id !== null && id !== undefined
+          ? id
+          : `sub:${category}:${subtitleSeqRef.current}`;
+      const normalizedEntry = {
+        id: finalId,
+        text,
+        category,
+        priority,
+        timestampMs: Date.now(),
+      };
+
+      for (const listener of subtitleListenersRef.current) {
+        try {
+          listener(normalizedEntry);
+        } catch {
+          // Isolate subtitle subscriber errors.
+        }
+      }
+      return true;
+    },
+    []
+  );
+
+  const clearAudioSubtitles = useCallback((reason = 'manual') => {
+    for (const listener of subtitleClearListenersRef.current) {
+      try {
+        listener(reason);
+      } catch {
+        // Isolate subtitle clear errors.
+      }
+    }
+  }, []);
+
+  const getElevatorAudioController = useCallback(() => {
+    if (!elevatorAudioRef.current) {
+      const elevatorCtrl = new ElevatorAudioController(
+        {
+          master: audioSettingsRef.current.master,
+          effects: audioSettingsRef.current.effects,
+          muted: audioSettingsRef.current.muted,
+        },
+        {
+          onSubtitle: emitAudioSubtitle,
+          onClearSubtitles: clearAudioSubtitles,
+        }
+      );
+      if (
+        isAppBackgroundedRef.current ||
+        (AppState.currentState || 'active') !== 'active'
+      ) {
+        elevatorCtrl.handleAppBackground();
+      }
+      elevatorAudioRef.current = elevatorCtrl;
+    }
+    return elevatorAudioRef.current;
+  }, [clearAudioSubtitles, emitAudioSubtitle]);
+
   // React to SettingsContext audio changes (local hydration, cloud hydration, user edits, sign-out)
   useEffect(() => {
     if (!settingsContext?.audio) {
@@ -214,6 +308,13 @@ export function AudioEngineProvider({
         muted: nextMix.muted,
       });
     }
+    if (elevatorAudioRef.current) {
+      elevatorAudioRef.current.setVolumeSettings({
+        master: nextMix.master,
+        effects: nextMix.effects,
+        muted: nextMix.muted,
+      });
+    }
   }, [settingsContext?.audio]);
 
   // Android foreground/background AppState lifecycle management
@@ -227,6 +328,7 @@ export function AudioEngineProvider({
       pauseControllerRef.current?.handleAppBackground();
       flashlightSfxRef.current?.handleAppBackground();
       collectibleSfxRef.current?.handleAppBackground();
+      elevatorAudioRef.current?.handleAppBackground();
       if (isMountedRef.current) {
         setIsPauseAmbiencePlaying(false);
       }
@@ -239,6 +341,7 @@ export function AudioEngineProvider({
         pauseControllerRef.current?.handleAppBackground();
         flashlightSfxRef.current?.handleAppBackground();
         collectibleSfxRef.current?.handleAppBackground();
+        elevatorAudioRef.current?.handleAppBackground();
         if (isMountedRef.current) {
           setIsPauseAmbiencePlaying(false);
         }
@@ -248,6 +351,7 @@ export function AudioEngineProvider({
         pauseControllerRef.current?.handleAppForeground();
         flashlightSfxRef.current?.handleAppForeground();
         collectibleSfxRef.current?.handleAppForeground();
+        elevatorAudioRef.current?.handleAppForeground();
         if (isMountedRef.current) {
           setIsPauseAmbiencePlaying(
             Boolean(pauseControllerRef.current?.isRunning())
@@ -267,8 +371,12 @@ export function AudioEngineProvider({
   // Dispose controllers and release all native players on provider unmount
   useEffect(() => {
     isMountedRef.current = true;
+    const subtitleListeners = subtitleListenersRef.current;
+    const subtitleClearListeners = subtitleClearListenersRef.current;
     return () => {
       isMountedRef.current = false;
+      subtitleListeners.clear();
+      subtitleClearListeners.clear();
       if (controllerRef.current) {
         controllerRef.current.dispose();
         controllerRef.current = null;
@@ -284,6 +392,10 @@ export function AudioEngineProvider({
       if (collectibleSfxRef.current) {
         collectibleSfxRef.current.dispose();
         collectibleSfxRef.current = null;
+      }
+      if (elevatorAudioRef.current) {
+        elevatorAudioRef.current.dispose();
+        elevatorAudioRef.current = null;
       }
     };
   }, []);
@@ -383,6 +495,13 @@ export function AudioEngineProvider({
           muted: nextMix.muted,
         });
       }
+      if (elevatorAudioRef.current) {
+        elevatorAudioRef.current.setVolumeSettings({
+          master: nextMix.master,
+          effects: nextMix.effects,
+          muted: nextMix.muted,
+        });
+      }
       setAudioSettings(nextMix);
 
       if (
@@ -438,6 +557,67 @@ export function AudioEngineProvider({
     [getCollectibleSfxController]
   );
 
+  const playElevatorCue = useCallback(
+    (cueKey, options = {}) => {
+      const ctrl = getElevatorAudioController();
+      ctrl.setVolumeSettings({
+        master: audioSettingsRef.current.master,
+        effects: audioSettingsRef.current.effects,
+        muted: audioSettingsRef.current.muted,
+      });
+      const res = ctrl.playCue(cueKey, options);
+      return {
+        ...res,
+        subtitle: res?.subtitle || getElevatorCueSubtitle(cueKey),
+      };
+    },
+    [getElevatorAudioController]
+  );
+
+  const stopElevatorCues = useCallback((options = {}) => {
+    if (!elevatorAudioRef.current) return;
+    elevatorAudioRef.current.stopAll(options);
+  }, []);
+
+  const clearPendingElevatorCues = useCallback(() => {
+    if (!elevatorAudioRef.current) return;
+    elevatorAudioRef.current.clearPending();
+  }, []);
+
+  const pauseElevatorAudio = useCallback(() => {
+    if (!elevatorAudioRef.current) return;
+    elevatorAudioRef.current.pause();
+  }, []);
+
+  const resumeElevatorAudio = useCallback(() => {
+    if (!elevatorAudioRef.current) return;
+    elevatorAudioRef.current.resume();
+  }, []);
+
+  const subscribeSubtitles = useCallback((listener) => {
+    if (typeof listener !== 'function') return () => {};
+    subtitleListenersRef.current.add(listener);
+    return () => {
+      subtitleListenersRef.current.delete(listener);
+    };
+  }, []);
+
+  const subscribeSubtitleClear = useCallback((listener) => {
+    if (typeof listener !== 'function') return () => {};
+    subtitleClearListenersRef.current.add(listener);
+    return () => {
+      subtitleClearListenersRef.current.delete(listener);
+    };
+  }, []);
+
+  const subtitleFeed = useMemo(
+    () => ({
+      subscribeSubtitles,
+      subscribeSubtitleClear,
+    }),
+    [subscribeSubtitles, subscribeSubtitleClear]
+  );
+
   const contextValue = useMemo(
     () => ({
       isAvailable,
@@ -453,6 +633,16 @@ export function AudioEngineProvider({
       updateAudioSettings,
       playFlashlightToggleCue,
       playCollectibleSfx,
+      playElevatorCue,
+      stopElevatorCues,
+      clearPendingElevatorCues,
+      pauseElevatorAudio,
+      resumeElevatorAudio,
+      emitAudioSubtitle,
+      clearAudioSubtitles,
+      subscribeSubtitles,
+      subscribeSubtitleClear,
+      subtitleFeed,
     }),
     [
       isAvailable,
@@ -468,6 +658,16 @@ export function AudioEngineProvider({
       updateAudioSettings,
       playFlashlightToggleCue,
       playCollectibleSfx,
+      playElevatorCue,
+      stopElevatorCues,
+      clearPendingElevatorCues,
+      pauseElevatorAudio,
+      resumeElevatorAudio,
+      emitAudioSubtitle,
+      clearAudioSubtitles,
+      subscribeSubtitles,
+      subscribeSubtitleClear,
+      subtitleFeed,
     ]
   );
 

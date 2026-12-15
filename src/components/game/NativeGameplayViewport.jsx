@@ -75,6 +75,8 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     hasWon = false,
     skipSpawnSequence = false,
     skipExtractionSequence = false,
+    levelTransitionState = null,
+    arrivalState = null,
     externalTouchCoordinator = false,
     onLookRegionLayout = null,
     onStaminaChange = null,
@@ -94,6 +96,8 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     onSpawnSequenceChange = null,
     onExtractionSequenceChange = null,
     onExtractionComplete = null,
+    onElevatorAudioEvent = null,
+    onMazeSwapped = null,
     onReady = null,
     onMovementBridgeReady = null,
     onContextLost = null,
@@ -154,6 +158,8 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   });
   const skipSpawnSequenceRef = useRef(Boolean(skipSpawnSequence));
   const skipExtractionSequenceRef = useRef(Boolean(skipExtractionSequence));
+  const levelTransitionStateRef = useRef(levelTransitionState);
+  const arrivalStateRef = useRef(arrivalState);
   const isGameOverRef = useRef(Boolean(isGameOver));
   const hasWonRef = useRef(Boolean(hasWon));
   const effectivePausedRef = useRef(Boolean(isPaused || !isAppActive));
@@ -185,6 +191,8 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   const onSpawnSequenceChangeRef = useRef(onSpawnSequenceChange);
   const onExtractionSequenceChangeRef = useRef(onExtractionSequenceChange);
   const onExtractionCompleteRef = useRef(onExtractionComplete);
+  const onElevatorAudioEventRef = useRef(onElevatorAudioEvent);
+  const onMazeSwappedRef = useRef(onMazeSwapped);
   const lookRegionBoundsRef = useRef(null);
   const gestureRef = useRef({
     activeTouchId: null,
@@ -201,6 +209,8 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   initialPersistenceSnapshotRef.current = initialPersistenceSnapshot;
   skipSpawnSequenceRef.current = Boolean(skipSpawnSequence);
   skipExtractionSequenceRef.current = Boolean(skipExtractionSequence);
+  levelTransitionStateRef.current = levelTransitionState;
+  arrivalStateRef.current = arrivalState;
   isGameOverRef.current = Boolean(isGameOver);
   hasWonRef.current = Boolean(hasWon);
   onReadyRef.current = onReady;
@@ -225,6 +235,8 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   onSpawnSequenceChangeRef.current = onSpawnSequenceChange;
   onExtractionSequenceChangeRef.current = onExtractionSequenceChange;
   onExtractionCompleteRef.current = onExtractionComplete;
+  onElevatorAudioEventRef.current = onElevatorAudioEvent;
+  onMazeSwappedRef.current = onMazeSwapped;
 
   const effectivePaused = Boolean(isPaused || !isAppActive);
   const interactionBlocked = Boolean(effectivePaused || isInteractionDisabled);
@@ -697,6 +709,31 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     return false;
   }, []);
 
+  const setLevelTransitionState = useCallback((nextState = null) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.setLevelTransitionState?.(nextState) ?? false;
+    }
+    return false;
+  }, []);
+
+  const setArrivalState = useCallback((nextState = null) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.setArrivalState?.(nextState) ?? false;
+    }
+    return false;
+  }, []);
+
+  const isSequenceProtected = useCallback(() => {
+    const activeSession = sessionRef.current;
+    return Boolean(
+      activeSession &&
+        !activeSession.isDisposed &&
+        activeSession.isSequenceProtected?.()
+    );
+  }, []);
+
   const movementBridge = useMemo(
     () => ({
       setMovementInput,
@@ -741,10 +778,13 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       triggerEchoPulse,
       isSpawnSequenceActive,
       isExtractionSequenceActive,
+      isSequenceProtected,
       startSpawnSequence,
       cancelSpawnSequence,
       startExtractionSequence,
       cancelExtractionSequence,
+      setLevelTransitionState,
+      setArrivalState,
       movementInputRef: activeMovementInputRef,
     }),
     [
@@ -789,10 +829,13 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       triggerEchoPulse,
       isSpawnSequenceActive,
       isExtractionSequenceActive,
+      isSequenceProtected,
       startSpawnSequence,
       cancelSpawnSequence,
       startExtractionSequence,
       cancelExtractionSequence,
+      setLevelTransitionState,
+      setArrivalState,
       activeMovementInputRef,
     ]
   );
@@ -1060,6 +1103,14 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     });
   }, [hasWon, isGameOver]);
 
+  // Keep inter-level elevator transition & unified arrival state synchronized with session camera framing and protection locks.
+  useEffect(() => {
+    const session = sessionRef.current;
+    if (!session || session.isDisposed) return;
+    session.setLevelTransitionState?.(levelTransitionState);
+    session.setArrivalState?.(arrivalState);
+  }, [arrivalState, levelTransitionState]);
+
   const reportViewportFailure = useCallback((error, fallbackMessage) => {
     if (!isMountedRef.current) return;
     const message =
@@ -1125,8 +1176,13 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
           hasWon: hasWonRef.current,
           initialSnapshot: persistedStateRef.current,
           movementInputRef: movementInputRefHandle.current,
-          skipSpawnSequence: skipSpawnSequenceRef.current,
+          skipSpawnSequence: Boolean(
+            skipSpawnSequenceRef.current ||
+              levelTransitionStateRef.current?.active
+          ),
           skipExtractionSequence: skipExtractionSequenceRef.current,
+          levelTransitionState: levelTransitionStateRef.current,
+          arrivalState: arrivalStateRef.current,
           renderConfig: {
             qualityPreset: currentConfig.presetId,
             antialias: currentConfig.renderer.antialias,
@@ -1272,6 +1328,14 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
               onExtractionCompleteRef.current(completionState);
             }
           },
+          onElevatorAudioEvent: (audioEvent) => {
+            if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
+              return;
+            }
+            if (typeof onElevatorAudioEventRef.current === 'function') {
+              onElevatorAudioEventRef.current(audioEvent);
+            }
+          },
           onFirstFrame: () => {
             if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
               return;
@@ -1300,6 +1364,13 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
         if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
           session.dispose();
           return;
+        }
+
+        if (levelTransitionStateRef.current) {
+          session.setLevelTransitionState?.(levelTransitionStateRef.current);
+        }
+        if (arrivalStateRef.current) {
+          session.setArrivalState?.(arrivalStateRef.current);
         }
 
         sessionRef.current = session;
@@ -1346,6 +1417,14 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
                 persistedStateRef.current =
                   initialPersistenceSnapshotRef.current || null;
                 sessionSyncedGameplayRef.current = session;
+                onMazeSwappedRef.current?.({
+                  maze: latestSceneData?.maze || null,
+                  runId: latestRunId,
+                  level:
+                    latestSceneData?.metadata?.level ??
+                    latestSceneData?.maze?.level ??
+                    null,
+                });
               }
             } else if (
               sessionSyncedGameplayRef.current !== session &&
@@ -1388,6 +1467,45 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     },
     [disposeActiveSession, handleContextLost, reportViewportFailure]
   );
+
+  // Sync inter-level elevator transition & unified arrival state into the persistent
+  // session BEFORE any setMaze swap runs in the same commit.
+  useEffect(() => {
+    const session = sessionRef.current;
+    if (!session || session.isDisposed) return;
+    if (levelTransitionState) {
+      session.setLevelTransitionState?.(levelTransitionState);
+    } else {
+      session.setLevelTransitionState?.({ active: false });
+    }
+  }, [
+    levelTransitionState,
+    levelTransitionState?.active,
+    levelTransitionState?.phase,
+    levelTransitionState?.transitionId,
+    levelTransitionState?.fromLevel,
+    levelTransitionState?.toLevel,
+    levelTransitionState?.doorsOpenDurationMs,
+    levelTransitionState?.travelDurationMs,
+    levelTransitionState?.cancelled,
+  ]);
+
+  useEffect(() => {
+    const session = sessionRef.current;
+    if (!session || session.isDisposed) return;
+    if (arrivalState) {
+      session.setArrivalState?.(arrivalState);
+    } else {
+      session.setArrivalState?.({ active: false });
+    }
+  }, [
+    arrivalState,
+    arrivalState?.active,
+    arrivalState?.phase,
+    arrivalState?.entryPath,
+    arrivalState?.level,
+    arrivalState?.runId,
+  ]);
 
   // Swap maze/level non-destructively inside the existing persistent EGL/Three.js session
   // whenever activeMazeSceneData or runId advances after initial scene build.
@@ -1437,6 +1555,14 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       } else {
         session.resume();
       }
+      onMazeSwappedRef.current?.({
+        maze: activeMazeSceneData?.maze || null,
+        runId,
+        level:
+          activeMazeSceneData?.metadata?.level ??
+          activeMazeSceneData?.maze?.level ??
+          null,
+      });
     }
   }, [activeMazeSceneData, resetCameraGesture, resetMovementInput, runId]);
 

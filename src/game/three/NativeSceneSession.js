@@ -92,6 +92,12 @@ import {
   EXTRACTION_SEQUENCE_STAGES,
   SPAWN_SEQUENCE_STAGES,
 } from '../engine/spawnSequenceStages';
+import {
+  ELEVATOR_TRANSITION_PHASES,
+  easeElevatorDoorProgress,
+} from '../engine/elevatorLevelTransition';
+import { computeInterLevelArrivalCameraPose } from '../engine/levelArrivalSequence';
+import { ELEVATOR_AUDIO_CUES } from '../audio/ElevatorAudioController';
 import { ElevatorExitSequence } from '../sequences/ElevatorExitSequence';
 import { ElevatorExtractionSequence } from '../sequences/ElevatorExtractionSequence';
 
@@ -243,6 +249,10 @@ export class NativeSceneSession {
       typeof options.onExtractionComplete === 'function'
         ? options.onExtractionComplete
         : null;
+    this._onElevatorAudioEvent =
+      typeof options.onElevatorAudioEvent === 'function'
+        ? options.onElevatorAudioEvent
+        : null;
     this._onContextLost =
       typeof options.onContextLost === 'function' ? options.onContextLost : null;
     this._onError =
@@ -264,6 +274,41 @@ export class NativeSceneSession {
     this._shaftDarknessApplied = false;
     this._isSwappingMaze = false;
     this._activeSeqYaw = null;
+
+    this._elevatorSeqInstanceToken = 0;
+    this._startDescentCueFired = false;
+    this._startImpactCueFired = false;
+    this._pendingClearedThisSpawn = false;
+    this._extractionDoorsCloseCueFired = false;
+    this._extractionLockPauseCueFired = false;
+    this._extractionDepartCueFired = false;
+
+    this._levelTransitionState = {
+      active: false,
+      phase: ELEVATOR_TRANSITION_PHASES.IDLE,
+      doorProgress: 0,
+      doorsOpenDurationMs: 560,
+      openingElapsedMs: 0,
+      fromLevel: 1,
+      toLevel: 2,
+      transitionId: 0,
+    };
+    this._arrivalState = {
+      active: false,
+      phase: 'idle',
+      entryPath: null,
+      level: 1,
+      runId: null,
+    };
+    this._interLevelArrivalPoseScratch = {
+      active: false,
+      backOffset: 0,
+      eyeOffsetY: 0,
+      pitchOffset: 0,
+      followDistanceCap: null,
+      shoulderWeight: 1,
+      handoffProgress: 1,
+    };
 
     this.isDisposed = false;
     this._initialized = false;
@@ -847,6 +892,7 @@ export class NativeSceneSession {
     if (
       !this._skipSpawnSequence &&
       !hasRestoredSnapshot &&
+      !this._levelTransitionState?.active &&
       !this._isGameOver &&
       !this._hasWon &&
       maze?.start
@@ -1044,7 +1090,7 @@ export class NativeSceneSession {
     if (this.cameraRig.isTransitioning()) {
       return false;
     }
-    if (this.isSpawnSequenceActive() || this.isExtractionSequenceActive()) {
+    if (this.isSequenceProtected()) {
       return false;
     }
     if (
@@ -1247,8 +1293,7 @@ export class NativeSceneSession {
 
   _isMovementLocked() {
     return Boolean(
-      this.isSpawnSequenceActive() ||
-        this.isExtractionSequenceActive() ||
+      this.isSequenceProtected() ||
         (this._hidingInteraction?.active &&
           this._hidingInteraction.lockMovement) ||
         (this._hazardInteraction?.active &&
@@ -1267,6 +1312,220 @@ export class NativeSceneSession {
   // =========================================================================
   // Scripted Elevator Sequences (Starting Lift & Extraction Lift) + Shaft
   // =========================================================================
+
+  _emitElevatorAudioEvent(payload) {
+    if (this.isDisposed || !this._onElevatorAudioEvent || !payload) return;
+    try {
+      this._onElevatorAudioEvent(payload);
+    } catch {
+      // Isolate audio listener errors from simulation loop.
+    }
+  }
+
+  isLevelTransitionActive() {
+    return Boolean(!this.isDisposed && this._levelTransitionState?.active);
+  }
+
+  getLevelTransitionState() {
+    return { ...this._levelTransitionState };
+  }
+
+  isArrivalActive() {
+    return Boolean(!this.isDisposed && this._arrivalState?.active);
+  }
+
+  getArrivalState() {
+    return { ...this._arrivalState };
+  }
+
+  isSequenceProtected() {
+    return Boolean(
+      !this.isDisposed &&
+        (this.isSpawnSequenceActive() ||
+          this.isExtractionSequenceActive() ||
+          this.isLevelTransitionActive() ||
+          this.isArrivalActive() ||
+          this._arrivalInteraction?.active)
+    );
+  }
+
+  _syncArrivalCameraPose() {
+    if (this.isDisposed || !this.cameraRig || this.cameraRig.isDisposed) {
+      return;
+    }
+    const lt = this._levelTransitionState;
+    if (
+      lt?.active &&
+      (lt.phase === ELEVATOR_TRANSITION_PHASES.TRAVELING ||
+        lt.phase === ELEVATOR_TRANSITION_PHASES.OPENING_DOORS)
+    ) {
+      const pose = computeInterLevelArrivalCameraPose({
+        active: true,
+        phase: lt.phase,
+        doorProgress: lt.doorProgress,
+        reducedMotion: Boolean(this._renderConfig.reducedMotion),
+        target: this._interLevelArrivalPoseScratch,
+      });
+      if (pose.active) {
+        this.cameraRig.setArrivalCameraPose?.(pose);
+      } else {
+        this.cameraRig.clearArrivalCameraPose?.();
+      }
+      this.mazeController?.setStartElevatorSequenceState?.({
+        stage: SPAWN_SEQUENCE_STAGES.IDLE,
+        elevatorY: 0,
+        vibrationY: 0,
+        reducedMotion: Boolean(this._renderConfig.reducedMotion),
+      });
+    } else if (!this._arrivalInteraction?.active) {
+      this.cameraRig.clearArrivalCameraPose?.();
+    }
+  }
+
+  setLevelTransitionState(nextState = null) {
+    if (this.isDisposed) return false;
+    const prevActive = Boolean(this._levelTransitionState.active);
+    const prevPhase = this._levelTransitionState.phase;
+
+    const nextActive = Boolean(nextState?.active);
+    const nextPhase = nextActive
+      ? nextState?.phase || ELEVATOR_TRANSITION_PHASES.CLOSING_DOORS
+      : ELEVATOR_TRANSITION_PHASES.IDLE;
+    const nextTransitionId = Number.isFinite(Number(nextState?.transitionId))
+      ? Number(nextState.transitionId)
+      : this._levelTransitionState.transitionId;
+
+    this._levelTransitionState.active = nextActive;
+    this._levelTransitionState.phase = nextPhase;
+    this._levelTransitionState.transitionId = nextTransitionId;
+    if (Number.isFinite(Number(nextState?.fromLevel))) {
+      this._levelTransitionState.fromLevel = Number(nextState.fromLevel);
+    }
+    if (Number.isFinite(Number(nextState?.toLevel))) {
+      this._levelTransitionState.toLevel = Number(nextState.toLevel);
+    }
+    if (Number.isFinite(Number(nextState?.doorsOpenDurationMs))) {
+      this._levelTransitionState.doorsOpenDurationMs = Math.max(
+        16,
+        Number(nextState.doorsOpenDurationMs)
+      );
+    }
+
+    if (nextPhase !== prevPhase) {
+      if (nextPhase === ELEVATOR_TRANSITION_PHASES.OPENING_DOORS) {
+        this._levelTransitionState.openingElapsedMs = 0;
+        this._levelTransitionState.doorProgress = 1;
+      } else if (nextPhase === ELEVATOR_TRANSITION_PHASES.TRAVELING) {
+        this._levelTransitionState.doorProgress = 1;
+      } else if (nextPhase === ELEVATOR_TRANSITION_PHASES.CLOSING_DOORS) {
+        this._levelTransitionState.doorProgress = 0;
+      } else {
+        this._levelTransitionState.doorProgress = 0;
+        this._levelTransitionState.openingElapsedMs = 0;
+      }
+    } else if (Number.isFinite(Number(nextState?.doorProgress))) {
+      this._levelTransitionState.doorProgress = clamp(
+        Number(nextState.doorProgress),
+        0,
+        1
+      );
+    }
+
+    if (nextActive) {
+      if (this._hidingInteraction?.active) {
+        this.clearHidingState();
+      }
+      if (this._hazardInteraction?.active) {
+        this.clearHazardInteractionState();
+      }
+      this.resetMovementInput();
+      this.setWeaponAiming(false);
+      this._enforceWeaponRestrictions(FLARE_FEEDBACK_TYPES.BLOCKED_HAZARD);
+    }
+
+    if (nextPhase !== prevPhase) {
+      if (nextPhase === ELEVATOR_TRANSITION_PHASES.CLOSING_DOORS) {
+        this._emitElevatorAudioEvent({
+          action: 'play',
+          cue: ELEVATOR_AUDIO_CUES.EXTRACTION_DOORS_CLOSE,
+          sequenceToken: `level:${nextTransitionId}:close`,
+        });
+      } else if (nextPhase === ELEVATOR_TRANSITION_PHASES.TRAVELING) {
+        const rawSec = Number.isFinite(Number(nextState?.travelDurationSec))
+          ? Number(nextState.travelDurationSec)
+          : (Number(nextState?.travelDurationMs) || 680) / 1000;
+        this._emitElevatorAudioEvent({
+          action: 'play',
+          cue: ELEVATOR_AUDIO_CUES.START_ELEVATOR_DESCENT,
+          durationSec: Math.max(0.35, rawSec),
+          sequenceToken: `level:${nextTransitionId}:travel`,
+        });
+      } else if (nextPhase === ELEVATOR_TRANSITION_PHASES.OPENING_DOORS) {
+        this._emitElevatorAudioEvent({
+          action: 'play',
+          cue: ELEVATOR_AUDIO_CUES.START_ELEVATOR_IMPACT,
+          sequenceToken: `level:${nextTransitionId}:open`,
+        });
+      } else if (nextPhase === ELEVATOR_TRANSITION_PHASES.IDLE) {
+        if (nextState?.cancelled) {
+          this._emitElevatorAudioEvent({ action: 'stop', immediate: true });
+        } else {
+          this._emitElevatorAudioEvent({ action: 'clear_pending' });
+        }
+      }
+    }
+
+    this._syncMovementLockToController();
+    this._syncArrivalCameraPose();
+    if (this._initialized) {
+      this._applyPresentationAndWeaponSync(0, null);
+      this.cameraRig?.update?.(0, { immediate: !nextActive });
+      if (!nextActive) {
+        this._flushQueuedCameraMode();
+      }
+      this._publishWeaponHud(true);
+    }
+
+    if (nextActive !== prevActive || nextPhase !== prevPhase) {
+      this._publishSpecialCameraState(true);
+    }
+    return true;
+  }
+
+  setArrivalState(nextState = null) {
+    if (this.isDisposed) return false;
+    const prevActive = Boolean(this._arrivalState.active);
+    const prevPhase = this._arrivalState.phase;
+
+    const nextActive = Boolean(nextState?.active);
+    const nextPhase = nextActive ? nextState?.phase || 'preparing' : 'idle';
+
+    this._arrivalState.active = nextActive;
+    this._arrivalState.phase = nextPhase;
+    this._arrivalState.entryPath = nextState?.entryPath ?? null;
+    if (Number.isFinite(Number(nextState?.level))) {
+      this._arrivalState.level = Number(nextState.level);
+    }
+    if (nextState?.runId !== undefined) {
+      this._arrivalState.runId = nextState.runId;
+    }
+
+    if (nextActive) {
+      this.resetMovementInput();
+      this.setWeaponAiming(false);
+      this._enforceWeaponRestrictions(FLARE_FEEDBACK_TYPES.BLOCKED_HAZARD);
+    }
+
+    this._syncMovementLockToController();
+    if (this._initialized && !nextActive && prevActive) {
+      this._flushQueuedCameraMode();
+      this._publishWeaponHud(true);
+    }
+    if (nextActive !== prevActive || nextPhase !== prevPhase) {
+      this._publishSpecialCameraState(true);
+    }
+    return true;
+  }
 
   isSpawnSequenceActive() {
     return Boolean(!this.isDisposed && this._elevatorExitSequence?.isActive?.());
@@ -1348,6 +1607,10 @@ export class NativeSceneSession {
 
     const seqState = this._elevatorExitSequence.getState();
     this._activeSeqYaw = seqState.yaw;
+    this._elevatorSeqInstanceToken += 1;
+    this._startDescentCueFired = false;
+    this._startImpactCueFired = false;
+    this._pendingClearedThisSpawn = false;
 
     this.resetMovementInput();
     this.playerController?.setIgnorePropColliders?.(false);
@@ -1427,6 +1690,7 @@ export class NativeSceneSession {
       this._publishWeaponHud(true);
       this._publishSpecialCameraState(true);
       if (!options?.silent) {
+        this._emitElevatorAudioEvent({ action: 'stop', immediate: true });
         this._emitSpawnSequenceChange(true);
       }
     }
@@ -1524,6 +1788,10 @@ export class NativeSceneSession {
     this._extractionCompleteEmitted = false;
     const extState = this._elevatorExtractionSequence.getState();
     this._activeSeqYaw = extState.yaw;
+    this._elevatorSeqInstanceToken += 1;
+    this._extractionDoorsCloseCueFired = false;
+    this._extractionLockPauseCueFired = false;
+    this._extractionDepartCueFired = false;
 
     this.resetMovementInput();
     this.setWeaponAiming(false);
@@ -1598,6 +1866,7 @@ export class NativeSceneSession {
       this._publishWeaponHud(true);
       this._publishSpecialCameraState(true);
       if (!options?.silent) {
+        this._emitElevatorAudioEvent({ action: 'stop', immediate: true });
         this._emitExtractionSequenceChange(true);
       }
     }
@@ -1892,7 +2161,11 @@ export class NativeSceneSession {
       ),
       isHazardActive: Boolean(this._hazardInteraction?.active),
       hazardKind: this._hazardInteraction?.kind ?? null,
-      isArrivalActive: Boolean(this._arrivalInteraction?.active),
+      isArrivalActive: Boolean(
+        this._arrivalInteraction?.active || this._arrivalState?.active
+      ),
+      isLevelTransitionActive: this.isLevelTransitionActive(),
+      sequenceProtected: this.isSequenceProtected(),
       movementLocked: this._isMovementLocked(),
       weaponBlockedReason: this._getWeaponBlockReason(),
       canSwitchCameraMode: this.canSwitchCameraMode(),
@@ -1920,11 +2193,14 @@ export class NativeSceneSession {
       !this._stealthState &&
       !this._hidingInteraction?.active &&
       !this._hazardInteraction?.active &&
-      !this._arrivalInteraction?.active
+      !this._arrivalInteraction?.active &&
+      !this._arrivalState?.active &&
+      !this._levelTransitionState?.active
     ) {
       const movementLocked = this._isMovementLocked();
       const weaponBlockedReason = this._getWeaponBlockReason();
       const canSwitchCameraMode = this.canSwitchCameraMode();
+      const sequenceProtected = this.isSequenceProtected();
       if (
         prev.isHiding === false &&
         prev.hidingSpotType === null &&
@@ -1934,6 +2210,8 @@ export class NativeSceneSession {
         prev.isHazardActive === false &&
         prev.hazardKind === null &&
         prev.isArrivalActive === false &&
+        prev.isLevelTransitionActive === false &&
+        prev.sequenceProtected === sequenceProtected &&
         prev.movementLocked === movementLocked &&
         prev.weaponBlockedReason === weaponBlockedReason &&
         prev.canSwitchCameraMode === canSwitchCameraMode &&
@@ -1962,6 +2240,8 @@ export class NativeSceneSession {
       prev.isHazardActive !== next.isHazardActive ||
       prev.hazardKind !== next.hazardKind ||
       prev.isArrivalActive !== next.isArrivalActive ||
+      prev.isLevelTransitionActive !== next.isLevelTransitionActive ||
+      prev.sequenceProtected !== next.sequenceProtected ||
       prev.movementLocked !== next.movementLocked ||
       prev.weaponBlockedReason !== next.weaponBlockedReason ||
       prev.canSwitchCameraMode !== next.canSwitchCameraMode ||
@@ -2285,7 +2565,7 @@ export class NativeSceneSession {
   // =========================================================================
 
   _getWeaponBlockReason() {
-    if (this.isSpawnSequenceActive() || this.isExtractionSequenceActive()) {
+    if (this.isSequenceProtected()) {
       return FLARE_FEEDBACK_TYPES.BLOCKED_HAZARD;
     }
     if (
@@ -4236,8 +4516,13 @@ export class NativeSceneSession {
       this._flashlightActive = false;
     }
     if (this._isGameOver || this._hasWon) {
-      this.cancelSpawnSequence();
-      this.cancelExtractionSequence();
+      this.cancelSpawnSequence({ silent: true });
+      this.cancelExtractionSequence({ silent: true });
+      if (this._isGameOver) {
+        this._emitElevatorAudioEvent({ action: 'stop', immediate: true });
+      } else {
+        this._emitElevatorAudioEvent({ action: 'clear_pending' });
+      }
       this.playerController?.setIgnorePropColliders?.(false);
       this._syncMovementLockToController();
       this.resetMovementInput();
@@ -4560,11 +4845,7 @@ export class NativeSceneSession {
       moveResult?.position ||
       this.playerController?.getPosition?.(this._currPlayerPosScratch) ||
       null;
-    const sequenceProtected = Boolean(
-      this.isSpawnSequenceActive() ||
-        this.isExtractionSequenceActive() ||
-        this._arrivalInteraction?.active
-    );
+    const sequenceProtected = this.isSequenceProtected();
     const canEvaluateGameplay = Boolean(
       !this._paused &&
         !this._isGameOver &&
@@ -4855,8 +5136,39 @@ export class NativeSceneSession {
         reducedMotion,
       });
 
+      if (
+        seqState.stage === SPAWN_SEQUENCE_STAGES.ELEVATOR_DESCEND &&
+        !this._startDescentCueFired
+      ) {
+        this._startDescentCueFired = true;
+        this._emitElevatorAudioEvent({
+          action: 'play',
+          cue: ELEVATOR_AUDIO_CUES.START_ELEVATOR_DESCENT,
+          durationSec: this._elevatorExitSequence._descentDuration || 1.45,
+          sequenceToken: `spawn:${this._elevatorSeqInstanceToken}:descend`,
+        });
+      }
+
       if (seqState.impactTriggered) {
         this.mazeController?.triggerLandingDust?.(seqState.x, seqState.y, seqState.z);
+        if (!this._startImpactCueFired) {
+          this._startImpactCueFired = true;
+          this._emitElevatorAudioEvent({
+            action: 'play',
+            cue: ELEVATOR_AUDIO_CUES.START_ELEVATOR_IMPACT,
+            sequenceToken: `spawn:${this._elevatorSeqInstanceToken}:impact`,
+          });
+        }
+      }
+
+      if (
+        !this._pendingClearedThisSpawn &&
+        seqState.stage !== SPAWN_SEQUENCE_STAGES.ELEVATOR_DESCEND &&
+        seqState.stage !== SPAWN_SEQUENCE_STAGES.ELEVATOR_IMPACT &&
+        seqState.stage !== SPAWN_SEQUENCE_STAGES.ELEVATOR_SETTLE
+      ) {
+        this._pendingClearedThisSpawn = true;
+        this._emitElevatorAudioEvent({ action: 'clear_pending' });
       }
 
       this._activeSeqYaw = seqState.yaw;
@@ -4909,6 +5221,10 @@ export class NativeSceneSession {
       if (seqState.completed) {
         spawnActive = false;
         this._activeSeqYaw = null;
+        if (!this._pendingClearedThisSpawn) {
+          this._pendingClearedThisSpawn = true;
+          this._emitElevatorAudioEvent({ action: 'clear_pending' });
+        }
         if (this.cameraRig && !this.cameraRig.isDisposed) {
           this.cameraRig.setShakePitch?.(0);
           this.cameraRig.setShakeRoll?.(0);
@@ -4985,6 +5301,42 @@ export class NativeSceneSession {
         reducedMotion,
       });
 
+      if (
+        extState.stage === EXTRACTION_SEQUENCE_STAGES.DOORS_CLOSING &&
+        !this._extractionDoorsCloseCueFired
+      ) {
+        this._extractionDoorsCloseCueFired = true;
+        this._emitElevatorAudioEvent({
+          action: 'play',
+          cue: ELEVATOR_AUDIO_CUES.EXTRACTION_DOORS_CLOSE,
+          sequenceToken: `ext:${this._elevatorSeqInstanceToken}:close`,
+        });
+      }
+      if (
+        extState.stage === EXTRACTION_SEQUENCE_STAGES.DEPARTURE_PAUSE &&
+        !this._extractionLockPauseCueFired
+      ) {
+        this._extractionLockPauseCueFired = true;
+        this._emitElevatorAudioEvent({
+          action: 'play',
+          cue: ELEVATOR_AUDIO_CUES.EXTRACTION_LOCK_PAUSE,
+          sequenceToken: `ext:${this._elevatorSeqInstanceToken}:lock`,
+        });
+      }
+      if (
+        (extState.stage === EXTRACTION_SEQUENCE_STAGES.DEPARTING ||
+          extState.stage === EXTRACTION_SEQUENCE_STAGES.COMPLETED) &&
+        !this._extractionDepartCueFired
+      ) {
+        this._extractionDepartCueFired = true;
+        this._emitElevatorAudioEvent({
+          action: 'play',
+          cue: ELEVATOR_AUDIO_CUES.EXTRACTION_DEPART,
+          durationSec: this._elevatorExtractionSequence._departDuration || 2.35,
+          sequenceToken: `ext:${this._elevatorSeqInstanceToken}:depart`,
+        });
+      }
+
       extractionAltitudeY = extState.elevatorY || 0;
       extractionDepartProgress = extState.departureProgress || 0;
 
@@ -5014,6 +5366,25 @@ export class NativeSceneSession {
         this._emitExtractionSequenceChange(false);
       }
     } else {
+      if (
+        this._levelTransitionState.active &&
+        this._levelTransitionState.phase ===
+          ELEVATOR_TRANSITION_PHASES.OPENING_DOORS
+      ) {
+        this._levelTransitionState.openingElapsedMs += dt * 1000;
+        const openDur = Math.max(
+          16,
+          this._levelTransitionState.doorsOpenDurationMs || 560
+        );
+        const u = clamp(
+          this._levelTransitionState.openingElapsedMs / openDur,
+          0,
+          1
+        );
+        this._levelTransitionState.doorProgress = 1 - easeElevatorDoorProgress(u);
+        this._syncArrivalCameraPose();
+      }
+
       const input = this._readEffectiveMovementInput();
       const basis = this.cameraRig.getMovementBasis(this._movementBasisScratch);
       this._playerUpdateOptionsScratch.movementLocked = this._isMovementLocked();
@@ -5287,6 +5658,12 @@ export class NativeSceneSession {
         this._applyingVisualConfig = false;
       }
 
+      if (this.isSpawnSequenceActive() || this.isExtractionSequenceActive()) {
+        this._emitElevatorAudioEvent('stop', {
+          immediate: true,
+          reason: 'setMaze',
+        });
+      }
       this.cancelSpawnSequence({ silent: true });
       this.cancelExtractionSequence({ silent: true });
       this._restoreBaselineShaftLighting();
@@ -5522,6 +5899,7 @@ export class NativeSceneSession {
         if (
           !this._skipSpawnSequence &&
           !options?.skipSpawnSequence &&
+          !this._levelTransitionState.active &&
           !hasRestoredPlayer &&
           !this._isGameOver &&
           !this._hasWon &&
@@ -5529,6 +5907,11 @@ export class NativeSceneSession {
         ) {
           this.startSpawnSequence({ resetCamera: true, forceNotify: true });
         } else {
+          if (this._levelTransitionState.active) {
+            this._syncArrivalCameraPose();
+            this.cameraRig?.update?.(0, { immediate: true });
+            this._applyPresentationAndWeaponSync(0, null);
+          }
           this._emitSpawnSequenceChange(true);
         }
         this._emitExtractionSequenceChange(true);
@@ -6021,6 +6404,7 @@ export class NativeSceneSession {
     this._onSpawnSequenceChange = null;
     this._onExtractionSequenceChange = null;
     this._onExtractionComplete = null;
+    this._onElevatorAudioEvent = null;
     this._pendingExtractionCell = null;
     this._initialGameplayStateToSync = null;
     this._onFirstFrame = null;
