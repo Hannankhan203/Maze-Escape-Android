@@ -78,6 +78,18 @@ import {
   updateStartElevatorScenery,
   warmElevatorTextureSetAsync,
 } from './buildElevatorScenery';
+import {
+  buildElevatorShafts,
+  disposeElevatorShafts,
+  getShaftPlaqueAtlasTexture,
+  getWireRopeTextureSet,
+  isElevatorShaftPresetCached,
+  pruneUnusedElevatorShaftPools,
+  syncElevatorShaftsLighting,
+  syncElevatorShaftsQuality,
+  syncExtractionShaftState,
+  warmElevatorShaftPools,
+} from './buildElevatorShafts';
 import { CollectibleManager } from './CollectibleManager';
 import { applyHighContrastToScene } from './highContrastOutlines';
 import {
@@ -330,6 +342,7 @@ export function areMazeScenePresetTexturesCached(
   return Boolean(
     isMazeSurfacePresetCached(presetId) &&
       isElevatorSceneryPresetCached(presetId) &&
+      isElevatorShaftPresetCached(presetId) &&
       isCeilingVentPresetCached(presetId) &&
       isEnvironmentalPropPresetCached(presetId) &&
       isPlayerTexturePresetCached(presetId)
@@ -373,6 +386,9 @@ export async function prepareMazeScenePresetResourcesAsync(
     budgetMs,
   });
   if (!elevBundle || isCancelled()) return false;
+
+  if (isCancelled()) return false;
+  warmElevatorShaftPools(presetId);
 
   if (isCancelled()) return false;
   const ventBundle = await warmGalvanizedMetalTextureSetAsync(presetId, {
@@ -466,6 +482,14 @@ function disposePartialSceneSubsystems(parts, scene) {
     }
     parts.environmentalPropsGroup = null;
   }
+  if (parts.elevatorShaftsGroup) {
+    try {
+      disposeElevatorShafts(parts.elevatorShaftsGroup);
+    } catch {
+      // Ignore partial teardown errors.
+    }
+    parts.elevatorShaftsGroup = null;
+  }
   if (parts.elevatorSceneryGroup) {
     try {
       disposeElevatorScenery(parts.elevatorSceneryGroup);
@@ -522,6 +546,7 @@ function createMazeSceneController({
       Array.isArray(initialMaze.keycards) &&
       initialMaze.keycards.length > 0
   );
+  let currentExtractionStage = 'idle';
 
   const playerAnimator = parts.playerGroup
     ? new PlayerAnimator(parts.playerGroup, {
@@ -907,6 +932,9 @@ function createMazeSceneController({
       if (parts.elevatorSceneryGroup) {
         syncElevatorSceneryQuality(parts.elevatorSceneryGroup, nextPreset);
       }
+      if (parts.elevatorShaftsGroup) {
+        syncElevatorShaftsQuality(parts.elevatorShaftsGroup, nextPreset);
+      }
       if (parts.environmentalPropsGroup) {
         syncEnvironmentalPropsQuality(parts.environmentalPropsGroup, nextPreset);
       }
@@ -929,6 +957,7 @@ function createMazeSceneController({
       pruneUnusedMazeSurfacePools(nextPreset, pruneOptions);
       pruneUnusedCeilingVentPools(nextPreset, pruneOptions);
       pruneUnusedElevatorSceneryPools(nextPreset, pruneOptions);
+      pruneUnusedElevatorShaftPools(nextPreset, pruneOptions);
       pruneUnusedEnvironmentalPropPools(nextPreset, pruneOptions);
       pruneUnusedHazardDecoyPools(nextPreset, pruneOptions);
       pruneUnusedStructuralDeteriorationPools(nextPreset, pruneOptions);
@@ -962,6 +991,19 @@ function createMazeSceneController({
       });
       setElevatorExitLockedState(parts.elevatorSceneryGroup, currentExitLocked, {
         highContrast: activeConfig.highContrast,
+      });
+    }
+    if (parts.elevatorShaftsGroup) {
+      syncExtractionShaftState(parts.elevatorShaftsGroup, {
+        isExitLocked: currentExitLocked,
+        stage: currentExtractionStage,
+        highContrast: activeConfig.highContrast,
+        reducedMotion: Boolean(activeConfig?.reducedMotion),
+      });
+      syncElevatorShaftsLighting(parts.elevatorShaftsGroup, 0, {
+        reducedMotion: Boolean(activeConfig?.reducedMotion),
+        highContrast: activeConfig.highContrast,
+        paused: false,
       });
     }
 
@@ -1013,12 +1055,26 @@ function createMazeSceneController({
     reducedMotion: false,
     paused: false,
   };
+  const elevatorShaftLightingStepOptions = {
+    reducedMotion: false,
+    highContrast: false,
+    paused: false,
+    lightScale: 1,
+  };
+  const elevatorShaftExtractionStepOptions = {
+    isExitLocked: currentExitLocked,
+    stage: currentExtractionStage,
+    highContrast: false,
+    reducedMotion: false,
+    elapsedSec: 0,
+  };
 
   return {
     root,
     mazeGroup: parts.mazeGroup,
     environmentGroup: parts.environmentGroup,
     elevatorSceneryGroup: parts.elevatorSceneryGroup,
+    elevatorShaftsGroup: parts.elevatorShaftsGroup,
     environmentalPropsGroup: parts.environmentalPropsGroup,
     hazardDecoysGroup: parts.hazardDecoysGroup,
     environmentalFurnitureController,
@@ -1074,6 +1130,14 @@ function createMazeSceneController({
             { highContrast: activeConfig.highContrast }
           );
         }
+        if (parts.elevatorShaftsGroup) {
+          syncExtractionShaftState(parts.elevatorShaftsGroup, {
+            isExitLocked: currentExitLocked,
+            stage: currentExtractionStage,
+            highContrast: activeConfig.highContrast,
+            reducedMotion: Boolean(activeConfig?.reducedMotion),
+          });
+        }
       }
     },
     setExitLockedState(locked) {
@@ -1085,6 +1149,14 @@ function createMazeSceneController({
           currentExitLocked,
           { highContrast: activeConfig.highContrast }
         );
+      }
+      if (parts.elevatorShaftsGroup) {
+        syncExtractionShaftState(parts.elevatorShaftsGroup, {
+          isExitLocked: currentExitLocked,
+          stage: currentExtractionStage,
+          highContrast: activeConfig.highContrast,
+          reducedMotion: Boolean(activeConfig?.reducedMotion),
+        });
       }
     },
     setStartElevatorSequenceState(seqState) {
@@ -1109,6 +1181,18 @@ function createMazeSceneController({
     },
     setExtractionElevatorSequenceState(seqState) {
       if (disposed || !parts.elevatorSceneryGroup) return false;
+      if (typeof seqState?.stage === 'string') {
+        currentExtractionStage = seqState.stage;
+      }
+      if (parts.elevatorShaftsGroup) {
+        syncExtractionShaftState(parts.elevatorShaftsGroup, {
+          isExitLocked: currentExitLocked,
+          stage: currentExtractionStage,
+          highContrast: activeConfig.highContrast,
+          reducedMotion: Boolean(activeConfig?.reducedMotion),
+          elapsedSec: seqState?.elapsedSec,
+        });
+      }
       return setExtractionElevatorSequenceState(parts.elevatorSceneryGroup, {
         ...(seqState || {}),
         reducedMotion: Boolean(activeConfig?.reducedMotion),
@@ -1174,6 +1258,11 @@ function createMazeSceneController({
         typeof getElevatorTextureSet === 'function'
       ) {
         addBundle(getElevatorTextureSet(resolvedPreset));
+      }
+      if (isElevatorShaftPresetCached(resolvedPreset)) {
+        addBundle(getWireRopeTextureSet(resolvedPreset));
+        addTex(getShaftPlaqueAtlasTexture('start', resolvedPreset));
+        addTex(getShaftPlaqueAtlasTexture('exit', resolvedPreset));
       }
       if (isCeilingVentPresetCached(resolvedPreset)) {
         addBundle(getGalvanizedMetalTextureSet(resolvedPreset));
@@ -1321,6 +1410,28 @@ function createMazeSceneController({
         stepElevatorLandingDustPool(parts.elevatorSceneryGroup, dt);
         updateStartElevatorScenery(parts.elevatorSceneryGroup, dt, elapsedSec);
         updateExtractionElevatorScenery(parts.elevatorSceneryGroup, dt, elapsedSec);
+      }
+
+      if (parts.elevatorShaftsGroup) {
+        elevatorShaftLightingStepOptions.reducedMotion = reducedMotion;
+        elevatorShaftLightingStepOptions.highContrast = highContrast;
+        elevatorShaftLightingStepOptions.paused = false;
+        elevatorShaftLightingStepOptions.lightScale = 1;
+        syncElevatorShaftsLighting(
+          parts.elevatorShaftsGroup,
+          elapsedSec,
+          elevatorShaftLightingStepOptions
+        );
+
+        elevatorShaftExtractionStepOptions.isExitLocked = currentExitLocked;
+        elevatorShaftExtractionStepOptions.stage = currentExtractionStage;
+        elevatorShaftExtractionStepOptions.highContrast = highContrast;
+        elevatorShaftExtractionStepOptions.reducedMotion = reducedMotion;
+        elevatorShaftExtractionStepOptions.elapsedSec = elapsedSec;
+        syncExtractionShaftState(
+          parts.elevatorShaftsGroup,
+          elevatorShaftExtractionStepOptions
+        );
       }
 
       if (
@@ -1495,6 +1606,7 @@ export function buildMazeScene(
     environmentGroup: null,
     mazeGroup: null,
     elevatorSceneryGroup: null,
+    elevatorShaftsGroup: null,
     environmentalPropsGroup: null,
     hazardDecoysGroup: null,
     ceilingVentsGroup: null,
@@ -1546,6 +1658,16 @@ export function buildMazeScene(
       });
       if (parts.elevatorSceneryGroup) {
         root.add(parts.elevatorSceneryGroup);
+      }
+      parts.elevatorShaftsGroup = buildElevatorShafts(maze, {
+        qualityPreset: activeQualityPreset,
+        shaftCutouts,
+        isExitLocked: initialLocked,
+        highContrast: activeConfig.highContrast,
+        reducedMotion: Boolean(activeConfig?.reducedMotion),
+      });
+      if (parts.elevatorShaftsGroup) {
+        root.add(parts.elevatorShaftsGroup);
       }
     }
 
@@ -1718,6 +1840,7 @@ export async function buildMazeSceneAsync(
     environmentGroup: null,
     mazeGroup: null,
     elevatorSceneryGroup: null,
+    elevatorShaftsGroup: null,
     environmentalPropsGroup: null,
     hazardDecoysGroup: null,
     ceilingVentsGroup: null,
@@ -1829,6 +1952,19 @@ export async function buildMazeSceneAsync(
       });
       if (parts.elevatorSceneryGroup) {
         root.add(parts.elevatorSceneryGroup);
+      }
+
+      if (!(await checkpoint())) return null;
+      warmElevatorShaftPools(activeQualityPreset);
+      parts.elevatorShaftsGroup = buildElevatorShafts(maze, {
+        qualityPreset: activeQualityPreset,
+        shaftCutouts,
+        isExitLocked: initialLocked,
+        highContrast: activeConfig.highContrast,
+        reducedMotion: Boolean(activeConfig?.reducedMotion),
+      });
+      if (parts.elevatorShaftsGroup) {
+        root.add(parts.elevatorShaftsGroup);
       }
     }
 
