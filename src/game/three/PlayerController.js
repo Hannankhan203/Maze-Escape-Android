@@ -204,6 +204,9 @@ export class PlayerController {
     this._ignorePropColliders = false;
     this._useElevatorFloorHeight =
       resolvedOptions.useElevatorFloorHeight !== false;
+    this._verticalGroundingSuppressed = Boolean(
+      resolvedOptions.suppressVerticalGrounding
+    );
     this._initialized = false;
     this._disposed = false;
 
@@ -313,6 +316,9 @@ export class PlayerController {
       }
       if (typeof options.useElevatorFloorHeight === 'boolean') {
         this._useElevatorFloorHeight = options.useElevatorFloorHeight;
+      }
+      if (typeof options.suppressVerticalGrounding === 'boolean') {
+        this._verticalGroundingSuppressed = options.suppressVerticalGrounding;
       }
       if (options.rotationMode !== undefined) {
         this._rotationMode = normalizeRotationMode(
@@ -474,13 +480,38 @@ export class PlayerController {
   setSceneryState(sceneryState, { syncFloorHeight = true } = {}) {
     if (this._disposed) return;
     this._sceneryState = sceneryState || null;
-    if (syncFloorHeight && this._useElevatorFloorHeight) {
+    if (
+      syncFloorHeight &&
+      this._useElevatorFloorHeight &&
+      !this._verticalGroundingSuppressed
+    ) {
       const floorY = this._resolveFloorHeightAt(this._position.x, this._position.z);
       this._position.y = floorY;
       if (this._playerGroup?.position) {
         this._playerGroup.position.y = floorY;
       }
     }
+  }
+
+  get isVerticalGroundingSuppressed() {
+    return this._verticalGroundingSuppressed;
+  }
+
+  setVerticalGroundingSuppressed(
+    suppressed,
+    { syncFloorHeight = true } = {}
+  ) {
+    if (this._disposed) return false;
+    const next = Boolean(suppressed);
+    this._verticalGroundingSuppressed = next;
+    if (!next && syncFloorHeight && this._useElevatorFloorHeight) {
+      const floorY = this._resolveFloorHeightAt(this._position.x, this._position.z);
+      this._position.y = floorY;
+      if (this._playerGroup?.position) {
+        this._playerGroup.position.y = floorY;
+      }
+    }
+    return this._verticalGroundingSuppressed;
   }
 
   setPropColliders(propColliders) {
@@ -503,8 +534,12 @@ export class PlayerController {
   }
 
   _resolveFloorHeightAt(x, z) {
-    if (!this._useElevatorFloorHeight || !this._sceneryState) {
-      return 0;
+    if (
+      !this._useElevatorFloorHeight ||
+      !this._sceneryState ||
+      this._verticalGroundingSuppressed
+    ) {
+      return this._verticalGroundingSuppressed ? this._position.y : 0;
     }
     return getElevatorFloorHeightAtWorld(x, z, this._sceneryState);
   }
@@ -864,9 +899,16 @@ export class PlayerController {
       if (moveRes.hasMidpoint) {
         this._hasMidPosition = true;
         this._midPositionScratch.x = moveRes.midX;
-        this._midPositionScratch.y = this._useElevatorFloorHeight && this._sceneryState
-          ? getElevatorFloorHeightAtWorld(moveRes.midX, moveRes.midZ, this._sceneryState)
-          : this._position.y;
+        this._midPositionScratch.y =
+          this._useElevatorFloorHeight &&
+          this._sceneryState &&
+          !this._verticalGroundingSuppressed
+            ? getElevatorFloorHeightAtWorld(
+                moveRes.midX,
+                moveRes.midZ,
+                this._sceneryState
+              )
+            : this._position.y;
         this._midPositionScratch.z = moveRes.midZ;
       }
     }
@@ -877,7 +919,11 @@ export class PlayerController {
 
     this._position.x = nextX;
     this._position.z = nextZ;
-    if (this._useElevatorFloorHeight && this._sceneryState) {
+    if (
+      this._useElevatorFloorHeight &&
+      this._sceneryState &&
+      !this._verticalGroundingSuppressed
+    ) {
       this._position.y = getElevatorFloorHeightAtWorld(
         nextX,
         nextZ,
@@ -1007,7 +1053,11 @@ export class PlayerController {
       this._position.z = safePos.z;
       const floorY = this._resolveFloorHeightAt(safePos.x, safePos.z);
       this._position.y =
-        this._useElevatorFloorHeight && this._sceneryState ? floorY : rawY;
+        this._useElevatorFloorHeight &&
+        this._sceneryState &&
+        !this._verticalGroundingSuppressed
+          ? floorY
+          : rawY;
     } else {
       this._position.x = rawX;
       this._position.y = rawY;
@@ -1078,6 +1128,7 @@ export class PlayerController {
 
     this.resetInput();
     this._movementLocked = false;
+    this._verticalGroundingSuppressed = false;
     this._stamina = this.config.maxStamina;
     this._isExhausted = false;
     this._recoveryTimer = 0;

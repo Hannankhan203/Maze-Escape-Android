@@ -261,6 +261,10 @@ export class NativeSceneSession {
       typeof options.onFurnitureCue === 'function'
         ? options.onFurnitureCue
         : null;
+    this._onHidingAudioEvent =
+      typeof options.onHidingAudioEvent === 'function'
+        ? options.onHidingAudioEvent
+        : null;
     this._onContextLost =
       typeof options.onContextLost === 'function' ? options.onContextLost : null;
     this._onError =
@@ -658,6 +662,7 @@ export class NativeSceneSession {
       playerPosition: null,
       cameraPosition: null,
       spiritLanternActive: false,
+      flashlightActive: false,
       collectiblesSteppedExternally: true,
     };
     this._collectibleUpdateOptionsScratch = {
@@ -734,6 +739,8 @@ export class NativeSceneSession {
           {
             renderer: this.renderer,
             onFurnitureCue: (cuePayload) => this._emitFurnitureCue(cuePayload),
+            onHidingAudioEvent: (audioPayload) =>
+              this._emitHidingAudioEvent(audioPayload),
           }
         );
         this._completeSceneSetup(controller, builtConfig);
@@ -1061,6 +1068,8 @@ export class NativeSceneSession {
             renderer: this.renderer,
             deferInactiveShadowCast: initialShadowDeferral,
             onFurnitureCue: (cuePayload) => this._emitFurnitureCue(cuePayload),
+            onHidingAudioEvent: (audioPayload) =>
+              this._emitHidingAudioEvent(audioPayload),
             shouldCancel: () =>
               checkCancelled() || this._pendingInitVersion !== initVersion,
           }
@@ -1568,6 +1577,15 @@ export class NativeSceneSession {
       this._onFurnitureCue(payload);
     } catch {
       // Isolate furniture cue listener errors from simulation loop.
+    }
+  }
+
+  _emitHidingAudioEvent(payload) {
+    if (this.isDisposed || !this._onHidingAudioEvent || !payload) return;
+    try {
+      this._onHidingAudioEvent(payload);
+    } catch {
+      // Isolate hiding-spot audio listener errors from simulation loop.
     }
   }
 
@@ -2528,6 +2546,16 @@ export class NativeSceneSession {
     this._hidingInteraction = resolved;
 
     if (this.playerController && !this.playerController.isDisposed) {
+      const elevatedMount = Boolean(
+        resolved.spotType === 'elevated_platform' ||
+          (Number.isFinite(resolved.playerOffsetY) &&
+            resolved.playerOffsetY > 0.1) ||
+          (Number.isFinite(resolved.playerPosition?.y) &&
+            resolved.playerPosition.y > 0.1)
+      );
+      this.playerController.setVerticalGroundingSuppressed?.(elevatedMount, {
+        syncFloorHeight: !elevatedMount,
+      });
       if (resolved.playerPosition) {
         this.playerController.setPosition(
           resolved.playerPosition.x,
@@ -2626,6 +2654,9 @@ export class NativeSceneSession {
     if (this.isDisposed) return null;
     this._hidingInteraction = null;
     this._resetHidingExposureState();
+    this.playerController?.setVerticalGroundingSuppressed?.(false, {
+      syncFloorHeight: true,
+    });
     this._syncMovementLockToController();
     this.cameraRig?.clearHidingState?.();
     this._flushQueuedCameraMode();
@@ -5741,6 +5772,7 @@ export class NativeSceneSession {
     mazeUpdateOpts.playerPosition = moveResult?.position || null;
     mazeUpdateOpts.cameraPosition = this.camera.position;
     mazeUpdateOpts.spiritLanternActive = spiritLanternActive;
+    mazeUpdateOpts.flashlightActive = Boolean(this._isFlashlightLit());
     mazeUpdateOpts.collectiblesSteppedExternally = true;
     mazeUpdateOpts.suppressOutages = Boolean(
       spawnActive || extractionActive || this._levelTransitionState.active
@@ -5953,6 +5985,8 @@ export class NativeSceneSession {
             renderer: this.renderer,
             deferInactiveShadowCast: deferSwapInactiveShadow,
             onFurnitureCue: (cuePayload) => this._emitFurnitureCue(cuePayload),
+            onHidingAudioEvent: (audioPayload) =>
+              this._emitHidingAudioEvent(audioPayload),
           }
         );
         if (!nextController) {
@@ -6908,6 +6942,7 @@ export class NativeSceneSession {
     this._onExtractionComplete = null;
     this._onElevatorAudioEvent = null;
     this._onFurnitureCue = null;
+    this._onHidingAudioEvent = null;
     this._pendingExtractionCell = null;
     this._initialGameplayStateToSync = null;
     this._pendingInitVersion += 1;

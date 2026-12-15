@@ -68,6 +68,15 @@ export class HidingSpotManager {
       typeof options?.qualitySyncer === 'function' ? options.qualitySyncer : null;
     this._visualUpdater =
       typeof options?.visualUpdater === 'function' ? options.visualUpdater : null;
+    this._onAudioEvent =
+      typeof options?.onAudioEvent === 'function' ? options.onAudioEvent : null;
+  }
+
+  setAudioEventListener(listenerFn) {
+    this._onAudioEvent = typeof listenerFn === 'function' ? listenerFn : null;
+    for (const spot of this.spots.values()) {
+      spot.setAudioEventListener(this._onAudioEvent);
+    }
   }
 
   setEntryValidator(validatorFn) {
@@ -194,6 +203,7 @@ export class HidingSpotManager {
       meshFactory: options.meshFactory ?? this._meshFactory,
       qualitySyncer: options.qualitySyncer ?? this._qualitySyncer,
       visualUpdater: options.visualUpdater ?? this._visualUpdater,
+      onAudioEvent: options.onAudioEvent ?? this._onAudioEvent,
     });
 
     if (this.spots.has(agent.id)) {
@@ -411,6 +421,7 @@ export class HidingSpotManager {
           const res = updateDynamicCollider(collisionIndex, spec.id, {
             enabled: Boolean(spec.enabled),
             enemyOnly: Boolean(spec.enemyOnly),
+            blocksVision: Boolean(spec.blocksVision),
           });
           if (res) changed = true;
         }
@@ -480,6 +491,19 @@ export class HidingSpotManager {
     if (this._entryValidator && !options?.bypassThreatValidation) {
       const denial = this._entryValidator(target, options);
       if (denial) {
+        if (this._onAudioEvent) {
+          try {
+            this._onAudioEvent({
+              action: 'hide_denied',
+              spotId: target.id,
+              spotType: target.type,
+              worldPos: target.worldPos,
+              reason: denial.reason || 'threat',
+            });
+          } catch {
+            // Isolate audio hook errors.
+          }
+        }
         return {
           handled: true,
           action: 'hide_denied',
@@ -620,6 +644,7 @@ export class HidingSpotManager {
     if (this.rootGroup.parent) {
       this.rootGroup.parent.remove(this.rootGroup);
     }
+    this._onAudioEvent = null;
     this.scene = null;
     this.maze = null;
     return true;

@@ -100,6 +100,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     onExtractionComplete = null,
     onElevatorAudioEvent = null,
     onFurnitureCue = null,
+    onHidingAudioEvent = null,
     onMazeSwapped = null,
     onReady = null,
     onMovementBridgeReady = null,
@@ -204,6 +205,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   const onExtractionCompleteRef = useRef(onExtractionComplete);
   const onElevatorAudioEventRef = useRef(onElevatorAudioEvent);
   const onFurnitureCueRef = useRef(onFurnitureCue);
+  const onHidingAudioEventRef = useRef(onHidingAudioEvent);
   const onMazeSwappedRef = useRef(onMazeSwapped);
   const lookRegionBoundsRef = useRef(null);
   const gestureRef = useRef({
@@ -249,6 +251,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   onExtractionCompleteRef.current = onExtractionComplete;
   onElevatorAudioEventRef.current = onElevatorAudioEvent;
   onFurnitureCueRef.current = onFurnitureCue;
+  onHidingAudioEventRef.current = onHidingAudioEvent;
   onMazeSwappedRef.current = onMazeSwapped;
 
   const effectivePaused = Boolean(isPaused || !isAppActive);
@@ -1596,6 +1599,14 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
             }
             if (typeof onFurnitureCueRef.current === 'function') {
               onFurnitureCueRef.current(cuePayload);
+            }
+          },
+          onHidingAudioEvent: (audioPayload) => {
+            if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
+              return;
+            }
+            if (typeof onHidingAudioEventRef.current === 'function') {
+              onHidingAudioEventRef.current(audioPayload);
             }
           },
           onFirstFrame: () => {

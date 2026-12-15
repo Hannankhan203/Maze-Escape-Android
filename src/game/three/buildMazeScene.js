@@ -92,6 +92,15 @@ import {
 } from './buildElevatorShafts';
 import { CollectibleManager } from './CollectibleManager';
 import { HidingSpotManager } from './HidingSpotManager';
+import {
+  buildHidingSpotMesh,
+  collectHidingSpotPresetTextures,
+  isHidingSpotPresetCached,
+  pruneUnusedHidingSpotPools,
+  syncHidingSpotQuality,
+  updateHidingSpotVisualState,
+  warmHidingSpotTextureSetAsync,
+} from './buildHidingSpots';
 import { applyHighContrastToScene } from './highContrastOutlines';
 import {
   buildPlayer,
@@ -347,6 +356,7 @@ export function areMazeScenePresetTexturesCached(
       isElevatorShaftPresetCached(presetId) &&
       isCeilingVentPresetCached(presetId) &&
       isEnvironmentalPropPresetCached(presetId) &&
+      isHidingSpotPresetCached(presetId) &&
       isPlayerTexturePresetCached(presetId)
   );
 }
@@ -405,6 +415,13 @@ export async function prepareMazeScenePresetResourcesAsync(
     budgetMs,
   });
   if (!propBundle || isCancelled()) return false;
+
+  if (isCancelled()) return false;
+  const hidingBundle = await warmHidingSpotTextureSetAsync(presetId, {
+    shouldCancel: isCancelled,
+    budgetMs,
+  });
+  if (!hidingBundle || isCancelled()) return false;
 
   for (let i = 0; i < PLAYER_TEXTURE_KEYS.length; i += 1) {
     if (isCancelled()) return false;
@@ -604,9 +621,15 @@ function createMazeSceneController({
   const elevatorColliders = parts.elevatorSceneryGroup
     ? getElevatorColliderDescriptors(parts.elevatorSceneryGroup)
     : [];
+  const hasHidingSpots = Boolean(parts.hidingSpotManager?.getCount?.() > 0);
   let propCollisionIndex = initialMaze
-    ? mergeAndBuildPropCollisionIndex(initialMaze, elevatorColliders)
+    ? mergeAndBuildPropCollisionIndex(initialMaze, elevatorColliders, {
+        allowEmpty: hasHidingSpots,
+      })
     : null;
+  if (propCollisionIndex && parts.hidingSpotManager && !parts.hidingSpotManager.isDisposed) {
+    parts.hidingSpotManager.syncCollidersToIndex(propCollisionIndex);
+  }
 
   const environmentalFurnitureController =
     initialMaze && parts.environmentalPropsGroup
@@ -972,6 +995,7 @@ function createMazeSceneController({
       pruneUnusedElevatorSceneryPools(nextPreset, pruneOptions);
       pruneUnusedElevatorShaftPools(nextPreset, pruneOptions);
       pruneUnusedEnvironmentalPropPools(nextPreset, pruneOptions);
+      pruneUnusedHidingSpotPools(nextPreset, pruneOptions);
       pruneUnusedHazardDecoyPools(nextPreset, pruneOptions);
       pruneUnusedStructuralDeteriorationPools(nextPreset, pruneOptions);
       pruneUnusedPlayerTexturePools(nextPreset, pruneOptions);
@@ -1025,6 +1049,7 @@ function createMazeSceneController({
       mazeGroup: parts.mazeGroup,
       elevatorSceneryGroup: parts.elevatorSceneryGroup,
       collectibleManager: parts.collectibleManager,
+      hidingSpotManager: parts.hidingSpotManager,
       isExitLocked: currentExitLocked,
       enabled: activeConfig.highContrast,
     });
@@ -1080,6 +1105,11 @@ function createMazeSceneController({
     highContrast: false,
     reducedMotion: false,
     elapsedSec: 0,
+  };
+  const hidingSpotStepOptions = {
+    playerPosition: null,
+    flashlightActive: false,
+    reducedMotion: false,
   };
 
   return {
@@ -1294,6 +1324,12 @@ function createMazeSceneController({
           addTex(propTextures[i]);
         }
       }
+      if (isHidingSpotPresetCached(resolvedPreset)) {
+        const hidingTextures = collectHidingSpotPresetTextures(resolvedPreset);
+        for (let i = 0; i < hidingTextures.length; i += 1) {
+          addTex(hidingTextures[i]);
+        }
+      }
       if (isPlayerTexturePresetCached(resolvedPreset)) {
         const playerSet = getPlayerTextureSet({ qualityPreset: resolvedPreset });
         for (let i = 0; i < PLAYER_TEXTURE_KEYS.length; i += 1) {
@@ -1383,6 +1419,16 @@ function createMazeSceneController({
       }
       environmentalFurnitureController.reset();
     },
+    resetHidingSpots() {
+      if (
+        disposed ||
+        !parts.hidingSpotManager ||
+        parts.hidingSpotManager.isDisposed
+      ) {
+        return;
+      }
+      parts.hidingSpotManager.resetStates();
+    },
     update(deltaSec, elapsedSec, frameOptions = {}) {
       if (disposed || frameOptions.paused) return;
 
@@ -1466,6 +1512,16 @@ function createMazeSceneController({
         environmentalFurnitureController.update(dt, furnitureStepOptions);
       }
 
+      if (parts.hidingSpotManager && !parts.hidingSpotManager.isDisposed) {
+        hidingSpotStepOptions.playerPosition = frameOptions.playerPosition || null;
+        hidingSpotStepOptions.flashlightActive = Boolean(frameOptions.flashlightActive);
+        hidingSpotStepOptions.reducedMotion = reducedMotion;
+        const hidingRes = parts.hidingSpotManager.update(dt, hidingSpotStepOptions);
+        if (hidingRes?.collidersDirty && propCollisionIndex) {
+          parts.hidingSpotManager.syncCollidersToIndex(propCollisionIndex);
+        }
+      }
+
       if (parts.hazardDecoysGroup) {
         hazardDecoysStepOptions.reducedMotion = reducedMotion;
         hazardDecoysStepOptions.paused = false;
@@ -1515,6 +1571,7 @@ function createMazeSceneController({
       spiritLanternStepOptions.playerPosition = null;
       furnitureStepOptions.playerPosition = null;
       furnitureStepOptions.cameraPosition = null;
+      hidingSpotStepOptions.playerPosition = null;
 
       if (spotlight) {
         spotlight.intensity = 0;
@@ -1796,9 +1853,16 @@ export function buildMazeScene(
         isReset: true,
       });
 
-      // 6b. Dormant Hiding-Spot Foundation Registry & Metadata Ownership (P02)
+      // 6b. Hiding-Spot Manager & Archetype Meshes (P03: metal_cupboard & elevated_platform)
       parts.hidingSpotManager = new HidingSpotManager(null, {
         qualityPreset: activeQualityPreset,
+        meshFactory: buildHidingSpotMesh,
+        qualitySyncer: syncHidingSpotQuality,
+        visualUpdater: updateHidingSpotVisualState,
+        onAudioEvent:
+          typeof options?.onHidingAudioEvent === 'function'
+            ? options.onHidingAudioEvent
+            : null,
       });
       if (parts.hidingSpotManager.rootGroup) {
         root.add(parts.hidingSpotManager.rootGroup);
@@ -2133,10 +2197,29 @@ export async function buildMazeSceneAsync(
         isReset: true,
       });
 
-      // 6b. Dormant Hiding-Spot Foundation Registry & Metadata Ownership (P02)
+      // 6b. Hiding-Spot Manager & Archetype Meshes (P03: metal_cupboard & elevated_platform)
+      if (!(await checkpoint())) return null;
+      const hidingTexReady = await warmHidingSpotTextureSetAsync(
+        activeQualityPreset,
+        {
+          shouldCancel: isCancelled,
+          budgetMs: 8,
+        }
+      );
+      if (!hidingTexReady || isCancelled()) {
+        disposePartialSceneSubsystems(parts, scene);
+        return null;
+      }
       if (!(await checkpoint())) return null;
       parts.hidingSpotManager = new HidingSpotManager(null, {
         qualityPreset: activeQualityPreset,
+        meshFactory: buildHidingSpotMesh,
+        qualitySyncer: syncHidingSpotQuality,
+        visualUpdater: updateHidingSpotVisualState,
+        onAudioEvent:
+          typeof options?.onHidingAudioEvent === 'function'
+            ? options.onHidingAudioEvent
+            : null,
       });
       if (parts.hidingSpotManager.rootGroup) {
         root.add(parts.hidingSpotManager.rootGroup);

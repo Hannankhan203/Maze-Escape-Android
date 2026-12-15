@@ -478,6 +478,13 @@ export function buildPropCollisionIndex(descriptors, maze = null) {
 
 function shouldSkipPropCollider(prop, options) {
   if (!prop || prop.enabled === false) return true;
+  if (
+    prop.enemyOnly &&
+    options?.includeEnemyOnly !== true &&
+    options?.actorType !== 'enemy'
+  ) {
+    return true;
+  }
   if (options?.ignorePropColliders) return true;
   if (
     typeof options?.shouldIgnorePropCollider === 'function' &&
@@ -1304,4 +1311,127 @@ export function resolveSafeSpawnPosition(x, z, maze, options = {}) {
       col: bestCell.col,
     },
   };
+}
+
+/**
+ * Checks whether an unobstructed straight-line 2D segment exists between
+ * `(x0, z0)` and `(x1, z1)` across walkable cells in `maze.grid` (2D DDA).
+ * Prevents players from triggering interactions through walls or solid corners.
+ */
+export function hasLineOfSightInMaze(x0, z0, x1, z1, maze) {
+  const grid = maze?.grid;
+  if (
+    !Array.isArray(grid) ||
+    grid.length === 0 ||
+    !Array.isArray(grid[0]) ||
+    !Number.isFinite(x0) ||
+    !Number.isFinite(z0) ||
+    !Number.isFinite(x1) ||
+    !Number.isFinite(z1)
+  ) {
+    return false;
+  }
+
+  const rows = grid.length;
+  const cols = grid[0].length;
+  if (cols === 0) return false;
+
+  const originX = -(cols * CELL_SIZE) / 2;
+  const originZ = -(rows * CELL_SIZE) / 2;
+
+  const gx0 = (x0 - originX) / CELL_SIZE;
+  const gz0 = (z0 - originZ) / CELL_SIZE;
+  const gx1 = (x1 - originX) / CELL_SIZE;
+  const gz1 = (z1 - originZ) / CELL_SIZE;
+
+  let col = Math.floor(gx0);
+  let row = Math.floor(gz0);
+  const endCol = Math.floor(gx1);
+  const endRow = Math.floor(gz1);
+
+  if (
+    row < 0 ||
+    row >= rows ||
+    col < 0 ||
+    col >= cols ||
+    endRow < 0 ||
+    endRow >= rows ||
+    endCol < 0 ||
+    endCol >= cols
+  ) {
+    return false;
+  }
+
+  if (
+    grid[row][col] !== CELL_TYPES.PATH ||
+    grid[endRow][endCol] !== CELL_TYPES.PATH
+  ) {
+    return false;
+  }
+
+  if (row === endRow && col === endCol) {
+    return true;
+  }
+
+  const dx = gx1 - gx0;
+  const dz = gz1 - gz0;
+  const stepCol = dx > 0 ? 1 : dx < 0 ? -1 : 0;
+  const stepRow = dz > 0 ? 1 : dz < 0 ? -1 : 0;
+
+  const tDeltaX = stepCol !== 0 ? Math.abs(1 / dx) : Infinity;
+  const tDeltaZ = stepRow !== 0 ? Math.abs(1 / dz) : Infinity;
+
+  let tMaxX =
+    stepCol > 0
+      ? (col + 1 - gx0) * tDeltaX
+      : stepCol < 0
+        ? (gx0 - col) * tDeltaX
+        : Infinity;
+  let tMaxZ =
+    stepRow > 0
+      ? (row + 1 - gz0) * tDeltaZ
+      : stepRow < 0
+        ? (gz0 - row) * tDeltaZ
+        : Infinity;
+
+  const maxSteps = rows + cols + 4;
+  for (let iter = 0; iter < maxSteps; iter += 1) {
+    if (row === endRow && col === endCol) {
+      return true;
+    }
+
+    if (Math.abs(tMaxX - tMaxZ) <= 1e-7) {
+      const nextCol = col + stepCol;
+      const nextRow = row + stepRow;
+      if (
+        nextCol < 0 ||
+        nextCol >= cols ||
+        nextRow < 0 ||
+        nextRow >= rows ||
+        grid[row][nextCol] !== CELL_TYPES.PATH ||
+        grid[nextRow][col] !== CELL_TYPES.PATH ||
+        grid[nextRow][nextCol] !== CELL_TYPES.PATH
+      ) {
+        return false;
+      }
+      col = nextCol;
+      row = nextRow;
+      tMaxX += tDeltaX;
+      tMaxZ += tDeltaZ;
+    } else if (tMaxX < tMaxZ) {
+      col += stepCol;
+      tMaxX += tDeltaX;
+      if (col < 0 || col >= cols || grid[row][col] !== CELL_TYPES.PATH) {
+        return false;
+      }
+    } else {
+      row += stepRow;
+      tMaxZ += tDeltaZ;
+      if (row < 0 || row >= rows || grid[row][col] !== CELL_TYPES.PATH) {
+        return false;
+      }
+    }
+  }
+
+  return row === endRow && col === endCol;
 }

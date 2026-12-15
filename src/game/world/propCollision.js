@@ -40,6 +40,7 @@ export const VISION_BLOCKING_PROP_TYPES = Object.freeze(
     'storage_shelf',
     'industrial_barrel',
     'wooden_crate',
+    'hiding_metal_cupboard',
   ])
 );
 
@@ -272,10 +273,18 @@ function attachIndexMetadata(index) {
  * Merges elevator scenery colliders and environmental prop colliders into a
  * single unified spatial collision index consumed directly by `gridCollision.js`.
  */
-export function mergeAndBuildPropCollisionIndex(maze, extraDescriptors = []) {
+export function mergeAndBuildPropCollisionIndex(
+  maze,
+  extraDescriptors = [],
+  options = {}
+) {
   const envDescriptors = buildEnvironmentalPropColliderDescriptors(maze);
   const extra = Array.isArray(extraDescriptors) ? extraDescriptors : [];
-  if (envDescriptors.length === 0 && extra.length === 0) {
+  const allowEmpty = Boolean(
+    options?.allowEmpty ||
+      (Array.isArray(maze?.hidingSpots) && maze.hidingSpots.length > 0)
+  );
+  if (envDescriptors.length === 0 && extra.length === 0 && !allowEmpty) {
     return null;
   }
   const combined =

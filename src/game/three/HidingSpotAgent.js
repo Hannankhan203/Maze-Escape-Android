@@ -2,11 +2,13 @@ import {
   DEFAULT_HIDING_INTERACT_RANGE,
   HIDING_SPOT_CONFIG,
   HIDING_SPOT_TYPES,
+  localToWorldSpotOffset,
 } from '../mechanics/hidingConfig';
 import {
   HIDING_SPOT_CATEGORY,
   createHidingSpotRecord,
 } from '../mechanics/hidingSpotModel';
+import { hasLineOfSightInMaze } from '../world/gridCollision';
 import {
   DEFAULT_RENDER_QUALITY_PRESET,
   normalizeQualityPreset,
@@ -100,9 +102,9 @@ export class HidingSpotAgent {
       typeof options?.qualitySyncer === 'function' ? options.qualitySyncer : null;
     this._visualUpdater =
       typeof options?.visualUpdater === 'function' ? options.visualUpdater : null;
+    this._onAudioEvent =
+      typeof options?.onAudioEvent === 'function' ? options.onAudioEvent : null;
 
-    // P02 intentionally owns zero geometry/placeholder meshes by default.
-    // P04+ supplies `options.meshFactory` or calls `attachSceneObject`.
     this.mesh = null;
     if (typeof options?.meshFactory === 'function') {
       const builtMesh = options.meshFactory(this.spawn, this);
@@ -255,13 +257,13 @@ export class HidingSpotAgent {
     const dist = this.getDistanceToPlayer(playerWorldPos);
     if (dist > triggerRadius) return false;
 
-    if (
-      !options?.skipLineOfSight &&
-      typeof options?.lineOfSightCheck === 'function' &&
-      this.maze
-    ) {
+    if (!options?.skipLineOfSight && this.maze) {
+      const losFn =
+        typeof options?.lineOfSightCheck === 'function'
+          ? options.lineOfSightCheck
+          : hasLineOfSightInMaze;
       if (
-        !options.lineOfSightCheck(
+        !losFn(
           playerWorldPos.x,
           playerWorldPos.z,
           this.entryAnchor.x,
@@ -273,6 +275,198 @@ export class HidingSpotAgent {
       }
     }
     return true;
+  }
+
+  setAudioEventListener(listener) {
+    this._onAudioEvent = typeof listener === 'function' ? listener : null;
+  }
+
+  _emitAudioEvent(action, extra = null) {
+    if (this.isDisposed || !this._onAudioEvent || !action) return;
+    try {
+      this._onAudioEvent({
+        action,
+        spotId: this.id,
+        spotType: this.type,
+        worldPos: this.worldPos,
+        ...(extra && typeof extra === 'object' ? extra : {}),
+      });
+    } catch {
+      // Isolate external audio hook errors from frame updates.
+    }
+  }
+
+  getElevationMetadata() {
+    const placement = this.config?.placement || {};
+    const ud = this.mesh?.userData || null;
+    const deckY = Number.isFinite(ud?.platformDeckY)
+      ? ud.platformDeckY
+      : Number.isFinite(this.config?.verticalElevation)
+        ? this.config.verticalElevation
+        : 0;
+    const grabLocal = ud?.grabEdgeLocal || placement.grabEdgeLocal || null;
+    const climbLocal = ud?.climbEdgeLocal || placement.climbEdgeLocal || null;
+    const interiorLocal = ud?.interiorLocal || placement.interiorLocal || {
+      x: 0,
+      y: deckY,
+      z: 0,
+    };
+    const entryLocal = ud?.entryLocal || placement.entryLocal || {
+      x: 0,
+      y: 0,
+      z: 0.9,
+    };
+
+    const toWorld = (localPt) => {
+      if (!localPt) return null;
+      const off = localToWorldSpotOffset(
+        Number(localPt.x) || 0,
+        Number(localPt.z) || 0,
+        this.wallYaw
+      );
+      return {
+        x: this.worldPos.x + off.x,
+        y: (this.worldPos.y || 0) + (Number(localPt.y) || 0),
+        z: this.worldPos.z + off.z,
+      };
+    };
+
+    return {
+      hasElevation: deckY > 0.1 || Boolean(this.staticConfig?.capabilities?.elevated),
+      deckY,
+      ledgeGrabHeight: Number.isFinite(this.config?.ledgeGrabHeight)
+        ? this.config.ledgeGrabHeight
+        : grabLocal
+          ? Number(grabLocal.y) || 0
+          : null,
+      grabEdgeLocal: grabLocal ? { ...grabLocal } : null,
+      grabEdgeWorld: toWorld(grabLocal),
+      climbEdgeLocal: climbLocal ? { ...climbLocal } : null,
+      climbEdgeWorld: toWorld(climbLocal),
+      interiorLocal: interiorLocal ? { ...interiorLocal } : null,
+      interiorWorld: toWorld(interiorLocal),
+      entryLocal: entryLocal ? { ...entryLocal } : null,
+      entryWorld: toWorld(entryLocal),
+    };
+  }
+
+  setExternalDoorOpenProgress(progress) {
+    if (this.isDisposed) return this._openProgress;
+    if (progress === null || progress === undefined) {
+      const wasOverridden = this._externalDoorOpenOverride !== null;
+      this._externalDoorOpenOverride = null;
+      if (wasOverridden && this._openProgress > 0.05) {
+        this._emitAudioEvent('door_close', {
+          openProgress: this._openProgress,
+          soundRange: this.config?.exitSoundRange || 4.0,
+        });
+      }
+      this._syncRuntimeSnapshot();
+      return this._openProgress;
+    }
+    const numeric = Number(progress);
+    if (!Number.isFinite(numeric)) return this._openProgress;
+    const clamped = Math.max(0, Math.min(1, numeric));
+    const prev = this._openProgress;
+    const wasNull = this._externalDoorOpenOverride === null;
+    this._externalDoorOpenOverride = clamped;
+    this._openProgress = clamped;
+    this._doorPulseTimer = 0;
+
+    if ((wasNull || prev < 0.08) && clamped >= 0.08) {
+      this._emitAudioEvent('door_open', {
+        openProgress: clamped,
+        soundRange: this.config?.entrySoundRange || 4.0,
+      });
+    } else if (prev >= 0.12 && clamped < 0.08) {
+      this._emitAudioEvent('door_close', {
+        openProgress: clamped,
+        soundRange: this.config?.exitSoundRange || 4.0,
+      });
+    }
+
+    this._syncRuntimeSnapshot();
+    if (this._visualUpdater && this.mesh) {
+      this._visualUpdater(this.mesh, {
+        openProgress: this._openProgress,
+        latchProgress: this._latchProgress,
+        occupied: this.isOccupied,
+        warning: this.warning,
+        compromised: this.compromised,
+        swayPhase: this._swayPhase,
+        swayAmp: this._swayAmp,
+        flywheelAngle: this._flywheelAngle,
+        doorCutawayOpacity: this._doorCutawayOpacity,
+      });
+    }
+    return this._openProgress;
+  }
+
+  setDoorOpenOverride(progress) {
+    return this.setExternalDoorOpenProgress(progress);
+  }
+
+  getDoorOpenProgress() {
+    return this._openProgress;
+  }
+
+  setDoorCutawayOpacity(opacity = 1) {
+    if (this.isDisposed) return this._doorCutawayOpacity;
+    const clamped = Number.isFinite(opacity)
+      ? Math.max(0.12, Math.min(1, opacity))
+      : 1;
+    if (Math.abs(this._doorCutawayOpacity - clamped) < 1e-4) {
+      return this._doorCutawayOpacity;
+    }
+    this._doorCutawayOpacity = clamped;
+    this._syncRuntimeSnapshot();
+    if (this._visualUpdater && this.mesh) {
+      this._visualUpdater(this.mesh, {
+        openProgress: this._openProgress,
+        latchProgress: this._latchProgress,
+        occupied: this.isOccupied,
+        warning: this.warning,
+        compromised: this.compromised,
+        swayPhase: this._swayPhase,
+        swayAmp: this._swayAmp,
+        flywheelAngle: this._flywheelAngle,
+        doorCutawayOpacity: this._doorCutawayOpacity,
+      });
+    }
+    return this._doorCutawayOpacity;
+  }
+
+  getDoorCutawayOpacity() {
+    return this._doorCutawayOpacity;
+  }
+
+  cancelDoorAnimation({ snapClosed = false } = {}) {
+    if (this.isDisposed) return;
+    this._externalDoorOpenOverride = null;
+    this._externalLatchOverride = null;
+    this._doorPulseTimer = 0;
+    this._doorCutawayOpacity = 1;
+    if (snapClosed) {
+      this._openProgress = 0;
+      this._latchProgress = 0;
+    }
+    if (!this.isOccupied && this._colliderSuppressed) {
+      this.setCollidersSuppressed(false);
+    }
+    this._syncRuntimeSnapshot();
+    if (this._visualUpdater && this.mesh) {
+      this._visualUpdater(this.mesh, {
+        openProgress: this._openProgress,
+        latchProgress: this._latchProgress,
+        occupied: this.isOccupied,
+        warning: this.warning,
+        compromised: this.compromised,
+        swayPhase: this._swayPhase,
+        swayAmp: this._swayAmp,
+        flywheelAngle: this._flywheelAngle,
+        doorCutawayOpacity: this._doorCutawayOpacity,
+      });
+    }
   }
 
   getInteractableDescriptor() {
@@ -394,6 +588,14 @@ export class HidingSpotAgent {
     this._colliderVersion += 1;
     this._syncRuntimeSnapshot();
 
+    const enterSoundRange = this.config.entrySoundRange;
+    const enterSubtitle = this.config.subtitles.enter;
+    this._emitAudioEvent('enter', {
+      soundRange: enterSoundRange,
+      subtitle: enterSubtitle,
+      spottedEntering: this.spottedEntering,
+    });
+
     return {
       entered: true,
       spotId: this.id,
@@ -401,9 +603,9 @@ export class HidingSpotAgent {
       interiorAnchor: { ...this.interiorAnchor },
       outwardYaw: this.wallYaw,
       hidePlayerMesh: Boolean(this.config.hidePlayerMesh),
-      soundRange: this.config.entrySoundRange,
+      soundRange: enterSoundRange,
       spottedEntering: this.spottedEntering,
-      subtitle: this.config.subtitles.enter,
+      subtitle: enterSubtitle,
     };
   }
 
@@ -430,8 +632,23 @@ export class HidingSpotAgent {
     }
     this._doorPulseTimer = 0.7;
     this._swayAmp = 1.15;
+    this._doorCutawayOpacity = 1;
+    this._colliderSuppressed = false;
     this._colliderVersion += 1;
     this._syncRuntimeSnapshot();
+
+    const exitSoundRange = forced
+      ? this.config.ejectSoundRange
+      : this.config.exitSoundRange;
+    const exitSubtitle = forced
+      ? this.config.subtitles.eject
+      : this.config.subtitles.exit;
+    this._emitAudioEvent(forced ? 'forced_exit' : 'exit', {
+      forced: Boolean(forced),
+      wasCompromised,
+      soundRange: exitSoundRange,
+      subtitle: exitSubtitle,
+    });
 
     return {
       exited: true,
@@ -441,10 +658,8 @@ export class HidingSpotAgent {
       spotType: this.type,
       exitAnchor: { ...this.entryAnchor },
       outwardYaw: this.wallYaw,
-      soundRange: forced
-        ? this.config.ejectSoundRange
-        : this.config.exitSoundRange,
-      subtitle: forced ? this.config.subtitles.eject : this.config.subtitles.exit,
+      soundRange: exitSoundRange,
+      subtitle: exitSubtitle,
     };
   }
 
@@ -493,10 +708,24 @@ export class HidingSpotAgent {
     const nextPreset = normalizeQualityPreset(qualityPreset);
     this._qualityPreset = nextPreset;
     this.runtime.qualityPreset = nextPreset;
+    let synced = false;
     if (this._qualitySyncer && this.mesh) {
-      return Boolean(this._qualitySyncer(this.mesh, nextPreset, this));
+      synced = Boolean(this._qualitySyncer(this.mesh, nextPreset, this));
+      if (this._visualUpdater) {
+        this._visualUpdater(this.mesh, {
+          openProgress: this._openProgress,
+          latchProgress: this._latchProgress,
+          occupied: this.isOccupied,
+          warning: this.warning,
+          compromised: this.compromised,
+          swayPhase: this._swayPhase,
+          swayAmp: this._swayAmp,
+          flywheelAngle: this._flywheelAngle,
+          doorCutawayOpacity: this._doorCutawayOpacity,
+        });
+      }
     }
-    return false;
+    return synced;
   }
 
   update(delta = 0, context = null) {
@@ -525,8 +754,20 @@ export class HidingSpotAgent {
     this._flywheelAngle = (this._flywheelAngle + delta * 3.8) % (Math.PI * 2);
 
     const alpha = 1 - Math.exp(-speedRate * delta);
-    const targetOpen = this._doorPulseTimer > 0 ? 0.85 : 0;
-    this._openProgress += (targetOpen - this._openProgress) * alpha;
+    const hasDoorOverride = Number.isFinite(this._externalDoorOpenOverride);
+    const targetOpen = hasDoorOverride
+      ? Math.max(0, Math.min(1, this._externalDoorOpenOverride))
+      : this._doorPulseTimer > 0
+        ? 0.85
+        : 0;
+    if (hasDoorOverride) {
+      this._openProgress = targetOpen;
+    } else {
+      this._openProgress += (targetOpen - this._openProgress) * alpha;
+      if (targetOpen === 0 && this._openProgress < 1e-4) {
+        this._openProgress = 0;
+      }
+    }
 
     let warningEntered = false;
     let ejectRequired = false;
@@ -571,6 +812,10 @@ export class HidingSpotAgent {
       );
       if (!prevWarning && this.warning) {
         warningEntered = true;
+        this._emitAudioEvent('warning', {
+          subtitle: this.config.subtitles.warning,
+          soundRange: 3.2,
+        });
       }
 
       if (this.timeHiddenSec >= maxDur) {
@@ -582,7 +827,24 @@ export class HidingSpotAgent {
 
     this._syncRuntimeSnapshot();
 
-    if (this._visualUpdater && this.mesh) {
+    const playerPos = context?.playerPosition || null;
+    const isFarIdle = Boolean(
+      playerPos &&
+        Math.hypot(
+          playerPos.x - this.worldPos.x,
+          playerPos.z - this.worldPos.z
+        ) > 36 &&
+        !this.isOccupied &&
+        this._doorPulseTimer <= 0 &&
+        Math.abs(this._openProgress) < 1e-3 &&
+        this._swayAmp <= 1e-4 &&
+        this._externalDoorOpenOverride === null &&
+        Math.abs(this._doorCutawayOpacity - 1) < 1e-3 &&
+        !this.warning &&
+        !this.compromised
+    );
+
+    if (this._visualUpdater && this.mesh && !isFarIdle) {
       this._visualUpdater(this.mesh, {
         openProgress: this._openProgress,
         latchProgress: this._latchProgress,
@@ -593,6 +855,7 @@ export class HidingSpotAgent {
         swayAmp: this._swayAmp,
         flywheelAngle: this._flywheelAngle,
         reducedMotion,
+        doorCutawayOpacity: this._doorCutawayOpacity,
       });
     }
 
@@ -675,6 +938,7 @@ export class HidingSpotAgent {
     this._detachAndDisposeMesh();
     this._qualitySyncer = null;
     this._visualUpdater = null;
+    this._onAudioEvent = null;
     this.maze = null;
     this._syncRuntimeSnapshot();
     return true;

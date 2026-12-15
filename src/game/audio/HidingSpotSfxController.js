@@ -1,0 +1,616 @@
+/**
+ * Procedural Hiding-Spot SFX Controller for THE ABYSS (Android / Expo).
+ *
+ * Synthesizes mono 16-bit PCM WAV data URIs at 22.05 kHz on demand for
+ * `expo-audio` (with Web Audio fallback for web preview), following the same
+ * zero-external-asset architecture used by `EnvironmentalFurnitureSfxController`.
+ *
+ * P03/10 Scope:
+ * - Procedural mechanical cues for `metal_cupboard` (latch/hinge open, door
+ *   shut, forced burst eject, stale-air rattle) and `elevated_platform` (steel
+ *   grab-bar mount clank, drop dismount thud, grating groan, grip slip eject),
+ *   plus generic `hide_denied` cue and subtitle helpers.
+ */
+
+import { Platform } from 'react-native';
+import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
+import { HIDING_SPOT_CONFIG, HIDING_SPOT_TYPES } from '../mechanics/hidingConfig';
+import { AUDIO_DEFAULTS } from '../../theme/tokens';
+
+const SAMPLE_RATE = 22050;
+const MIN_AUDIBLE_GAIN = 0.001;
+const MIN_CUE_COOLDOWN_MS = 140;
+const BASE64_CHARS =
+  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+function clampUnit(value, fallback = 0) {
+  if (!Number.isFinite(value)) return fallback;
+  return Math.max(0, Math.min(1, value));
+}
+
+function uint8ToBase64(bytes) {
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i];
+    const has1 = i + 1 < bytes.length;
+    const has2 = i + 2 < bytes.length;
+    const b1 = has1 ? bytes[i + 1] : 0;
+    const b2 = has2 ? bytes[i + 2] : 0;
+    const triple = (b0 << 16) | (b1 << 8) | b2;
+    out += BASE64_CHARS[(triple >> 18) & 0x3f];
+    out += BASE64_CHARS[(triple >> 12) & 0x3f];
+    out += has1 ? BASE64_CHARS[(triple >> 6) & 0x3f] : '=';
+    out += has2 ? BASE64_CHARS[triple & 0x3f] : '=';
+  }
+  return out;
+}
+
+function encodeMonoWavDataUri(samples) {
+  const numSamples = samples.length;
+  const dataSize = numSamples * 2;
+  const buffer = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(buffer);
+
+  const writeStr = (offset, str) => {
+    for (let i = 0; i < str.length; i += 1) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataSize, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, SAMPLE_RATE, true);
+  view.setUint32(28, SAMPLE_RATE * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, dataSize, true);
+
+  let offset = 44;
+  for (let i = 0; i < numSamples; i += 1) {
+    const clamped = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(offset, Math.round(clamped * 32767), true);
+    offset += 2;
+  }
+
+  return `data:audio/wav;base64,${uint8ToBase64(new Uint8Array(buffer))}`;
+}
+
+function deterministicNoise(index, salt = 31) {
+  let h = (index * 374761393 + salt * 668265263) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h = h ^ (h >>> 16);
+  return ((h >>> 0) / 4294967295) * 2 - 1;
+}
+
+function expEnv(t, attack, decay) {
+  if (t < 0) return 0;
+  const a = attack > 0 ? Math.min(1, t / attack) : 1;
+  return a * Math.exp(-Math.max(0, t - attack) * decay);
+}
+
+function synthesizeCueSamples(spec) {
+  const length = Math.max(1, Math.floor(spec.duration * SAMPLE_RATE));
+  const samples = new Float32Array(length);
+  for (let i = 0; i < length; i += 1) {
+    samples[i] = spec.render(i / SAMPLE_RATE, i, spec.duration);
+  }
+  return samples;
+}
+
+export const HIDING_CUE_SPECS = Object.freeze({
+  cupboard_door_open: {
+    duration: 0.34,
+    gainScale: 0.44,
+    render: (t, i) => {
+      const latch =
+        (Math.sin(2 * Math.PI * 860 * t) * 0.28 +
+          deterministicNoise(i, 11) * 0.24) *
+        expEnv(t, 0.002, 34);
+      const hingeT = t - 0.04;
+      const freq = 480 + Math.sin(hingeT * 16) * 55 - hingeT * 120;
+      const hinge =
+        hingeT > 0
+          ? (Math.sin(2 * Math.PI * freq * hingeT) * 0.28 +
+              Math.sin(2 * Math.PI * (freq * 1.46) * hingeT) * 0.14) *
+            expEnv(hingeT, 0.025, 8.2)
+          : 0;
+      return latch + hinge;
+    },
+  },
+  cupboard_door_close: {
+    duration: 0.26,
+    gainScale: 0.52,
+    render: (t, i) => {
+      const thump =
+        Math.sin(2 * Math.PI * (150 - t * 180) * t) *
+        0.52 *
+        expEnv(t, 0.003, 18);
+      const metallicRing =
+        (Math.sin(2 * Math.PI * 390 * t) * 0.22 +
+          Math.sin(2 * Math.PI * 740 * t) * 0.16) *
+        expEnv(t, 0.002, 16);
+      const clickT = t - 0.03;
+      const latchClick =
+        clickT > 0
+          ? (Math.sin(2 * Math.PI * 1120 * clickT) * 0.25 +
+              deterministicNoise(i, 19) * 0.2) *
+            expEnv(clickT, 0.001, 42)
+          : 0;
+      return thump + metallicRing + latchClick;
+    },
+  },
+  cupboard_enter: {
+    duration: 0.36,
+    gainScale: 0.54,
+    render: (t, i) => {
+      const rub =
+        deterministicNoise(i, 23) *
+        0.16 *
+        expEnv(t, 0.015, 11) *
+        Math.sin(2 * Math.PI * 190 * t);
+      const closeT = t - 0.1;
+      const shut =
+        closeT > 0
+          ? (Math.sin(2 * Math.PI * (165 - closeT * 170) * closeT) * 0.5 +
+              Math.sin(2 * Math.PI * 520 * closeT) * 0.2 +
+              deterministicNoise(i, 29) * 0.18) *
+            expEnv(closeT, 0.004, 15)
+          : 0;
+      return rub + shut;
+    },
+  },
+  cupboard_exit: {
+    duration: 0.34,
+    gainScale: 0.48,
+    render: (t, i) => {
+      const unlatch =
+        (Math.sin(2 * Math.PI * 920 * t) * 0.24 +
+          deterministicNoise(i, 37) * 0.2) *
+        expEnv(t, 0.002, 30);
+      const creakT = t - 0.035;
+      const f = 430 + Math.sin(creakT * 19) * 48;
+      const creak =
+        creakT > 0
+          ? (Math.sin(2 * Math.PI * f * creakT) * 0.3 +
+              Math.sin(2 * Math.PI * (f * 1.52) * creakT) * 0.14) *
+            expEnv(creakT, 0.02, 8.5)
+          : 0;
+      return unlatch + creak;
+    },
+  },
+  cupboard_forced_exit: {
+    duration: 0.42,
+    gainScale: 0.68,
+    render: (t, i) => {
+      const slam =
+        (Math.sin(2 * Math.PI * (210 - t * 260) * t) * 0.65 +
+          Math.sin(2 * Math.PI * 460 * t) * 0.28 +
+          deterministicNoise(i, 41) * 0.45) *
+        expEnv(t, 0.002, 13);
+      const rattleT = t - 0.12;
+      const rattle =
+        rattleT > 0
+          ? (Math.sin(2 * Math.PI * 330 * rattleT) * 0.22 +
+              deterministicNoise(i, 47) * 0.22) *
+            expEnv(rattleT, 0.005, 14)
+          : 0;
+      return slam + rattle;
+    },
+  },
+  cupboard_warning: {
+    duration: 0.28,
+    gainScale: 0.34,
+    render: (t, i) =>
+      (Math.sin(2 * Math.PI * 118 * t) * 0.32 +
+        Math.sin(2 * Math.PI * 246 * t) * 0.16 +
+        deterministicNoise(i, 53) * 0.12) *
+      expEnv(t, 0.02, 10),
+  },
+  platform_mount: {
+    duration: 0.38,
+    gainScale: 0.56,
+    render: (t, i) => {
+      const grabBar =
+        (Math.sin(2 * Math.PI * 620 * t) * 0.26 +
+          Math.sin(2 * Math.PI * 1080 * t) * 0.14 +
+          deterministicNoise(i, 61) * 0.18) *
+        expEnv(t, 0.003, 22);
+      const deckT = t - 0.14;
+      const deckStep =
+        deckT > 0
+          ? (Math.sin(2 * Math.PI * (124 - deckT * 110) * deckT) * 0.52 +
+              Math.sin(2 * Math.PI * 310 * deckT) * 0.2 +
+              deterministicNoise(i, 67) * 0.2) *
+            expEnv(deckT, 0.005, 14)
+          : 0;
+      return grabBar + deckStep;
+    },
+  },
+  platform_dismount: {
+    duration: 0.34,
+    gainScale: 0.56,
+    render: (t, i) => {
+      const scrape =
+        (Math.sin(2 * Math.PI * 410 * t) * 0.18 +
+          deterministicNoise(i, 71) * 0.16) *
+        expEnv(t, 0.006, 18);
+      const landT = t - 0.13;
+      const landThud =
+        landT > 0
+          ? (Math.sin(2 * Math.PI * (92 - landT * 120) * landT) * 0.65 +
+              deterministicNoise(i, 79) * 0.28) *
+            expEnv(landT, 0.003, 16)
+          : 0;
+      return scrape + landThud;
+    },
+  },
+  platform_forced_exit: {
+    duration: 0.44,
+    gainScale: 0.66,
+    render: (t, i) => {
+      const slip =
+        (Math.sin(2 * Math.PI * (540 - t * 320) * t) * 0.34 +
+          deterministicNoise(i, 83) * 0.28) *
+        expEnv(t, 0.004, 15);
+      const dropT = t - 0.16;
+      const impact =
+        dropT > 0
+          ? (Math.sin(2 * Math.PI * (86 - dropT * 95) * dropT) * 0.72 +
+              deterministicNoise(i, 89) * 0.38) *
+            expEnv(dropT, 0.002, 13)
+          : 0;
+      return slip + impact;
+    },
+  },
+  platform_warning: {
+    duration: 0.32,
+    gainScale: 0.38,
+    render: (t, i) =>
+      (Math.sin(2 * Math.PI * (104 + Math.sin(t * 20) * 12) * t) * 0.42 +
+        Math.sin(2 * Math.PI * 268 * t) * 0.18 +
+        deterministicNoise(i, 97) * 0.1) *
+      expEnv(t, 0.025, 8.5),
+  },
+  hide_denied: {
+    duration: 0.2,
+    gainScale: 0.46,
+    render: (t, i) =>
+      (Math.sin(2 * Math.PI * (140 - t * 240) * t) * 0.5 +
+        deterministicNoise(i, 103) * 0.24) *
+      expEnv(t, 0.003, 24),
+  },
+});
+
+export function resolveHidingCueKey(event = {}) {
+  const action = event?.action;
+  const spotType = event?.spotType;
+
+  if (action === 'hide_denied') {
+    return 'hide_denied';
+  }
+
+  if (spotType === HIDING_SPOT_TYPES.METAL_CUPBOARD) {
+    if (action === 'door_open') return 'cupboard_door_open';
+    if (action === 'door_close') return 'cupboard_door_close';
+    if (action === 'enter') return 'cupboard_enter';
+    if (action === 'exit') return 'cupboard_exit';
+    if (action === 'forced_exit') return 'cupboard_forced_exit';
+    if (action === 'warning') return 'cupboard_warning';
+  }
+
+  if (spotType === HIDING_SPOT_TYPES.ELEVATED_PLATFORM) {
+    if (action === 'enter') return 'platform_mount';
+    if (action === 'exit') return 'platform_dismount';
+    if (action === 'forced_exit') return 'platform_forced_exit';
+    if (action === 'warning') return 'platform_warning';
+  }
+
+  return null;
+}
+
+export function resolveHidingCueSubtitle(event = {}) {
+  if (typeof event?.subtitle === 'string' && event.subtitle.length > 0) {
+    return event.subtitle;
+  }
+  const cfg = event?.spotType ? HIDING_SPOT_CONFIG[event.spotType] : null;
+  if (!cfg?.subtitles) return null;
+  if (event.action === 'enter') return cfg.subtitles.enter || null;
+  if (event.action === 'exit') return cfg.subtitles.exit || null;
+  if (event.action === 'forced_exit') return cfg.subtitles.eject || null;
+  if (event.action === 'warning') return cfg.subtitles.warning || null;
+  return null;
+}
+
+export class HidingSpotSfxController {
+  constructor(initialSettings = {}, callbacks = {}) {
+    this._disposed = false;
+    this._backgrounded = false;
+    this._audioModeConfigured = false;
+    this._masterVolume = clampUnit(
+      initialSettings?.master,
+      AUDIO_DEFAULTS.master
+    );
+    this._effectsVolume = clampUnit(
+      initialSettings?.effects,
+      AUDIO_DEFAULTS.effects
+    );
+    this._muted =
+      typeof initialSettings?.muted === 'boolean'
+        ? initialSettings.muted
+        : AUDIO_DEFAULTS.muted;
+    this._onSubtitle =
+      typeof callbacks?.onSubtitle === 'function' ? callbacks.onSubtitle : null;
+    this._dataUris = {};
+    this._players = {};
+    this._playTokens = {};
+    this._lastPlayByCue = {};
+    this._webCtx = null;
+  }
+
+  _computeGain() {
+    if (this._muted) return 0;
+    return clampUnit(this._masterVolume * this._effectsVolume, 0);
+  }
+
+  setVolumeSettings({ master, effects, muted } = {}) {
+    if (typeof master === 'number' && Number.isFinite(master)) {
+      this._masterVolume = clampUnit(master, this._masterVolume);
+    }
+    if (typeof effects === 'number' && Number.isFinite(effects)) {
+      this._effectsVolume = clampUnit(effects, this._effectsVolume);
+    }
+    if (typeof muted === 'boolean') {
+      this._muted = muted;
+    }
+
+    const players = Object.values(this._players);
+    for (let i = 0; i < players.length; i += 1) {
+      const player = players[i];
+      if (!player) continue;
+      try {
+        player.muted = Boolean(this._muted);
+        if (this._muted) {
+          player.volume = 0;
+        }
+      } catch {
+        // Ignore disposed players.
+      }
+    }
+  }
+
+  _ensureAudioModeConfigured() {
+    if (this._audioModeConfigured || typeof setAudioModeAsync !== 'function') {
+      return;
+    }
+    this._audioModeConfigured = true;
+    try {
+      Promise.resolve(
+        setAudioModeAsync({
+          playsInSilentMode: true,
+          interruptionMode: 'duckOthers',
+          allowsRecording: false,
+          shouldPlayInBackground: false,
+          shouldRouteThroughEarpiece: false,
+        })
+      ).catch(() => {});
+    } catch {
+      // Ignore audio mode errors.
+    }
+  }
+
+  _getDataUri(cueKey) {
+    if (this._dataUris[cueKey]) {
+      return this._dataUris[cueKey];
+    }
+    const spec = HIDING_CUE_SPECS[cueKey];
+    if (!spec) return null;
+    const uri = encodeMonoWavDataUri(synthesizeCueSamples(spec));
+    this._dataUris[cueKey] = uri;
+    return uri;
+  }
+
+  _playWebSynth(cueKey, gain) {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') {
+      return false;
+    }
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return false;
+    const spec = HIDING_CUE_SPECS[cueKey];
+    if (!spec) return false;
+    try {
+      if (!this._webCtx) {
+        this._webCtx = new AudioCtx();
+      }
+      const ctx = this._webCtx;
+      if (ctx.state === 'suspended') {
+        ctx.resume?.().catch?.(() => {});
+      }
+      const samples = synthesizeCueSamples(spec);
+      const audioBuffer = ctx.createBuffer(1, samples.length, SAMPLE_RATE);
+      audioBuffer.getChannelData(0).set(samples);
+      const source = ctx.createBufferSource();
+      source.buffer = audioBuffer;
+      const gainNode = ctx.createGain();
+      gainNode.gain.value = clampUnit(gain, 0);
+      source.connect(gainNode);
+      gainNode.connect(ctx.destination);
+      source.start();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  _getOrCreatePlayer(cueKey) {
+    if (this._disposed || typeof createAudioPlayer !== 'function') {
+      return null;
+    }
+    if (this._players[cueKey]) {
+      return this._players[cueKey];
+    }
+    try {
+      const uri = this._getDataUri(cueKey);
+      if (!uri) return null;
+      const player = createAudioPlayer({ uri });
+      if (!player) return null;
+      player.loop = false;
+      player.muted = Boolean(this._muted);
+      player.volume = 0;
+      this._players[cueKey] = player;
+      return player;
+    } catch {
+      return null;
+    }
+  }
+
+  playHidingEvent(event = {}) {
+    if (this._disposed || this._backgrounded || event?.paused) {
+      return false;
+    }
+    const cueKey = event?.cueKey || resolveHidingCueKey(event);
+    const spec = cueKey ? HIDING_CUE_SPECS[cueKey] : null;
+    if (!spec) return false;
+
+    const now = Date.now();
+    const lastMs = this._lastPlayByCue[cueKey] || 0;
+    if (now - lastMs < MIN_CUE_COOLDOWN_MS) {
+      return false;
+    }
+    this._lastPlayByCue[cueKey] = now;
+
+    const subtitle = resolveHidingCueSubtitle(event);
+    if (subtitle && this._onSubtitle) {
+      const numericPriority =
+        event.action === 'forced_exit'
+          ? 12
+          : event.action === 'warning'
+            ? 10
+            : 7;
+      try {
+        this._onSubtitle({
+          text: subtitle,
+          category: 'sfx',
+          priority: numericPriority,
+          source: 'hiding_spot',
+          spotType: event.spotType || null,
+        });
+      } catch {
+        // Isolate subtitle dispatch errors.
+      }
+    }
+
+    const baseGain = this._computeGain();
+    if (baseGain <= MIN_AUDIBLE_GAIN) {
+      return false;
+    }
+
+    const finalGain = clampUnit(baseGain * spec.gainScale, 0);
+    if (finalGain <= MIN_AUDIBLE_GAIN) {
+      return false;
+    }
+
+    if (Platform.OS === 'web' && this._playWebSynth(cueKey, finalGain)) {
+      return true;
+    }
+
+    if (typeof createAudioPlayer !== 'function') {
+      return false;
+    }
+
+    this._ensureAudioModeConfigured();
+    const player = this._getOrCreatePlayer(cueKey);
+    if (!player) return false;
+
+    const token = (this._playTokens[cueKey] = (this._playTokens[cueKey] || 0) + 1);
+    const startPlayback = () => {
+      if (
+        this._disposed ||
+        this._backgrounded ||
+        this._playTokens[cueKey] !== token
+      ) {
+        return;
+      }
+      try {
+        player.muted = Boolean(this._muted);
+        player.volume = finalGain;
+        player.play?.();
+      } catch {
+        // Isolate playback errors from gameplay.
+      }
+    };
+
+    try {
+      player.pause?.();
+    } catch {
+      // Ignore pause errors.
+    }
+
+    try {
+      if (typeof player.seekTo === 'function') {
+        const res = player.seekTo(0);
+        if (res && typeof res.then === 'function') {
+          res.then(startPlayback).catch(startPlayback);
+          return true;
+        }
+      }
+    } catch {
+      // Ignore seek errors.
+    }
+
+    startPlayback();
+    return true;
+  }
+
+  _releaseAllPlayers() {
+    const keys = Object.keys(this._players);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      const player = this._players[k];
+      this._players[k] = null;
+      this._playTokens[k] = (this._playTokens[k] || 0) + 1;
+      if (!player) continue;
+      try {
+        player.volume = 0;
+        player.pause?.();
+        if (typeof player.remove === 'function') {
+          player.remove();
+        } else if (typeof player.release === 'function') {
+          player.release();
+        }
+      } catch {
+        // Ignore teardown errors.
+      }
+    }
+  }
+
+  handleAppBackground() {
+    this._backgrounded = true;
+    this._releaseAllPlayers();
+  }
+
+  handleAppForeground() {
+    this._backgrounded = false;
+  }
+
+  dispose() {
+    if (this._disposed) return;
+    this._disposed = true;
+    this._releaseAllPlayers();
+    this._dataUris = {};
+    this._onSubtitle = null;
+    try {
+      this._webCtx?.close?.();
+    } catch {
+      // Ignore Web Audio close errors.
+    }
+    this._webCtx = null;
+  }
+}
+
+export default HidingSpotSfxController;

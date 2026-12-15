@@ -443,6 +443,7 @@ export default function GameplayScreen({
     pauseElevatorAudio,
     resumeElevatorAudio,
     playFurnitureCue,
+    playHidingAudioEvent,
     emitAudioSubtitle,
     clearAudioSubtitles,
     subtitleFeed,
@@ -2519,6 +2520,27 @@ export default function GameplayScreen({
     [playFurnitureCue, touchHapticsEnabled]
   );
 
+  const handleHidingAudioEvent = useCallback(
+    (audioPayload) => {
+      if (!audioPayload || typeof audioPayload !== 'object') {
+        return;
+      }
+      const paused = Boolean(
+        isPauseMenuOpenRef.current ||
+          isExternalOverlayOpenRef.current ||
+          !isAppActiveRef.current ||
+          isGameOverRef.current ||
+          hasWonRef.current
+      );
+      if (paused) return;
+      playHidingAudioEvent?.({
+        ...audioPayload,
+        paused: false,
+      });
+    },
+    [playHidingAudioEvent]
+  );
+
   const handlePlayerCellChange = useCallback((cell) => {
     if (!cell || !Number.isInteger(cell.row) || !Number.isInteger(cell.col)) {
       return;
@@ -3943,6 +3965,7 @@ export default function GameplayScreen({
           onExtractionComplete={handleExtractionComplete}
           onElevatorAudioEvent={handleElevatorAudioEvent}
           onFurnitureCue={handleFurnitureCue}
+          onHidingAudioEvent={handleHidingAudioEvent}
           onMazeSwapped={handleMazeSwapped}
           onReady={handleViewportReady}
           onContextLost={handleViewportContextLost}
