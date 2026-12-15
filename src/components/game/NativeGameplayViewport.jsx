@@ -71,6 +71,8 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     movementInputRef: externalMovementInputRef = null,
     isPaused = false,
     isInteractionDisabled = false,
+    isGameOver = false,
+    hasWon = false,
     skipSpawnSequence = false,
     skipExtractionSequence = false,
     externalTouchCoordinator = false,
@@ -152,6 +154,8 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   });
   const skipSpawnSequenceRef = useRef(Boolean(skipSpawnSequence));
   const skipExtractionSequenceRef = useRef(Boolean(skipExtractionSequence));
+  const isGameOverRef = useRef(Boolean(isGameOver));
+  const hasWonRef = useRef(Boolean(hasWon));
   const effectivePausedRef = useRef(Boolean(isPaused || !isAppActive));
   const interactionBlockedRef = useRef(
     Boolean(isPaused || !isAppActive || isInteractionDisabled)
@@ -197,6 +201,8 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   initialPersistenceSnapshotRef.current = initialPersistenceSnapshot;
   skipSpawnSequenceRef.current = Boolean(skipSpawnSequence);
   skipExtractionSequenceRef.current = Boolean(skipExtractionSequence);
+  isGameOverRef.current = Boolean(isGameOver);
+  hasWonRef.current = Boolean(hasWon);
   onReadyRef.current = onReady;
   onErrorRef.current = onError;
   onContextLostRef.current = onContextLost;
@@ -1044,6 +1050,16 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     }
   }, [effectivePaused, resetCameraGesture, resetMovementInput]);
 
+  // Keep terminal game state synchronized so active sequences cancel cleanly on victory or game over.
+  useEffect(() => {
+    const session = sessionRef.current;
+    if (!session || session.isDisposed) return;
+    session.setTerminalGameState?.({
+      isGameOver: Boolean(isGameOver),
+      hasWon: Boolean(hasWon),
+    });
+  }, [hasWon, isGameOver]);
+
   const reportViewportFailure = useCallback((error, fallbackMessage) => {
     if (!isMountedRef.current) return;
     const message =
@@ -1105,6 +1121,8 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
           mazeSceneData: initialSceneData,
           deferSceneBuild: true,
           initialPaused: effectivePausedRef.current,
+          isGameOver: isGameOverRef.current,
+          hasWon: hasWonRef.current,
           initialSnapshot: persistedStateRef.current,
           movementInputRef: movementInputRefHandle.current,
           skipSpawnSequence: skipSpawnSequenceRef.current,
@@ -1314,6 +1332,8 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
               const swapped = session.setMaze(latestSceneData, {
                 persistenceSnapshot: initialPersistenceSnapshotRef.current,
                 gameplayState: initialGameplayStateRef.current,
+                isGameOver: isGameOverRef.current,
+                hasWon: hasWonRef.current,
                 skipSpawnSequence: skipSpawnSequenceRef.current,
                 skipExtractionSequence: skipExtractionSequenceRef.current,
               });
@@ -1394,6 +1414,8 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     const swapped = session.setMaze(activeMazeSceneData, {
       persistenceSnapshot: initialPersistenceSnapshotRef.current,
       gameplayState: initialGameplayStateRef.current,
+      isGameOver: isGameOverRef.current,
+      hasWon: hasWonRef.current,
       skipSpawnSequence: skipSpawnSequenceRef.current,
       skipExtractionSequence: skipExtractionSequenceRef.current,
     });

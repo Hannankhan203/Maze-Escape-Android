@@ -3268,6 +3268,8 @@ export default function GameplayScreen({
           initialGameplayState={initialGameplayStateForViewport}
           isPaused={isViewportPaused}
           isInteractionDisabled={Boolean(isTransitioning || isSequenceActive)}
+          isGameOver={isGameOver}
+          hasWon={hasWon}
           externalTouchCoordinator
           onLookRegionLayout={handleLookRegionLayout}
           onStaminaChange={handleStaminaChange}

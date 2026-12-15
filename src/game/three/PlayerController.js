@@ -1007,11 +1007,7 @@ export class PlayerController {
       this._position.z = safePos.z;
       const floorY = this._resolveFloorHeightAt(safePos.x, safePos.z);
       this._position.y =
-        this._useElevatorFloorHeight && this._sceneryState
-          ? rawY > 0.25
-            ? Math.max(floorY, rawY)
-            : floorY
-          : rawY;
+        this._useElevatorFloorHeight && this._sceneryState ? floorY : rawY;
     } else {
       this._position.x = rawX;
       this._position.y = rawY;
