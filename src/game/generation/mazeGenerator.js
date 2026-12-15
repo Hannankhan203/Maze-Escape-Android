@@ -34,6 +34,7 @@ import {
 import { KEYCARD_TYPE, placeKeycardsWithReport } from './keycardPlacement';
 import { COLLECTIBLE_TYPES } from '../mechanics/collectiblesConfig';
 import { placeEnvironmentalPropsWithReport } from './environmentalPropPlacement';
+import { placeAllHazardDecoysWithReport } from './hazardDecoyPlacement';
 
 const CARVE_DIRS = [
   { row: -2, col: 0 },
@@ -461,6 +462,46 @@ export function generateMaze(options = {}) {
         },
       };
 
+  const hazardDecoysEnabled =
+    options?.hazardDecoysEnabled !== false &&
+    options?.hazardDecoysConfig?.enabled !== false;
+  const hazardDecoysResult = hazardDecoysEnabled
+    ? placeAllHazardDecoysWithReport(
+        {
+          ...baseMaze,
+          hazards,
+          keycards,
+          collectibles,
+          hidingSpots,
+          environmentalProps: environmentalPropsResult.props,
+        },
+        {
+          hazards,
+          keycards,
+          collectibles: collectibles.items,
+          hidingSpots,
+          placedProps: environmentalPropsResult.props,
+        }
+      )
+    : {
+        decoys: {
+          floorGrateDecoys: [],
+          wallCollapseDecoys: [],
+          waterTankDecoys: [],
+          suspendedMachineryDecoys: [],
+          ventilationDuctDecoys: [],
+          ceilingCollapseDecoys: [],
+          electricalWiringDecoys: [],
+          steamPipeDecoys: [],
+          fallingPipesDecoys: [],
+        },
+        report: {
+          totalPlaced: 0,
+          layerCount: 9,
+          placedByLayer: {},
+        },
+      };
+
   return {
     ...baseMaze,
     objectivesEnabled,
@@ -480,6 +521,8 @@ export function generateMaze(options = {}) {
     propDensity,
     environmentalProps: environmentalPropsResult.props,
     environmentalPropReport: environmentalPropsResult.report,
+    hazardDecoys: hazardDecoysResult.decoys,
+    hazardDecoyReport: hazardDecoysResult.report,
     hazards,
     keycards,
     collectibles,

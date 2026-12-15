@@ -39,6 +39,13 @@ import {
 } from './buildEnvironmentalProps';
 import { EnvironmentalFurnitureController } from './EnvironmentalFurnitureController';
 import {
+  buildHazardDecoys,
+  disposeHazardDecoys,
+  pruneUnusedHazardDecoyPools,
+  stepHazardDecoys,
+  syncHazardDecoysQuality,
+} from './buildHazardDecoys';
+import {
   buildElevatorScenery,
   disposeElevatorScenery,
   getElevatorColliderDescriptors,
@@ -415,6 +422,14 @@ function disposePartialSceneSubsystems(parts, scene) {
       // Ignore partial teardown errors.
     }
     parts.ceilingVentsGroup = null;
+  }
+  if (parts.hazardDecoysGroup) {
+    try {
+      disposeHazardDecoys(parts.hazardDecoysGroup);
+    } catch {
+      // Ignore partial teardown errors.
+    }
+    parts.hazardDecoysGroup = null;
   }
   if (parts.environmentalPropsGroup) {
     try {
@@ -862,6 +877,9 @@ function createMazeSceneController({
       if (parts.environmentalPropsGroup) {
         syncEnvironmentalPropsQuality(parts.environmentalPropsGroup, nextPreset);
       }
+      if (parts.hazardDecoysGroup) {
+        syncHazardDecoysQuality(parts.hazardDecoysGroup, nextPreset);
+      }
       if (parts.playerGroup) {
         syncPlayerQuality(parts.playerGroup, nextPreset);
       }
@@ -879,7 +897,15 @@ function createMazeSceneController({
       pruneUnusedCeilingVentPools(nextPreset, pruneOptions);
       pruneUnusedElevatorSceneryPools(nextPreset, pruneOptions);
       pruneUnusedEnvironmentalPropPools(nextPreset, pruneOptions);
+      pruneUnusedHazardDecoyPools(nextPreset, pruneOptions);
       pruneUnusedPlayerTexturePools(nextPreset, pruneOptions);
+    }
+
+    if (parts.hazardDecoysGroup && activeConfig?.reducedMotion) {
+      stepHazardDecoys(parts.hazardDecoysGroup, 0, {
+        reducedMotion: true,
+        paused: false,
+      });
     }
 
     if (environmentalFurnitureController && !environmentalFurnitureController.isDisposed) {
@@ -948,6 +974,10 @@ function createMazeSceneController({
     reducedMotion: false,
     paused: false,
   };
+  const hazardDecoysStepOptions = {
+    reducedMotion: false,
+    paused: false,
+  };
 
   return {
     root,
@@ -955,6 +985,7 @@ function createMazeSceneController({
     environmentGroup: parts.environmentGroup,
     elevatorSceneryGroup: parts.elevatorSceneryGroup,
     environmentalPropsGroup: parts.environmentalPropsGroup,
+    hazardDecoysGroup: parts.hazardDecoysGroup,
     environmentalFurnitureController,
     propColliders: propCollisionIndex,
     elevatorColliders,
@@ -1263,6 +1294,16 @@ function createMazeSceneController({
         environmentalFurnitureController.update(dt, furnitureStepOptions);
       }
 
+      if (parts.hazardDecoysGroup) {
+        hazardDecoysStepOptions.reducedMotion = reducedMotion;
+        hazardDecoysStepOptions.paused = false;
+        stepHazardDecoys(
+          parts.hazardDecoysGroup,
+          elapsedSec,
+          hazardDecoysStepOptions
+        );
+      }
+
       if (parts.environmentGroup) {
         envAtmosphereStepOptions.reducedMotion = reducedMotion;
         envAtmosphereStepOptions.paused = false;
@@ -1415,6 +1456,7 @@ export function buildMazeScene(
     mazeGroup: null,
     elevatorSceneryGroup: null,
     environmentalPropsGroup: null,
+    hazardDecoysGroup: null,
     ceilingVentsGroup: null,
     ceilingLightsGroup: null,
     collectibleManager: null,
@@ -1484,6 +1526,17 @@ export function buildMazeScene(
       });
       if (parts.ceilingVentsGroup) {
         root.add(parts.ceilingVentsGroup);
+      }
+    }
+
+    // 4b. Non-Lethal Environmental Hazard Decoy Fixtures (Prop #16, 9 layers)
+    if (maze) {
+      parts.hazardDecoysGroup = buildHazardDecoys(maze, {
+        qualityPreset: activeQualityPreset,
+        chunkLayout,
+      });
+      if (parts.hazardDecoysGroup) {
+        root.add(parts.hazardDecoysGroup);
       }
     }
 
@@ -1585,6 +1638,7 @@ export async function buildMazeSceneAsync(
     mazeGroup: null,
     elevatorSceneryGroup: null,
     environmentalPropsGroup: null,
+    hazardDecoysGroup: null,
     ceilingVentsGroup: null,
     ceilingLightsGroup: null,
     collectibleManager: null,
@@ -1739,6 +1793,18 @@ export async function buildMazeSceneAsync(
       });
       if (parts.ceilingVentsGroup) {
         root.add(parts.ceilingVentsGroup);
+      }
+    }
+
+    // 4b. Non-Lethal Environmental Hazard Decoy Fixtures (Prop #16, 9 layers)
+    if (maze) {
+      if (!(await checkpoint())) return null;
+      parts.hazardDecoysGroup = buildHazardDecoys(maze, {
+        qualityPreset: activeQualityPreset,
+        chunkLayout,
+      });
+      if (parts.hazardDecoysGroup) {
+        root.add(parts.hazardDecoysGroup);
       }
     }
 

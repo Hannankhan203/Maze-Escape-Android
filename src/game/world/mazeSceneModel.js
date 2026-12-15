@@ -98,6 +98,7 @@ export function createMazeSceneData(options = {}) {
       environmentalPropCount: Array.isArray(maze.environmentalProps)
         ? maze.environmentalProps.length
         : 0,
+      hazardDecoyCount: Number(maze.hazardDecoyReport?.totalPlaced) || 0,
     }),
     world: Object.freeze({
       cellSize: CELL_SIZE,
