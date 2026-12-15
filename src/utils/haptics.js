@@ -46,3 +46,9 @@ export function triggerRejectedHaptic(enabled = true) {
   if (!isHapticsSupported(enabled)) return;
   safeVibrate([0, 22, 35, 22]);
 }
+
+export function triggerFurnitureImpactHaptic(enabled = true) {
+  if (!isHapticsSupported(enabled)) return;
+  safeVibrate(14);
+}
+

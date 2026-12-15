@@ -56,6 +56,12 @@ export function createMazeSceneData(options = {}) {
           ...(safeOptions.flareAmmoConfig !== undefined
             ? { flareAmmoConfig: safeOptions.flareAmmoConfig }
             : {}),
+          ...(safeOptions.propDensity !== undefined
+            ? { propDensity: safeOptions.propDensity }
+            : {}),
+          ...(safeOptions.environmentalPropsConfig !== undefined
+            ? { environmentalPropsConfig: safeOptions.environmentalPropsConfig }
+            : {}),
         });
 
   const bounds = getMazeWorldBounds(maze);
@@ -88,6 +94,9 @@ export function createMazeSceneData(options = {}) {
         : Number(maze.requiredKeys) || 0,
       collectibleCount: Array.isArray(maze.collectibles?.items)
         ? maze.collectibles.items.length
+        : 0,
+      environmentalPropCount: Array.isArray(maze.environmentalProps)
+        ? maze.environmentalProps.length
         : 0,
     }),
     world: Object.freeze({

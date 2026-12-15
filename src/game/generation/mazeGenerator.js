@@ -33,6 +33,7 @@ import {
 } from './collectiblePlacement';
 import { KEYCARD_TYPE, placeKeycardsWithReport } from './keycardPlacement';
 import { COLLECTIBLE_TYPES } from '../mechanics/collectiblesConfig';
+import { placeEnvironmentalPropsWithReport } from './environmentalPropPlacement';
 
 const CARVE_DIRS = [
   { row: -2, col: 0 },
@@ -418,6 +419,48 @@ export function generateMaze(options = {}) {
     ],
   };
 
+  const propDensity =
+    options?.propDensity ||
+    options?.environmentalPropsConfig?.density ||
+    'medium';
+  const environmentalPropsEnabled =
+    options?.environmentalPropsEnabled !== false &&
+    options?.environmentalPropsConfig?.enabled !== false;
+  const environmentalPropsResult = environmentalPropsEnabled
+    ? placeEnvironmentalPropsWithReport(
+        {
+          ...baseMaze,
+          hazards,
+          keycards,
+          collectibles,
+          hidingSpots,
+        },
+        {
+          density: propDensity,
+          ...(options?.environmentalPropsConfig &&
+          typeof options.environmentalPropsConfig === 'object'
+            ? options.environmentalPropsConfig
+            : {}),
+          hazards,
+          keycards,
+          collectibles,
+          hidingSpots,
+        }
+      )
+    : {
+        props: [],
+        report: {
+          requestedTotal: 0,
+          placedTotal: 0,
+          missingTotal: 0,
+          requestedByType: {},
+          placedByType: {},
+          missingByType: {},
+          failures: [],
+          fullySatisfied: true,
+        },
+      };
+
   return {
     ...baseMaze,
     objectivesEnabled,
@@ -434,6 +477,9 @@ export function generateMaze(options = {}) {
     collectiblePlacementReport,
     flareAmmoAllocation: flareAmmoResult.report.spawnPlan,
     flareAmmoPlacementReport: flareAmmoResult.report,
+    propDensity,
+    environmentalProps: environmentalPropsResult.props,
+    environmentalPropReport: environmentalPropsResult.report,
     hazards,
     keycards,
     collectibles,

@@ -1,0 +1,928 @@
+import { CELL_TYPES } from '../generation/mazeConfig';
+import {
+  CELL_SIZE,
+  PLAYER_RADIUS,
+  getMazeWorldBounds,
+  gridToWorld,
+} from './worldCoords';
+import { buildPropCollisionIndex } from './gridCollision';
+
+/**
+ * Unified environmental prop & dynamic furniture collision manager for
+ * THE ABYSS Android.
+ *
+ * Extends the native `gridCollision.js` spatial index (`buildPropCollisionIndex`)
+ * without creating a parallel collision solver:
+ * - Converts placed environmental props (#1–10) into exact rotated OBB or circle
+ *   collider descriptors compatible with `gridCollision.js` (`ux, uz, vx, vz,
+ *   localHalfW, localHalfD, minX, maxX, minZ, maxZ`).
+ * - Strictly excludes non-blocking props (`electrical_panel`, `debris_pile`).
+ * - Merges elevator scenery colliders and environmental prop colliders into a
+ *   single grid-bucketed `propCollisionIndex`.
+ * - Supports zero-allocation runtime toggling (`setStaticPropCollidersEnabledByOwner`)
+ *   and dynamic OBB lifecycle (`registerDynamicCollider`, `updateDynamicCollider`,
+ *   `unregisterDynamicCollider`) for tipping/settling furniture.
+ * - Provides 2D SAT OBB overlap checks and corridor clearance validation
+ *   (`>= 1.90m` navigable passage width).
+ */
+
+export const COLLIDER_KIND_OBB = 'obb';
+export const COLLIDER_KIND_CIRCLE = 'circle';
+
+export const NON_BLOCKING_PROP_TYPES = Object.freeze(
+  new Set(['electrical_panel', 'debris_pile'])
+);
+
+export const VISION_BLOCKING_PROP_TYPES = Object.freeze(
+  new Set([
+    'filing_cabinet',
+    'storage_locker',
+    'storage_shelf',
+    'industrial_barrel',
+    'wooden_crate',
+  ])
+);
+
+const DEFAULT_FALLBACK_HALF_EXTENTS = Object.freeze({
+  desk_broken: Object.freeze({ halfW: 0.68, halfD: 0.36 }),
+  chair_broken: Object.freeze({ halfW: 0.24, halfD: 0.25 }),
+  chair_overturned: Object.freeze({ halfW: 0.36, halfD: 0.25 }),
+  filing_cabinet: Object.freeze({ halfW: 0.26, halfD: 0.32 }),
+  filing_cabinet_overturned: Object.freeze({ halfW: 0.64, halfD: 0.28 }),
+  storage_locker: Object.freeze({ halfW: 0.44, halfD: 0.26 }),
+  storage_shelf: Object.freeze({ halfW: 0.62, halfD: 0.26 }),
+  industrial_barrel: Object.freeze({ halfW: 0.31, halfD: 0.31 }),
+  wooden_crate: Object.freeze({ halfW: 0.36, halfD: 0.34 }),
+  toolbox: Object.freeze({ halfW: 0.26, halfD: 0.14 }),
+});
+
+const PILASTER_HALF = 0.27;
+const PILASTER_CORNER_OFF = CELL_SIZE * 0.5 - 0.25 + 0.04 * 1.5; // 1.81m matching buildMazeCeiling.js
+const DEFAULT_MIN_CORRIDOR_CLEARANCE = 1.9;
+
+function clamp(v, min, max) {
+  return v < min ? min : v > max ? max : v;
+}
+
+/**
+ * Recomputes world basis vectors and world AABB bounds on an OBB or circle
+ * descriptor in-place so `gridCollision.js` resolves exact rotated OBBs with
+ * zero per-frame allocations.
+ */
+export function syncColliderWorldBounds(desc) {
+  if (!desc) return desc;
+  const cx = Number.isFinite(desc.cx) ? desc.cx : 0;
+  const cz = Number.isFinite(desc.cz) ? desc.cz : 0;
+  desc.cx = cx;
+  desc.cz = cz;
+
+  if (desc.shape === COLLIDER_KIND_CIRCLE || desc.kind === COLLIDER_KIND_CIRCLE) {
+    const r = Math.max(0.05, Number(desc.radius) || 0.25);
+    desc.shape = COLLIDER_KIND_CIRCLE;
+    desc.kind = COLLIDER_KIND_CIRCLE;
+    desc.radius = r;
+    desc.halfW = r;
+    desc.halfD = r;
+    desc.minX = cx - r;
+    desc.maxX = cx + r;
+    desc.minZ = cz - r;
+    desc.maxZ = cz + r;
+    return desc;
+  }
+
+  const yaw = Number.isFinite(desc.yaw) ? desc.yaw : 0;
+  const localHalfW = Math.max(
+    0.04,
+    Number.isFinite(desc.localHalfW)
+      ? desc.localHalfW
+      : Number.isFinite(desc.halfW)
+        ? desc.halfW
+        : 0.25
+  );
+  const localHalfD = Math.max(
+    0.04,
+    Number.isFinite(desc.localHalfD)
+      ? desc.localHalfD
+      : Number.isFinite(desc.halfD)
+        ? desc.halfD
+        : 0.25
+  );
+
+  const cosY = Math.cos(yaw);
+  const sinY = Math.sin(yaw);
+  const ux = cosY;
+  const uz = -sinY;
+  const vx = sinY;
+  const vz = cosY;
+
+  const worldHalfW = Math.abs(ux) * localHalfW + Math.abs(vx) * localHalfD;
+  const worldHalfD = Math.abs(uz) * localHalfW + Math.abs(vz) * localHalfD;
+
+  desc.shape = COLLIDER_KIND_OBB;
+  desc.kind = COLLIDER_KIND_OBB;
+  desc.yaw = yaw;
+  desc.ux = ux;
+  desc.uz = uz;
+  desc.vx = vx;
+  desc.vz = vz;
+  desc.localHalfW = localHalfW;
+  desc.localHalfD = localHalfD;
+  desc.halfW = worldHalfW;
+  desc.halfD = worldHalfD;
+  desc.minX = cx - worldHalfW;
+  desc.maxX = cx + worldHalfW;
+  desc.minZ = cz - worldHalfD;
+  desc.maxZ = cz + worldHalfD;
+  return desc;
+}
+
+/**
+ * Generates normalized static collider descriptors for all blocking
+ * environmental props (`maze.environmentalProps`, props #1–10).
+ * Non-blocking props (`electrical_panel`, `debris_pile`) emit zero colliders.
+ */
+export function buildEnvironmentalPropColliderDescriptors(maze) {
+  const props = Array.isArray(maze?.environmentalProps)
+    ? maze.environmentalProps
+    : [];
+  if (props.length === 0 || !maze?.grid) return [];
+
+  const descriptors = [];
+
+  for (let i = 0; i < props.length; i += 1) {
+    const prop = props[i];
+    if (!prop || !prop.type) continue;
+    if (NON_BLOCKING_PROP_TYPES.has(prop.type) || prop.blocking === false) {
+      continue;
+    }
+
+    const cellWorld = gridToWorld(prop.row, prop.col, maze);
+    if (!cellWorld) continue;
+
+    const ownerId = prop.id || `prop-${prop.type}-${prop.row}-${prop.col}-${i}`;
+    const px = cellWorld.x + (Number(prop.offsetX) || 0);
+    const pz = cellWorld.z + (Number(prop.offsetZ) || 0);
+    const propYaw = Number(prop.rotationYaw) || 0;
+    const scale = Number(prop.scale) > 0 ? Number(prop.scale) : 1;
+    const cosY = Math.cos(propYaw);
+    const sinY = Math.sin(propYaw);
+    const blocksVision = VISION_BLOCKING_PROP_TYPES.has(prop.type);
+
+    const shapes =
+      Array.isArray(prop.shapes) && prop.shapes.length > 0
+        ? prop.shapes
+        : [
+            {
+              x: 0,
+              z: 0,
+              halfW: DEFAULT_FALLBACK_HALF_EXTENTS[prop.type]?.halfW ?? 0.3,
+              halfD: DEFAULT_FALLBACK_HALF_EXTENTS[prop.type]?.halfD ?? 0.25,
+              yaw: 0,
+            },
+          ];
+
+    for (let s = 0; s < shapes.length; s += 1) {
+      const sh = shapes[s];
+      if (!sh) continue;
+      const lx = Number(sh.x) || 0;
+      const lz = Number(sh.z) || 0;
+      const cx = px + (lx * cosY + lz * sinY) * scale;
+      const cz = pz + (-lx * sinY + lz * cosY) * scale;
+
+      if (sh.shape === COLLIDER_KIND_CIRCLE && Number.isFinite(sh.radius)) {
+        const desc = syncColliderWorldBounds({
+          id: `${ownerId}:s${s}`,
+          ownerId,
+          propId: ownerId,
+          propType: prop.type,
+          category: 'furniture',
+          shape: COLLIDER_KIND_CIRCLE,
+          kind: COLLIDER_KIND_CIRCLE,
+          row: prop.row,
+          col: prop.col,
+          cx,
+          cz,
+          radius: Math.max(0.06, sh.radius * scale),
+          enabled: true,
+          blocksVision,
+          isDynamic: false,
+          _visitStamp: 0,
+          _bucketCells: null,
+        });
+        descriptors.push(desc);
+      } else {
+        const localHalfW = Math.max(0.05, (Number(sh.halfW) || 0.24) * scale);
+        const localHalfD = Math.max(0.05, (Number(sh.halfD) || 0.24) * scale);
+        const yaw = propYaw + (Number(sh.yaw) || 0);
+        const desc = syncColliderWorldBounds({
+          id: `${ownerId}:s${s}`,
+          ownerId,
+          propId: ownerId,
+          propType: prop.type,
+          category: 'furniture',
+          shape: COLLIDER_KIND_OBB,
+          kind: COLLIDER_KIND_OBB,
+          row: prop.row,
+          col: prop.col,
+          cx,
+          cz,
+          yaw,
+          localHalfW,
+          localHalfD,
+          enabled: true,
+          blocksVision,
+          isDynamic: false,
+          _visitStamp: 0,
+          _bucketCells: null,
+        });
+        descriptors.push(desc);
+      }
+    }
+  }
+
+  return descriptors;
+}
+
+function attachIndexMetadata(index) {
+  if (!index) return null;
+  const byOwner = new Map();
+  const dynamicById = new Map();
+  const list = Array.isArray(index.descriptors) ? index.descriptors : [];
+
+  for (let i = 0; i < list.length; i += 1) {
+    const desc = list[i];
+    if (!desc) continue;
+    const ownerKey = desc.ownerId || desc.propId || null;
+    if (ownerKey) {
+      let arr = byOwner.get(ownerKey);
+      if (!arr) {
+        arr = [];
+        byOwner.set(ownerKey, arr);
+      }
+      arr.push(desc);
+    }
+  }
+
+  index.byOwner = byOwner;
+  index.dynamicById = dynamicById;
+  return index;
+}
+
+/**
+ * Merges elevator scenery colliders and environmental prop colliders into a
+ * single unified spatial collision index consumed directly by `gridCollision.js`.
+ */
+export function mergeAndBuildPropCollisionIndex(maze, extraDescriptors = []) {
+  const envDescriptors = buildEnvironmentalPropColliderDescriptors(maze);
+  const extra = Array.isArray(extraDescriptors) ? extraDescriptors : [];
+  if (envDescriptors.length === 0 && extra.length === 0) {
+    return null;
+  }
+  const combined =
+    extra.length > 0 ? [...extra, ...envDescriptors] : envDescriptors;
+  const index = buildPropCollisionIndex(combined, maze);
+  return attachIndexMetadata(index);
+}
+
+function insertDescriptorIntoBuckets(index, desc) {
+  if (!index || !desc) return;
+  if (!index.buckets || index.rows <= 0 || index.cols <= 0) {
+    if (index.overflow.indexOf(desc) === -1) {
+      index.overflow.push(desc);
+    }
+    desc._bucketCells = null;
+    return;
+  }
+
+  const pad = desc.isDoor ? 0.75 : 0.15;
+  const c0 = clamp(
+    Math.floor((desc.minX - pad - index.originX) / CELL_SIZE),
+    0,
+    index.cols - 1
+  );
+  const c1 = clamp(
+    Math.floor((desc.maxX + pad - index.originX) / CELL_SIZE),
+    0,
+    index.cols - 1
+  );
+  const r0 = clamp(
+    Math.floor((desc.minZ - pad - index.originZ) / CELL_SIZE),
+    0,
+    index.rows - 1
+  );
+  const r1 = clamp(
+    Math.floor((desc.maxZ + pad - index.originZ) / CELL_SIZE),
+    0,
+    index.rows - 1
+  );
+
+  const cells = [];
+  for (let r = r0; r <= r1; r += 1) {
+    for (let c = c0; c <= c1; c += 1) {
+      const idx = r * index.cols + c;
+      let bucket = index.buckets[idx];
+      if (!bucket) {
+        bucket = [];
+        index.buckets[idx] = bucket;
+      }
+      bucket.push(desc);
+      cells.push(idx);
+    }
+  }
+  desc._bucketCells = cells;
+  desc._bC0 = c0;
+  desc._bC1 = c1;
+  desc._bR0 = r0;
+  desc._bR1 = r1;
+}
+
+function removeDescriptorFromBuckets(index, desc) {
+  if (!index || !desc) return;
+  const cells = desc._bucketCells;
+  if (Array.isArray(cells) && index.buckets) {
+    for (let i = 0; i < cells.length; i += 1) {
+      const bucket = index.buckets[cells[i]];
+      if (!bucket) continue;
+      const pos = bucket.indexOf(desc);
+      if (pos !== -1) {
+        bucket.splice(pos, 1);
+      }
+    }
+    desc._bucketCells = null;
+  } else if (Array.isArray(index.overflow)) {
+    const pos = index.overflow.indexOf(desc);
+    if (pos !== -1) {
+      index.overflow.splice(pos, 1);
+    }
+  }
+}
+
+/**
+ * Enables or disables all static colliders belonging to `ownerId` (e.g. when a
+ * broken chair tips over and swaps its static OBB for a dynamic swept OBB).
+ */
+export function setStaticPropCollidersEnabledByOwner(index, ownerId, enabled) {
+  if (!index || !ownerId) return 0;
+  let updated = 0;
+  const owned = index.byOwner?.get(ownerId);
+  if (owned) {
+    for (let i = 0; i < owned.length; i += 1) {
+      const d = owned[i];
+      if (!d || d.isDynamic) continue;
+      d.enabled = Boolean(enabled);
+      updated += 1;
+    }
+    return updated;
+  }
+
+  const list = index.descriptors || [];
+  for (let i = 0; i < list.length; i += 1) {
+    const d = list[i];
+    if (!d || d.isDynamic) continue;
+    if (d.ownerId === ownerId || d.propId === ownerId) {
+      d.enabled = Boolean(enabled);
+      updated += 1;
+    }
+  }
+  return updated;
+}
+
+/**
+ * Registers a dynamic OBB or circle collider into the unified spatial index.
+ */
+export function registerDynamicCollider(index, spec) {
+  if (!index || !spec || !spec.id) return null;
+  if (!index.dynamicById) {
+    index.dynamicById = new Map();
+  }
+
+  const existing = index.dynamicById.get(spec.id);
+  if (existing) {
+    return updateDynamicCollider(index, spec.id, spec);
+  }
+
+  const isCircle =
+    spec.shape === COLLIDER_KIND_CIRCLE || spec.kind === COLLIDER_KIND_CIRCLE;
+  const desc = syncColliderWorldBounds({
+    id: spec.id,
+    ownerId: spec.ownerId || spec.propId || spec.id,
+    propId: spec.propId || spec.ownerId || spec.id,
+    propType: spec.propType || 'furniture_dynamic',
+    category: spec.category || 'furniture',
+    shape: isCircle ? COLLIDER_KIND_CIRCLE : COLLIDER_KIND_OBB,
+    kind: isCircle ? COLLIDER_KIND_CIRCLE : COLLIDER_KIND_OBB,
+    row: Number.isInteger(spec.row) ? spec.row : 0,
+    col: Number.isInteger(spec.col) ? spec.col : 0,
+    cx: Number(spec.cx) || 0,
+    cz: Number(spec.cz) || 0,
+    yaw: Number(spec.yaw) || 0,
+    localHalfW: Number.isFinite(spec.localHalfW)
+      ? spec.localHalfW
+      : Number(spec.halfW) || 0.25,
+    localHalfD: Number.isFinite(spec.localHalfD)
+      ? spec.localHalfD
+      : Number(spec.halfD) || 0.25,
+    radius: Number.isFinite(spec.radius) ? spec.radius : undefined,
+    enabled: spec.enabled !== false,
+    blocksVision: Boolean(spec.blocksVision),
+    isDynamic: true,
+    _visitStamp: 0,
+    _bucketCells: null,
+  });
+
+  index.dynamicById.set(desc.id, desc);
+  if (Array.isArray(index.descriptors)) {
+    index.descriptors.push(desc);
+  }
+  insertDescriptorIntoBuckets(index, desc);
+  return desc;
+}
+
+/**
+ * Updates an active dynamic collider's world transform and half-extents in
+ * place. Only touches spatial buckets when the covered cell range changes.
+ */
+export function updateDynamicCollider(index, id, patch) {
+  if (!index || !id || !patch || !index.dynamicById) return null;
+  const desc = index.dynamicById.get(id);
+  if (!desc) return null;
+
+  if (Number.isFinite(patch.cx)) desc.cx = patch.cx;
+  if (Number.isFinite(patch.cz)) desc.cz = patch.cz;
+  if (Number.isFinite(patch.yaw)) desc.yaw = patch.yaw;
+  if (Number.isFinite(patch.localHalfW)) {
+    desc.localHalfW = patch.localHalfW;
+  } else if (Number.isFinite(patch.halfW)) {
+    desc.localHalfW = patch.halfW;
+  }
+  if (Number.isFinite(patch.localHalfD)) {
+    desc.localHalfD = patch.localHalfD;
+  } else if (Number.isFinite(patch.halfD)) {
+    desc.localHalfD = patch.halfD;
+  }
+  if (Number.isFinite(patch.radius)) desc.radius = patch.radius;
+  if (typeof patch.propType === 'string') desc.propType = patch.propType;
+  if (typeof patch.enabled === 'boolean') desc.enabled = patch.enabled;
+
+  syncColliderWorldBounds(desc);
+
+  if (index.buckets && index.rows > 0 && index.cols > 0) {
+    const pad = 0.15;
+    const c0 = clamp(
+      Math.floor((desc.minX - pad - index.originX) / CELL_SIZE),
+      0,
+      index.cols - 1
+    );
+    const c1 = clamp(
+      Math.floor((desc.maxX + pad - index.originX) / CELL_SIZE),
+      0,
+      index.cols - 1
+    );
+    const r0 = clamp(
+      Math.floor((desc.minZ - pad - index.originZ) / CELL_SIZE),
+      0,
+      index.rows - 1
+    );
+    const r1 = clamp(
+      Math.floor((desc.maxZ + pad - index.originZ) / CELL_SIZE),
+      0,
+      index.rows - 1
+    );
+    if (
+      c0 !== desc._bC0 ||
+      c1 !== desc._bC1 ||
+      r0 !== desc._bR0 ||
+      r1 !== desc._bR1
+    ) {
+      removeDescriptorFromBuckets(index, desc);
+      insertDescriptorIntoBuckets(index, desc);
+    }
+  }
+
+  return desc;
+}
+
+/**
+ * Unregisters and disables a dynamic collider from the spatial index.
+ */
+export function unregisterDynamicCollider(index, id) {
+  if (!index || !id || !index.dynamicById) return false;
+  const desc = index.dynamicById.get(id);
+  if (!desc) return false;
+  desc.enabled = false;
+  removeDescriptorFromBuckets(index, desc);
+  index.dynamicById.delete(id);
+  if (Array.isArray(index.descriptors)) {
+    const pos = index.descriptors.indexOf(desc);
+    if (pos !== -1) {
+      index.descriptors.splice(pos, 1);
+    }
+  }
+  return true;
+}
+
+/**
+ * Exact 2D OBB vs circle overlap test on the XZ plane.
+ */
+export function obbOverlapsCircleXZ(
+  cx,
+  cz,
+  ux,
+  uz,
+  vx,
+  vz,
+  halfW,
+  halfD,
+  px,
+  pz,
+  radius
+) {
+  const dx = px - cx;
+  const dz = pz - cz;
+  const lx = dx * ux + dz * uz;
+  const lz = dx * vx + dz * vz;
+  const clx = clamp(lx, -halfW, halfW);
+  const clz = clamp(lz, -halfD, halfD);
+  const rx = lx - clx;
+  const rz = lz - clz;
+  return rx * rx + rz * rz < radius * radius;
+}
+
+/**
+ * Exact 2D Separating Axis Theorem (SAT) overlap test between two XZ OBBs.
+ */
+export function obbsOverlapXZ(
+  ax,
+  az,
+  aux,
+  auz,
+  avx,
+  avz,
+  ahw,
+  ahd,
+  bx,
+  bz,
+  bux,
+  buz,
+  bvx,
+  bvz,
+  bhw,
+  bhd,
+  margin = 0
+) {
+  const m = Number.isFinite(margin) ? margin : 0;
+  const eaW = ahw + m;
+  const eaD = ahd + m;
+  const ebW = bhw;
+  const ebD = bhd;
+  const tx = bx - ax;
+  const tz = bz - az;
+
+  // Test 4 separating axes: A.u, A.v, B.u, B.v
+  let projT = Math.abs(tx * aux + tz * auz);
+  let projR =
+    eaW +
+    ebW * Math.abs(aux * bux + auz * buz) +
+    ebD * Math.abs(aux * bvx + auz * bvz);
+  if (projT >= projR) return false;
+
+  projT = Math.abs(tx * avx + tz * avz);
+  projR =
+    eaD +
+    ebW * Math.abs(avx * bux + avz * buz) +
+    ebD * Math.abs(avx * bvx + avz * bvz);
+  if (projT >= projR) return false;
+
+  projT = Math.abs(tx * bux + tz * buz);
+  projR =
+    ebW +
+    eaW * Math.abs(bux * aux + buz * auz) +
+    eaD * Math.abs(bux * avx + buz * avz);
+  if (projT >= projR) return false;
+
+  projT = Math.abs(tx * bvx + tz * bvz);
+  projR =
+    ebD +
+    eaW * Math.abs(bvx * aux + bvz * auz) +
+    eaD * Math.abs(bvx * avx + bvz * avz);
+  if (projT >= projR) return false;
+
+  return true;
+}
+
+/**
+ * Checks whether a candidate OBB overlaps any enabled prop collider in `index`
+ * (excluding colliders owned by `options.ignoreOwnerId`).
+ */
+export function overlapsAnyOtherPropColliderOBB(
+  cx,
+  cz,
+  ux,
+  uz,
+  vx,
+  vz,
+  halfW,
+  halfD,
+  index,
+  options = {}
+) {
+  if (!index) return false;
+  const ignoreOwnerId = options.ignoreOwnerId || null;
+  const margin = Number.isFinite(options.margin) ? options.margin : 0;
+  const worldHalfW = Math.abs(ux) * halfW + Math.abs(vx) * halfD + margin;
+  const worldHalfD = Math.abs(uz) * halfW + Math.abs(vz) * halfD + margin;
+  const minX = cx - worldHalfW;
+  const maxX = cx + worldHalfW;
+  const minZ = cz - worldHalfD;
+  const maxZ = cz + worldHalfD;
+
+  const testCollider = (other) => {
+    if (!other || other.enabled === false) return false;
+    if (ignoreOwnerId && (other.ownerId === ignoreOwnerId || other.propId === ignoreOwnerId)) {
+      return false;
+    }
+    if (
+      other.maxX < minX ||
+      other.minX > maxX ||
+      other.maxZ < minZ ||
+      other.minZ > maxZ
+    ) {
+      return false;
+    }
+    if (other.shape === COLLIDER_KIND_CIRCLE && Number.isFinite(other.radius)) {
+      return obbOverlapsCircleXZ(
+        cx,
+        cz,
+        ux,
+        uz,
+        vx,
+        vz,
+        halfW,
+        halfD,
+        other.cx,
+        other.cz,
+        other.radius + margin
+      );
+    }
+    const oux = Number.isFinite(other.ux) ? other.ux : 1;
+    const ouz = Number.isFinite(other.uz) ? other.uz : 0;
+    const ovx = Number.isFinite(other.vx) ? other.vx : 0;
+    const ovz = Number.isFinite(other.vz) ? other.vz : 1;
+    const ohw = Number.isFinite(other.localHalfW) ? other.localHalfW : other.halfW || 0.25;
+    const ohd = Number.isFinite(other.localHalfD) ? other.localHalfD : other.halfD || 0.25;
+    return obbsOverlapXZ(
+      cx,
+      cz,
+      ux,
+      uz,
+      vx,
+      vz,
+      halfW,
+      halfD,
+      other.cx,
+      other.cz,
+      oux,
+      ouz,
+      ovx,
+      ovz,
+      ohw,
+      ohd,
+      margin
+    );
+  };
+
+  if (index.buckets && index.rows > 0 && index.cols > 0) {
+    const c0 = clamp(Math.floor((minX - index.originX) / CELL_SIZE), 0, index.cols - 1);
+    const c1 = clamp(Math.floor((maxX - index.originX) / CELL_SIZE), 0, index.cols - 1);
+    const r0 = clamp(Math.floor((minZ - index.originZ) / CELL_SIZE), 0, index.rows - 1);
+    const r1 = clamp(Math.floor((maxZ - index.originZ) / CELL_SIZE), 0, index.rows - 1);
+    const stamp = (index.visitSeq = (index.visitSeq || 0) + 1);
+
+    for (let r = r0; r <= r1; r += 1) {
+      const rowOff = r * index.cols;
+      for (let c = c0; c <= c1; c += 1) {
+        const bucket = index.buckets[rowOff + c];
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i += 1) {
+          const other = bucket[i];
+          if (!other || other._visitStamp === stamp) continue;
+          other._visitStamp = stamp;
+          if (testCollider(other)) return true;
+        }
+      }
+    }
+  }
+
+  const overflow = index.overflow || [];
+  for (let i = 0; i < overflow.length; i += 1) {
+    if (testCollider(overflow[i])) return true;
+  }
+
+  return false;
+}
+
+/**
+ * Checks whether an OBB overlaps any nearby structural concrete pilaster plinth
+ * generated by `buildMazeCeiling.js`.
+ */
+export function overlapsNearbyPilasterOBB(
+  maze,
+  cx,
+  cz,
+  ux,
+  uz,
+  vx,
+  vz,
+  halfW,
+  halfD,
+  margin = 0.02
+) {
+  const grid = maze?.grid;
+  if (!Array.isArray(grid) || grid.length === 0) return false;
+  const rows = grid.length;
+  const cols = grid[0]?.length || 0;
+  const bounds = getMazeWorldBounds(maze);
+  if (!bounds) return false;
+
+  const estCol = Math.floor((cx - bounds.originX) / CELL_SIZE);
+  const estRow = Math.floor((cz - bounds.originZ) / CELL_SIZE);
+  const rMin = Math.max(0, (estRow - 2) & ~1);
+  const rMax = Math.min(rows - 1, estRow + 2);
+  const cMin = Math.max(0, (estCol - 2) & ~1);
+  const cMax = Math.min(cols - 1, estCol + 2);
+
+  for (let r = rMin; r <= rMax; r += 2) {
+    for (let c = cMin; c <= cMax; c += 2) {
+      if (grid[r][c] !== CELL_TYPES.WALL) continue;
+      const wp = gridToWorld(r, c, maze);
+      if (!wp) continue;
+      for (let sx = -1; sx <= 1; sx += 2) {
+        for (let sz = -1; sz <= 1; sz += 2) {
+          const px = wp.x + sx * PILASTER_CORNER_OFF;
+          const pz = wp.z + sz * PILASTER_CORNER_OFF;
+          if (
+            obbsOverlapXZ(
+              cx,
+              cz,
+              ux,
+              uz,
+              vx,
+              vz,
+              halfW,
+              halfD,
+              px,
+              pz,
+              1,
+              0,
+              0,
+              1,
+              PILASTER_HALF,
+              PILASTER_HALF,
+              margin
+            )
+          ) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Validates that a candidate dynamic or static OBB collider does not clip into
+ * walls, pilasters, or other props and preserves at least `minClearance` (1.90m)
+ * of navigable corridor width across the cell.
+ */
+export function validatePropColliderPlacement(maze, spec, options = {}) {
+  const grid = maze?.grid;
+  if (!Array.isArray(grid) || grid.length === 0 || !spec) {
+    return { valid: false, reason: 'invalid_input' };
+  }
+  const rows = grid.length;
+  const cols = grid[0]?.length || 0;
+  const bounds = getMazeWorldBounds(maze);
+  if (!bounds) {
+    return { valid: false, reason: 'invalid_bounds' };
+  }
+
+  const cx = Number(spec.cx) || 0;
+  const cz = Number(spec.cz) || 0;
+  const yaw = Number(spec.yaw) || 0;
+  const halfW = Math.max(
+    0.04,
+    Number.isFinite(spec.localHalfW) ? spec.localHalfW : Number(spec.halfW) || 0.25
+  );
+  const halfD = Math.max(
+    0.04,
+    Number.isFinite(spec.localHalfD) ? spec.localHalfD : Number(spec.halfD) || 0.25
+  );
+  const ux = Math.cos(yaw);
+  const uz = -Math.sin(yaw);
+  const vx = Math.sin(yaw);
+  const vz = Math.cos(yaw);
+  const worldHalfW = Math.abs(ux) * halfW + Math.abs(vx) * halfD;
+  const worldHalfD = Math.abs(uz) * halfW + Math.abs(vz) * halfD;
+  const minX = cx - worldHalfW;
+  const maxX = cx + worldHalfW;
+  const minZ = cz - worldHalfD;
+  const maxZ = cz + worldHalfD;
+
+  const wallMargin = Number.isFinite(options.wallMargin) ? options.wallMargin : 0.02;
+  const c0 = Math.floor((minX - wallMargin - bounds.originX) / CELL_SIZE);
+  const c1 = Math.floor((maxX + wallMargin - bounds.originX) / CELL_SIZE);
+  const r0 = Math.floor((minZ - wallMargin - bounds.originZ) / CELL_SIZE);
+  const r1 = Math.floor((maxZ + wallMargin - bounds.originZ) / CELL_SIZE);
+
+  if (r0 < 0 || r1 >= rows || c0 < 0 || c1 >= cols) {
+    return { valid: false, reason: 'out_of_bounds' };
+  }
+
+  for (let r = r0; r <= r1; r += 1) {
+    for (let c = c0; c <= c1; c += 1) {
+      if (grid[r][c] !== CELL_TYPES.WALL) continue;
+      const cellMinX = bounds.originX + c * CELL_SIZE;
+      const cellMaxX = cellMinX + CELL_SIZE;
+      const cellMinZ = bounds.originZ + r * CELL_SIZE;
+      const cellMaxZ = cellMinZ + CELL_SIZE;
+      const wCx = (cellMinX + cellMaxX) * 0.5;
+      const wCz = (cellMinZ + cellMaxZ) * 0.5;
+      if (
+        obbsOverlapXZ(
+          cx,
+          cz,
+          ux,
+          uz,
+          vx,
+          vz,
+          halfW,
+          halfD,
+          wCx,
+          wCz,
+          1,
+          0,
+          0,
+          1,
+          CELL_SIZE * 0.5,
+          CELL_SIZE * 0.5,
+          wallMargin
+        )
+      ) {
+        return { valid: false, reason: 'wall_overlap' };
+      }
+    }
+  }
+
+  if (overlapsNearbyPilasterOBB(maze, cx, cz, ux, uz, vx, vz, halfW, halfD, 0.015)) {
+    return { valid: false, reason: 'pilaster_overlap' };
+  }
+
+  const index = options.index || null;
+  if (
+    index &&
+    overlapsAnyOtherPropColliderOBB(cx, cz, ux, uz, vx, vz, halfW, halfD, index, {
+      ignoreOwnerId: options.ignoreOwnerId || spec.ownerId || spec.propId || null,
+      margin: 0.03,
+    })
+  ) {
+    return { valid: false, reason: 'prop_overlap' };
+  }
+
+  // Enforce >= minClearance (1.90m) corridor passage width in the host cell
+  const minClearance = Number.isFinite(options.minClearance)
+    ? options.minClearance
+    : Math.max(DEFAULT_MIN_CORRIDOR_CLEARANCE, PLAYER_RADIUS * 2 + 0.4);
+  const hostCol = clamp(Math.floor((cx - bounds.originX) / CELL_SIZE), 0, cols - 1);
+  const hostRow = clamp(Math.floor((cz - bounds.originZ) / CELL_SIZE), 0, rows - 1);
+  const cellLeft = bounds.originX + hostCol * CELL_SIZE;
+  const cellRight = cellLeft + CELL_SIZE;
+  const cellTop = bounds.originZ + hostRow * CELL_SIZE;
+  const cellBottom = cellTop + CELL_SIZE;
+
+  const northWall = hostRow > 0 && grid[hostRow - 1][hostCol] === CELL_TYPES.WALL;
+  const southWall = hostRow < rows - 1 && grid[hostRow + 1][hostCol] === CELL_TYPES.WALL;
+  const westWall = hostCol > 0 && grid[hostRow][hostCol - 1] === CELL_TYPES.WALL;
+  const eastWall = hostCol < cols - 1 && grid[hostRow][hostCol + 1] === CELL_TYPES.WALL;
+
+  // East-West corridor (walls N and S): check vertical passage gap
+  if (northWall && southWall) {
+    const gapNorth = minZ - cellTop;
+    const gapSouth = cellBottom - maxZ;
+    if (Math.max(gapNorth, gapSouth) < minClearance) {
+      return { valid: false, reason: 'corridor_clearance_ns' };
+    }
+  }
+  // North-South corridor (walls W and E): check horizontal passage gap
+  if (westWall && eastWall) {
+    const gapWest = minX - cellLeft;
+    const gapEast = cellRight - maxX;
+    if (Math.max(gapWest, gapEast) < minClearance) {
+      return { valid: false, reason: 'corridor_clearance_ew' };
+    }
+  }
+
+  return { valid: true, reason: null };
+}
+
+export const validateHazardColliderPlacement = validatePropColliderPlacement;

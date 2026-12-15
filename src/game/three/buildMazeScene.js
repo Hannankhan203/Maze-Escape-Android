@@ -27,7 +27,17 @@ import {
   stepCeilingLights,
   syncCeilingLightsQuality,
 } from './buildCeilingLights';
-import { buildPropCollisionIndex } from '../world/gridCollision';
+import { mergeAndBuildPropCollisionIndex } from '../world/propCollision';
+import {
+  buildEnvironmentalProps,
+  collectEnvironmentalPropPresetTextures,
+  disposeEnvironmentalProps,
+  isEnvironmentalPropPresetCached,
+  pruneUnusedEnvironmentalPropPools,
+  syncEnvironmentalPropsQuality,
+  warmEnvironmentalPropTextureSetAsync,
+} from './buildEnvironmentalProps';
+import { EnvironmentalFurnitureController } from './EnvironmentalFurnitureController';
 import {
   buildElevatorScenery,
   disposeElevatorScenery,
@@ -303,6 +313,7 @@ export function areMazeScenePresetTexturesCached(
     isMazeSurfacePresetCached(presetId) &&
       isElevatorSceneryPresetCached(presetId) &&
       isCeilingVentPresetCached(presetId) &&
+      isEnvironmentalPropPresetCached(presetId) &&
       isPlayerTexturePresetCached(presetId)
   );
 }
@@ -352,6 +363,13 @@ export async function prepareMazeScenePresetResourcesAsync(
   });
   if (!ventBundle || isCancelled()) return false;
 
+  if (isCancelled()) return false;
+  const propBundle = await warmEnvironmentalPropTextureSetAsync(presetId, {
+    shouldCancel: isCancelled,
+    budgetMs,
+  });
+  if (!propBundle || isCancelled()) return false;
+
   for (let i = 0; i < PLAYER_TEXTURE_KEYS.length; i += 1) {
     if (isCancelled()) return false;
     const playerBundle = await warmPlayerTextureFamilyAsync(PLAYER_TEXTURE_KEYS[i], {
@@ -398,6 +416,14 @@ function disposePartialSceneSubsystems(parts, scene) {
     }
     parts.ceilingVentsGroup = null;
   }
+  if (parts.environmentalPropsGroup) {
+    try {
+      disposeEnvironmentalProps(parts.environmentalPropsGroup);
+    } catch {
+      // Ignore partial teardown errors.
+    }
+    parts.environmentalPropsGroup = null;
+  }
   if (parts.elevatorSceneryGroup) {
     try {
       disposeElevatorScenery(parts.elevatorSceneryGroup);
@@ -441,6 +467,7 @@ function createMazeSceneController({
   cameraPose,
   renderer = null,
   deferInactiveShadowCast = false,
+  onFurnitureCue = null,
 }) {
   let activeConfig = resolveRenderConfig(initialConfig || {});
   let disposed = false;
@@ -500,9 +527,22 @@ function createMazeSceneController({
   const elevatorColliders = parts.elevatorSceneryGroup
     ? getElevatorColliderDescriptors(parts.elevatorSceneryGroup)
     : [];
-  let propCollisionIndex =
-    elevatorColliders.length > 0
-      ? buildPropCollisionIndex(elevatorColliders, initialMaze)
+  let propCollisionIndex = initialMaze
+    ? mergeAndBuildPropCollisionIndex(initialMaze, elevatorColliders)
+    : null;
+
+  const environmentalFurnitureController =
+    initialMaze && parts.environmentalPropsGroup
+      ? new EnvironmentalFurnitureController({
+          root,
+          maze: initialMaze,
+          propsGroup: parts.environmentalPropsGroup,
+          propCollisionIndex,
+          reducedMotion: Boolean(activeConfig.reducedMotion),
+          particlesEnabled: activeConfig?.environment?.particlesEnabled !== false,
+          qualityPreset: activeQualityPreset,
+          onFurnitureCue,
+        })
       : null;
 
   const initialPlayerX = Number.isFinite(parts.playerGroup?.position?.x)
@@ -819,6 +859,9 @@ function createMazeSceneController({
       if (parts.elevatorSceneryGroup) {
         syncElevatorSceneryQuality(parts.elevatorSceneryGroup, nextPreset);
       }
+      if (parts.environmentalPropsGroup) {
+        syncEnvironmentalPropsQuality(parts.environmentalPropsGroup, nextPreset);
+      }
       if (parts.playerGroup) {
         syncPlayerQuality(parts.playerGroup, nextPreset);
       }
@@ -835,7 +878,16 @@ function createMazeSceneController({
       pruneUnusedMazeSurfacePools(nextPreset, pruneOptions);
       pruneUnusedCeilingVentPools(nextPreset, pruneOptions);
       pruneUnusedElevatorSceneryPools(nextPreset, pruneOptions);
+      pruneUnusedEnvironmentalPropPools(nextPreset, pruneOptions);
       pruneUnusedPlayerTexturePools(nextPreset, pruneOptions);
+    }
+
+    if (environmentalFurnitureController && !environmentalFurnitureController.isDisposed) {
+      environmentalFurnitureController.setConfig({
+        reducedMotion: Boolean(activeConfig?.reducedMotion),
+        particlesEnabled: activeConfig?.environment?.particlesEnabled !== false,
+        qualityPreset: nextPreset,
+      });
     }
 
     if ((activeConfig?.environment?.maxDynamicLights || 0) <= 0) {
@@ -890,11 +942,20 @@ function createMazeSceneController({
     reducedMotion: false,
   };
 
+  const furnitureStepOptions = {
+    playerPosition: null,
+    cameraPosition: null,
+    reducedMotion: false,
+    paused: false,
+  };
+
   return {
     root,
     mazeGroup: parts.mazeGroup,
     environmentGroup: parts.environmentGroup,
     elevatorSceneryGroup: parts.elevatorSceneryGroup,
+    environmentalPropsGroup: parts.environmentalPropsGroup,
+    environmentalFurnitureController,
     propColliders: propCollisionIndex,
     elevatorColliders,
     getElevatorFloorHeightAtWorld(x, z) {
@@ -1049,6 +1110,12 @@ function createMazeSceneController({
       if (isCeilingVentPresetCached(resolvedPreset)) {
         addBundle(getGalvanizedMetalTextureSet(resolvedPreset));
       }
+      if (isEnvironmentalPropPresetCached(resolvedPreset)) {
+        const propTextures = collectEnvironmentalPropPresetTextures(resolvedPreset);
+        for (let i = 0; i < propTextures.length; i += 1) {
+          addTex(propTextures[i]);
+        }
+      }
       if (isPlayerTexturePresetCached(resolvedPreset)) {
         const playerSet = getPlayerTextureSet({ qualityPreset: resolvedPreset });
         for (let i = 0; i < PLAYER_TEXTURE_KEYS.length; i += 1) {
@@ -1128,6 +1195,16 @@ function createMazeSceneController({
       if (disposed || !playerAnimator || playerAnimator.isDisposed) return;
       playerAnimator.reset();
     },
+    resetEnvironmentalFurniture() {
+      if (
+        disposed ||
+        !environmentalFurnitureController ||
+        environmentalFurnitureController.isDisposed
+      ) {
+        return;
+      }
+      environmentalFurnitureController.reset();
+    },
     update(deltaSec, elapsedSec, frameOptions = {}) {
       if (disposed || frameOptions.paused) return;
 
@@ -1175,6 +1252,17 @@ function createMazeSceneController({
         updateExtractionElevatorScenery(parts.elevatorSceneryGroup, dt, elapsedSec);
       }
 
+      if (
+        environmentalFurnitureController &&
+        !environmentalFurnitureController.isDisposed
+      ) {
+        furnitureStepOptions.playerPosition = frameOptions.playerPosition || null;
+        furnitureStepOptions.cameraPosition = frameOptions.cameraPosition || null;
+        furnitureStepOptions.reducedMotion = reducedMotion;
+        furnitureStepOptions.paused = false;
+        environmentalFurnitureController.update(dt, furnitureStepOptions);
+      }
+
       if (parts.environmentGroup) {
         envAtmosphereStepOptions.reducedMotion = reducedMotion;
         envAtmosphereStepOptions.paused = false;
@@ -1198,10 +1286,22 @@ function createMazeSceneController({
     dispose() {
       if (disposed) return;
       disposed = true;
+      if (
+        environmentalFurnitureController &&
+        !environmentalFurnitureController.isDisposed
+      ) {
+        try {
+          environmentalFurnitureController.dispose();
+        } catch {
+          // Ignore furniture controller teardown errors.
+        }
+      }
       elevatorColliders.length = 0;
       propCollisionIndex = null;
       ceilingLightsStepOptions.focusWorldPos = null;
       spiritLanternStepOptions.playerPosition = null;
+      furnitureStepOptions.playerPosition = null;
+      furnitureStepOptions.cameraPosition = null;
 
       if (spotlight) {
         spotlight.intensity = 0;
@@ -1314,6 +1414,7 @@ export function buildMazeScene(
     environmentGroup: null,
     mazeGroup: null,
     elevatorSceneryGroup: null,
+    environmentalPropsGroup: null,
     ceilingVentsGroup: null,
     ceilingLightsGroup: null,
     collectibleManager: null,
@@ -1361,6 +1462,16 @@ export function buildMazeScene(
       });
       if (parts.elevatorSceneryGroup) {
         root.add(parts.elevatorSceneryGroup);
+      }
+    }
+
+    // 3b. Core Environmental Props (#1–12)
+    if (maze) {
+      parts.environmentalPropsGroup = buildEnvironmentalProps(maze, {
+        qualityPreset: activeQualityPreset,
+      });
+      if (parts.environmentalPropsGroup) {
+        root.add(parts.environmentalPropsGroup);
       }
     }
 
@@ -1432,6 +1543,10 @@ export function buildMazeScene(
       cameraPose,
       renderer: options?.renderer || null,
       deferInactiveShadowCast: Boolean(options?.deferInactiveShadowCast),
+      onFurnitureCue:
+        typeof options?.onFurnitureCue === 'function'
+          ? options.onFurnitureCue
+          : null,
     });
     return controller;
   } catch (error) {
@@ -1469,6 +1584,7 @@ export async function buildMazeSceneAsync(
     environmentGroup: null,
     mazeGroup: null,
     elevatorSceneryGroup: null,
+    environmentalPropsGroup: null,
     ceilingVentsGroup: null,
     ceilingLightsGroup: null,
     collectibleManager: null,
@@ -1579,6 +1695,29 @@ export async function buildMazeSceneAsync(
       }
     }
 
+    // 3b. Warm environmental prop procedural textures, then build Core Environmental Props (#1–12)
+    if (maze) {
+      if (!(await checkpoint())) return null;
+      const propTexWarmed = await warmEnvironmentalPropTextureSetAsync(
+        activeQualityPreset,
+        {
+          shouldCancel: isCancelled,
+          budgetMs: 8,
+        }
+      );
+      if (!propTexWarmed || isCancelled()) {
+        disposePartialSceneSubsystems(parts, scene);
+        return null;
+      }
+      if (!(await checkpoint())) return null;
+      parts.environmentalPropsGroup = buildEnvironmentalProps(maze, {
+        qualityPreset: activeQualityPreset,
+      });
+      if (parts.environmentalPropsGroup) {
+        root.add(parts.environmentalPropsGroup);
+      }
+    }
+
     // 4. Ceiling Ventilation Grilles & Overhead HVAC Ductwork
     if (maze) {
       if (!(await checkpoint())) return null;
@@ -1678,6 +1817,10 @@ export async function buildMazeSceneAsync(
       cameraPose,
       renderer: options?.renderer || null,
       deferInactiveShadowCast: Boolean(options?.deferInactiveShadowCast),
+      onFurnitureCue:
+        typeof options?.onFurnitureCue === 'function'
+          ? options.onFurnitureCue
+          : null,
     });
     return controller;
   } catch (error) {

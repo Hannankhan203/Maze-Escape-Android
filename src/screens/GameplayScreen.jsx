@@ -125,6 +125,7 @@ import {
 } from '../theme/tokens';
 import {
   triggerAbilityHaptic,
+  triggerFurnitureImpactHaptic,
   triggerGateUnlockHaptic,
   triggerKeycardHaptic,
   triggerPickupHaptic,
@@ -441,6 +442,7 @@ export default function GameplayScreen({
     clearPendingElevatorCues,
     pauseElevatorAudio,
     resumeElevatorAudio,
+    playFurnitureCue,
     emitAudioSubtitle,
     clearAudioSubtitles,
     subtitleFeed,
@@ -2487,6 +2489,36 @@ export default function GameplayScreen({
     [clearPendingElevatorCues, playElevatorCue, stopElevatorCues]
   );
 
+  const handleFurnitureCue = useCallback(
+    (cuePayload) => {
+      if (!cuePayload || typeof cuePayload !== 'object' || !cuePayload.cue) {
+        return;
+      }
+      const paused = Boolean(
+        isPauseMenuOpenRef.current ||
+          isExternalOverlayOpenRef.current ||
+          !isAppActiveRef.current ||
+          isGameOverRef.current ||
+          hasWonRef.current
+      );
+      if (paused) return;
+      playFurnitureCue?.({
+        cue: cuePayload.cue,
+        distance: cuePayload.distance,
+        intensity: cuePayload.intensity,
+        paused: false,
+      });
+      if (
+        cuePayload.cue === 'chair_tip_full' &&
+        Number.isFinite(cuePayload.distance) &&
+        cuePayload.distance <= 5.5
+      ) {
+        triggerFurnitureImpactHaptic(touchHapticsEnabled);
+      }
+    },
+    [playFurnitureCue, touchHapticsEnabled]
+  );
+
   const handlePlayerCellChange = useCallback((cell) => {
     if (!cell || !Number.isInteger(cell.row) || !Number.isInteger(cell.col)) {
       return;
@@ -3910,6 +3942,7 @@ export default function GameplayScreen({
           onExtractionSequenceChange={handleExtractionSequenceChange}
           onExtractionComplete={handleExtractionComplete}
           onElevatorAudioEvent={handleElevatorAudioEvent}
+          onFurnitureCue={handleFurnitureCue}
           onMazeSwapped={handleMazeSwapped}
           onReady={handleViewportReady}
           onContextLost={handleViewportContextLost}

@@ -257,6 +257,10 @@ export class NativeSceneSession {
       typeof options.onElevatorAudioEvent === 'function'
         ? options.onElevatorAudioEvent
         : null;
+    this._onFurnitureCue =
+      typeof options.onFurnitureCue === 'function'
+        ? options.onFurnitureCue
+        : null;
     this._onContextLost =
       typeof options.onContextLost === 'function' ? options.onContextLost : null;
     this._onError =
@@ -729,6 +733,7 @@ export class NativeSceneSession {
           this.mazeSceneData,
           {
             renderer: this.renderer,
+            onFurnitureCue: (cuePayload) => this._emitFurnitureCue(cuePayload),
           }
         );
         this._completeSceneSetup(controller, builtConfig);
@@ -1055,6 +1060,7 @@ export class NativeSceneSession {
           {
             renderer: this.renderer,
             deferInactiveShadowCast: initialShadowDeferral,
+            onFurnitureCue: (cuePayload) => this._emitFurnitureCue(cuePayload),
             shouldCancel: () =>
               checkCancelled() || this._pendingInitVersion !== initVersion,
           }
@@ -1553,6 +1559,15 @@ export class NativeSceneSession {
       this._onElevatorAudioEvent(payload);
     } catch {
       // Isolate audio listener errors from simulation loop.
+    }
+  }
+
+  _emitFurnitureCue(payload) {
+    if (this.isDisposed || !this._onFurnitureCue || !payload) return;
+    try {
+      this._onFurnitureCue(payload);
+    } catch {
+      // Isolate furniture cue listener errors from simulation loop.
     }
   }
 
@@ -5934,6 +5949,7 @@ export class NativeSceneSession {
           {
             renderer: this.renderer,
             deferInactiveShadowCast: deferSwapInactiveShadow,
+            onFurnitureCue: (cuePayload) => this._emitFurnitureCue(cuePayload),
           }
         );
         if (!nextController) {
@@ -6888,6 +6904,7 @@ export class NativeSceneSession {
     this._onExtractionSequenceChange = null;
     this._onExtractionComplete = null;
     this._onElevatorAudioEvent = null;
+    this._onFurnitureCue = null;
     this._pendingExtractionCell = null;
     this._initialGameplayStateToSync = null;
     this._pendingInitVersion += 1;

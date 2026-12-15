@@ -17,6 +17,7 @@ import {
   ElevatorAudioController,
   getElevatorCueSubtitle,
 } from './ElevatorAudioController';
+import { EnvironmentalFurnitureSfxController } from './EnvironmentalFurnitureSfxController';
 import { AudioEngineContext } from './useAudioEngine';
 
 const DEFAULT_SETTINGS = Object.freeze({
@@ -99,6 +100,7 @@ export function AudioEngineProvider({
   const flashlightSfxRef = useRef(null);
   const collectibleSfxRef = useRef(null);
   const elevatorAudioRef = useRef(null);
+  const furnitureSfxRef = useRef(null);
   const subtitleListenersRef = useRef(new Set());
   const subtitleClearListenersRef = useRef(new Set());
   const subtitleSeqRef = useRef(0);
@@ -266,6 +268,24 @@ export function AudioEngineProvider({
     return elevatorAudioRef.current;
   }, [clearAudioSubtitles, emitAudioSubtitle]);
 
+  const getFurnitureSfxController = useCallback(() => {
+    if (!furnitureSfxRef.current) {
+      const sfxCtrl = new EnvironmentalFurnitureSfxController({
+        master: audioSettingsRef.current.master,
+        effects: audioSettingsRef.current.effects,
+        muted: audioSettingsRef.current.muted,
+      });
+      if (
+        isAppBackgroundedRef.current ||
+        (AppState.currentState || 'active') !== 'active'
+      ) {
+        sfxCtrl.handleAppBackground();
+      }
+      furnitureSfxRef.current = sfxCtrl;
+    }
+    return furnitureSfxRef.current;
+  }, []);
+
   // React to SettingsContext audio changes (local hydration, cloud hydration, user edits, sign-out)
   useEffect(() => {
     if (!settingsContext?.audio) {
@@ -315,6 +335,13 @@ export function AudioEngineProvider({
         muted: nextMix.muted,
       });
     }
+    if (furnitureSfxRef.current) {
+      furnitureSfxRef.current.setVolumeSettings({
+        master: nextMix.master,
+        effects: nextMix.effects,
+        muted: nextMix.muted,
+      });
+    }
   }, [settingsContext?.audio]);
 
   // Android foreground/background AppState lifecycle management
@@ -329,6 +356,7 @@ export function AudioEngineProvider({
       flashlightSfxRef.current?.handleAppBackground();
       collectibleSfxRef.current?.handleAppBackground();
       elevatorAudioRef.current?.handleAppBackground();
+      furnitureSfxRef.current?.handleAppBackground();
       if (isMountedRef.current) {
         setIsPauseAmbiencePlaying(false);
       }
@@ -342,6 +370,7 @@ export function AudioEngineProvider({
         flashlightSfxRef.current?.handleAppBackground();
         collectibleSfxRef.current?.handleAppBackground();
         elevatorAudioRef.current?.handleAppBackground();
+        furnitureSfxRef.current?.handleAppBackground();
         if (isMountedRef.current) {
           setIsPauseAmbiencePlaying(false);
         }
@@ -352,6 +381,7 @@ export function AudioEngineProvider({
         flashlightSfxRef.current?.handleAppForeground();
         collectibleSfxRef.current?.handleAppForeground();
         elevatorAudioRef.current?.handleAppForeground();
+        furnitureSfxRef.current?.handleAppForeground();
         if (isMountedRef.current) {
           setIsPauseAmbiencePlaying(
             Boolean(pauseControllerRef.current?.isRunning())
@@ -396,6 +426,10 @@ export function AudioEngineProvider({
       if (elevatorAudioRef.current) {
         elevatorAudioRef.current.dispose();
         elevatorAudioRef.current = null;
+      }
+      if (furnitureSfxRef.current) {
+        furnitureSfxRef.current.dispose();
+        furnitureSfxRef.current = null;
       }
     };
   }, []);
@@ -502,6 +536,13 @@ export function AudioEngineProvider({
           muted: nextMix.muted,
         });
       }
+      if (furnitureSfxRef.current) {
+        furnitureSfxRef.current.setVolumeSettings({
+          master: nextMix.master,
+          effects: nextMix.effects,
+          muted: nextMix.muted,
+        });
+      }
       setAudioSettings(nextMix);
 
       if (
@@ -594,6 +635,19 @@ export function AudioEngineProvider({
     elevatorAudioRef.current.resume();
   }, []);
 
+  const playFurnitureCue = useCallback(
+    (payload = {}) => {
+      const sfxCtrl = getFurnitureSfxController();
+      sfxCtrl.setVolumeSettings({
+        master: audioSettingsRef.current.master,
+        effects: audioSettingsRef.current.effects,
+        muted: audioSettingsRef.current.muted,
+      });
+      return sfxCtrl.playFurnitureCue(payload);
+    },
+    [getFurnitureSfxController]
+  );
+
   const subscribeSubtitles = useCallback((listener) => {
     if (typeof listener !== 'function') return () => {};
     subtitleListenersRef.current.add(listener);
@@ -638,6 +692,7 @@ export function AudioEngineProvider({
       clearPendingElevatorCues,
       pauseElevatorAudio,
       resumeElevatorAudio,
+      playFurnitureCue,
       emitAudioSubtitle,
       clearAudioSubtitles,
       subscribeSubtitles,
@@ -663,6 +718,7 @@ export function AudioEngineProvider({
       clearPendingElevatorCues,
       pauseElevatorAudio,
       resumeElevatorAudio,
+      playFurnitureCue,
       emitAudioSubtitle,
       clearAudioSubtitles,
       subscribeSubtitles,
