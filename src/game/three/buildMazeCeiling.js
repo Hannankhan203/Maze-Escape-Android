@@ -59,11 +59,15 @@ export const MAZE_CEILING_PALETTE = Object.freeze({
   pillar: 0x31435e, // Wall-engaged concrete pilasters & capitals
 });
 
-function buildMergedBoxesGeometry(boxes, tileUnits = CELL_SIZE * 2) {
+function buildMergedBoxesGeometry(
+  boxes,
+  tileUnits = CELL_SIZE * 2,
+  storeBoxBounds = false
+) {
   return buildMergedBoxesWithCulling(boxes, {
     tileUnits,
     worldTileUVs: true,
-    storeBoxBounds: false,
+    storeBoxBounds: Boolean(storeBoxBounds),
     includeVertexColors: true,
   });
 }
@@ -74,7 +78,8 @@ function buildCeilingBoxLayer(
   material,
   chunkLayout,
   forceMultiChunk = false,
-  castShadow = false
+  castShadow = false,
+  storeBoxBounds = false
 ) {
   if (!boxes || boxes.length === 0) return null;
 
@@ -107,13 +112,17 @@ function buildCeilingBoxLayer(
   if (useChunks) {
     for (let cIdx = 0; cIdx < buckets.length; cIdx += 1) {
       if (buckets[cIdx].length === 0) continue;
-      const geo = buildMergedBoxesGeometry(buckets[cIdx], CELL_SIZE * 2);
+      const geo = buildMergedBoxesGeometry(
+        buckets[cIdx],
+        CELL_SIZE * 2,
+        storeBoxBounds
+      );
       if (geo) {
         chunkEntries.push({ chunkIndex: cIdx, geometry: geo });
       }
     }
   } else {
-    const geo = buildMergedBoxesGeometry(boxes, CELL_SIZE * 2);
+    const geo = buildMergedBoxesGeometry(boxes, CELL_SIZE * 2, storeBoxBounds);
     if (geo) {
       chunkEntries.push({ chunkIndex: 0, geometry: geo });
     }
@@ -432,7 +441,8 @@ export function buildMazeCeiling(
     beamMat,
     chunkLayout,
     false,
-    false
+    false,
+    true
   );
   if (beamsMesh) {
     ceilingGroup.add(beamsMesh);

@@ -5742,6 +5742,9 @@ export class NativeSceneSession {
     mazeUpdateOpts.cameraPosition = this.camera.position;
     mazeUpdateOpts.spiritLanternActive = spiritLanternActive;
     mazeUpdateOpts.collectiblesSteppedExternally = true;
+    mazeUpdateOpts.suppressOutages = Boolean(
+      spawnActive || extractionActive || this._levelTransitionState.active
+    );
     this.mazeController.update(dt, this._elapsedSec, mazeUpdateOpts);
 
     if (extractionAltitudeY > 0 || this._shaftDarknessApplied) {

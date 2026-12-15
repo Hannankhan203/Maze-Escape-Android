@@ -27,6 +27,11 @@ import {
   stepCeilingLights,
   syncCeilingLightsQuality,
 } from './buildCeilingLights';
+import {
+  buildCeilingElectrical,
+  disposeCeilingElectrical,
+  syncCeilingElectricalQuality,
+} from './buildCeilingElectrical';
 import { mergeAndBuildPropCollisionIndex } from '../world/propCollision';
 import {
   buildEnvironmentalProps,
@@ -406,6 +411,14 @@ function disposePartialSceneSubsystems(parts, scene) {
       // Ignore partial teardown errors.
     }
     parts.playerGroup = null;
+  }
+  if (parts.ceilingElectricalGroup) {
+    try {
+      disposeCeilingElectrical(parts.ceilingElectricalGroup);
+    } catch {
+      // Ignore partial teardown errors.
+    }
+    parts.ceilingElectricalGroup = null;
   }
   if (parts.ceilingLightsGroup) {
     try {
@@ -871,6 +884,9 @@ function createMazeSceneController({
       if (parts.ceilingVentsGroup) {
         syncCeilingVentsQuality(parts.ceilingVentsGroup, nextPreset);
       }
+      if (parts.ceilingElectricalGroup) {
+        syncCeilingElectricalQuality(parts.ceilingElectricalGroup, nextPreset);
+      }
       if (parts.elevatorSceneryGroup) {
         syncElevatorSceneryQuality(parts.elevatorSceneryGroup, nextPreset);
       }
@@ -955,6 +971,7 @@ function createMazeSceneController({
     highContrast: false,
     qualityPreset: activeQualityPreset,
     paused: false,
+    suppressOutages: false,
   };
   const envAtmosphereStepOptions = {
     reducedMotion: false,
@@ -994,6 +1011,7 @@ function createMazeSceneController({
     },
     ceilingVentsGroup: parts.ceilingVentsGroup,
     ceilingLightsGroup: parts.ceilingLightsGroup,
+    ceilingElectricalGroup: parts.ceilingElectricalGroup,
     collectibleManager: parts.collectibleManager,
     playerGroup: parts.playerGroup,
     flashlightRig,
@@ -1270,6 +1288,9 @@ function createMazeSceneController({
         ceilingLightsStepOptions.highContrast = highContrast;
         ceilingLightsStepOptions.qualityPreset = qualityPreset;
         ceilingLightsStepOptions.paused = false;
+        ceilingLightsStepOptions.suppressOutages = Boolean(
+          frameOptions.suppressOutages
+        );
         stepCeilingLights(
           parts.ceilingLightsGroup,
           elapsedSec,
@@ -1459,6 +1480,7 @@ export function buildMazeScene(
     hazardDecoysGroup: null,
     ceilingVentsGroup: null,
     ceilingLightsGroup: null,
+    ceilingElectricalGroup: null,
     collectibleManager: null,
     playerGroup: null,
   };
@@ -1523,6 +1545,7 @@ export function buildMazeScene(
         qualityPreset: activeQualityPreset,
         chunkLayout,
         excludedCutouts: shaftCutouts,
+        overheadDecoys: maze.hazardDecoys || null,
       });
       if (parts.ceilingVentsGroup) {
         root.add(parts.ceilingVentsGroup);
@@ -1540,17 +1563,38 @@ export function buildMazeScene(
       }
     }
 
-    // 5. Industrial Ceiling Light Fixtures & Strictly Preset-Budgeted PointLight Pool (0 / 2 / 4)
+    // 5. Industrial Ceiling Light Fixtures & Strictly Preset-Budgeted PointLight Pool
     if (maze) {
       parts.ceilingLightsGroup = buildCeilingLights(maze, {
         qualityPreset: activeQualityPreset,
         chunkLayout,
-        ventMetadata: parts.ceilingVentsGroup?.userData?.vents || [],
+        ventMetadata: parts.ceilingVentsGroup?.userData?.ventMetadata || parts.ceilingVentsGroup?.userData?.vents || [],
         ductTrunks: parts.ceilingVentsGroup?.userData?.ductTrunks || [],
         excludedCutouts: shaftCutouts,
+        overheadDecoys: maze.hazardDecoys || null,
       });
       if (parts.ceilingLightsGroup) {
         root.add(parts.ceilingLightsGroup);
+      }
+    }
+
+    // 5b. Overhead Electrical Conduits, Ladder Cable Trays & Junction Boxes (Prop #19, y >= 3.05m)
+    if (maze) {
+      parts.ceilingElectricalGroup = buildCeilingElectrical(maze, {
+        qualityPreset: activeQualityPreset,
+        chunkLayout,
+        ceilingGroup: parts.mazeGroup?.userData?.ceilingGroup || null,
+        ceilingVentsGroup: parts.ceilingVentsGroup,
+        ceilingLightsGroup: parts.ceilingLightsGroup,
+        hazardDecoysGroup: parts.hazardDecoysGroup,
+        ventMetadata: parts.ceilingVentsGroup?.userData?.ventMetadata || parts.ceilingVentsGroup?.userData?.vents || [],
+        ductTrunks: parts.ceilingVentsGroup?.userData?.ductTrunks || [],
+        lightFixtures: parts.ceilingLightsGroup?.userData?.fixtures || [],
+        excludedCutouts: shaftCutouts,
+        overheadDecoys: maze.hazardDecoys || null,
+      });
+      if (parts.ceilingElectricalGroup) {
+        root.add(parts.ceilingElectricalGroup);
       }
     }
 
@@ -1641,6 +1685,7 @@ export async function buildMazeSceneAsync(
     hazardDecoysGroup: null,
     ceilingVentsGroup: null,
     ceilingLightsGroup: null,
+    ceilingElectricalGroup: null,
     collectibleManager: null,
     playerGroup: null,
   };
@@ -1790,6 +1835,7 @@ export async function buildMazeSceneAsync(
         qualityPreset: activeQualityPreset,
         chunkLayout,
         excludedCutouts: shaftCutouts,
+        overheadDecoys: maze.hazardDecoys || null,
       });
       if (parts.ceilingVentsGroup) {
         root.add(parts.ceilingVentsGroup);
@@ -1814,12 +1860,34 @@ export async function buildMazeSceneAsync(
       parts.ceilingLightsGroup = buildCeilingLights(maze, {
         qualityPreset: activeQualityPreset,
         chunkLayout,
-        ventMetadata: parts.ceilingVentsGroup?.userData?.vents || [],
+        ventMetadata: parts.ceilingVentsGroup?.userData?.ventMetadata || parts.ceilingVentsGroup?.userData?.vents || [],
         ductTrunks: parts.ceilingVentsGroup?.userData?.ductTrunks || [],
         excludedCutouts: shaftCutouts,
+        overheadDecoys: maze.hazardDecoys || null,
       });
       if (parts.ceilingLightsGroup) {
         root.add(parts.ceilingLightsGroup);
+      }
+    }
+
+    // 5b. Overhead Electrical Conduits, Ladder Cable Trays & Junction Boxes (Prop #19, y >= 3.05m)
+    if (maze) {
+      if (!(await checkpoint())) return null;
+      parts.ceilingElectricalGroup = buildCeilingElectrical(maze, {
+        qualityPreset: activeQualityPreset,
+        chunkLayout,
+        ceilingGroup: parts.mazeGroup?.userData?.ceilingGroup || null,
+        ceilingVentsGroup: parts.ceilingVentsGroup,
+        ceilingLightsGroup: parts.ceilingLightsGroup,
+        hazardDecoysGroup: parts.hazardDecoysGroup,
+        ventMetadata: parts.ceilingVentsGroup?.userData?.ventMetadata || parts.ceilingVentsGroup?.userData?.vents || [],
+        ductTrunks: parts.ceilingVentsGroup?.userData?.ductTrunks || [],
+        lightFixtures: parts.ceilingLightsGroup?.userData?.fixtures || [],
+        excludedCutouts: shaftCutouts,
+        overheadDecoys: maze.hazardDecoys || null,
+      });
+      if (parts.ceilingElectricalGroup) {
+        root.add(parts.ceilingElectricalGroup);
       }
     }
 
