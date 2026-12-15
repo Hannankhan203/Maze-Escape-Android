@@ -32,6 +32,12 @@ import {
   disposeCeilingElectrical,
   syncCeilingElectricalQuality,
 } from './buildCeilingElectrical';
+import {
+  buildStructuralDeterioration,
+  disposeStructuralDeterioration,
+  pruneUnusedStructuralDeteriorationPools,
+  syncStructuralDeteriorationQuality,
+} from './buildStructuralDeterioration';
 import { mergeAndBuildPropCollisionIndex } from '../world/propCollision';
 import {
   buildEnvironmentalProps,
@@ -411,6 +417,14 @@ function disposePartialSceneSubsystems(parts, scene) {
       // Ignore partial teardown errors.
     }
     parts.playerGroup = null;
+  }
+  if (parts.structuralDeteriorationGroup) {
+    try {
+      disposeStructuralDeterioration(parts.structuralDeteriorationGroup);
+    } catch {
+      // Ignore partial teardown errors.
+    }
+    parts.structuralDeteriorationGroup = null;
   }
   if (parts.ceilingElectricalGroup) {
     try {
@@ -887,6 +901,9 @@ function createMazeSceneController({
       if (parts.ceilingElectricalGroup) {
         syncCeilingElectricalQuality(parts.ceilingElectricalGroup, nextPreset);
       }
+      if (parts.structuralDeteriorationGroup) {
+        syncStructuralDeteriorationQuality(parts.structuralDeteriorationGroup, nextPreset);
+      }
       if (parts.elevatorSceneryGroup) {
         syncElevatorSceneryQuality(parts.elevatorSceneryGroup, nextPreset);
       }
@@ -914,6 +931,7 @@ function createMazeSceneController({
       pruneUnusedElevatorSceneryPools(nextPreset, pruneOptions);
       pruneUnusedEnvironmentalPropPools(nextPreset, pruneOptions);
       pruneUnusedHazardDecoyPools(nextPreset, pruneOptions);
+      pruneUnusedStructuralDeteriorationPools(nextPreset, pruneOptions);
       pruneUnusedPlayerTexturePools(nextPreset, pruneOptions);
     }
 
@@ -1012,6 +1030,7 @@ function createMazeSceneController({
     ceilingVentsGroup: parts.ceilingVentsGroup,
     ceilingLightsGroup: parts.ceilingLightsGroup,
     ceilingElectricalGroup: parts.ceilingElectricalGroup,
+    structuralDeteriorationGroup: parts.structuralDeteriorationGroup,
     collectibleManager: parts.collectibleManager,
     playerGroup: parts.playerGroup,
     flashlightRig,
@@ -1481,6 +1500,7 @@ export function buildMazeScene(
     ceilingVentsGroup: null,
     ceilingLightsGroup: null,
     ceilingElectricalGroup: null,
+    structuralDeteriorationGroup: null,
     collectibleManager: null,
     playerGroup: null,
   };
@@ -1598,6 +1618,23 @@ export function buildMazeScene(
       }
     }
 
+    // 5c. Structural Concrete Deterioration (Prop #20 — 11 wall/ceiling/floor 3D layers)
+    if (maze) {
+      parts.structuralDeteriorationGroup = buildStructuralDeterioration(maze, {
+        qualityPreset: activeQualityPreset,
+        chunkLayout,
+        ceilingGroup: parts.mazeGroup?.userData?.ceilingGroup || null,
+        ceilingVentsGroup: parts.ceilingVentsGroup,
+        ceilingLightsGroup: parts.ceilingLightsGroup,
+        ceilingElectricalGroup: parts.ceilingElectricalGroup,
+        hazardDecoysGroup: parts.hazardDecoysGroup,
+        excludedCutouts: shaftCutouts,
+      });
+      if (parts.structuralDeteriorationGroup) {
+        root.add(parts.structuralDeteriorationGroup);
+      }
+    }
+
     // 6. Collectible Items, Resonance Keycards, Echo Reveal Markers & Particle Bursts
     if (maze) {
       parts.collectibleManager = new CollectibleManager(null);
@@ -1686,6 +1723,7 @@ export async function buildMazeSceneAsync(
     ceilingVentsGroup: null,
     ceilingLightsGroup: null,
     ceilingElectricalGroup: null,
+    structuralDeteriorationGroup: null,
     collectibleManager: null,
     playerGroup: null,
   };
@@ -1888,6 +1926,24 @@ export async function buildMazeSceneAsync(
       });
       if (parts.ceilingElectricalGroup) {
         root.add(parts.ceilingElectricalGroup);
+      }
+    }
+
+    // 5c. Structural Concrete Deterioration (Prop #20 — 11 wall/ceiling/floor 3D layers)
+    if (maze) {
+      if (!(await checkpoint())) return null;
+      parts.structuralDeteriorationGroup = buildStructuralDeterioration(maze, {
+        qualityPreset: activeQualityPreset,
+        chunkLayout,
+        ceilingGroup: parts.mazeGroup?.userData?.ceilingGroup || null,
+        ceilingVentsGroup: parts.ceilingVentsGroup,
+        ceilingLightsGroup: parts.ceilingLightsGroup,
+        ceilingElectricalGroup: parts.ceilingElectricalGroup,
+        hazardDecoysGroup: parts.hazardDecoysGroup,
+        excludedCutouts: shaftCutouts,
+      });
+      if (parts.structuralDeteriorationGroup) {
+        root.add(parts.structuralDeteriorationGroup);
       }
     }
 
