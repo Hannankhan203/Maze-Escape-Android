@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { CELL_TYPES } from '../generation/mazeConfig';
-import { PROP_COLLIDER_SPECS } from '../generation/environmentalPropPlacement';
+import { PROP_PLACEMENT_SPECS } from '../generation/environmentalPropPlacement';
 import { createRng } from '../../utils/rng';
 import { CELL_SIZE, WALL_HEIGHT, gridToWorld } from '../world/worldCoords';
 import { MAZE_CEILING_CONFIG } from './buildMazeCeiling';
@@ -153,7 +153,7 @@ function disposeMaterialBundle(bundle) {
     const val = bundle[keys[i]];
     if (val && val.isMaterial && !seen.has(val)) {
       seen.add(val);
-      disposeMaterialWithTierPeer(val);
+      disposeMaterialWithTierPeer(val, { allowShared: true });
     }
   }
 }
@@ -192,10 +192,7 @@ export function getStructuralDeteriorationMaterials(options = {}) {
         polygonOffsetFactor: polyFactor,
         polygonOffsetUnits: polyUnits,
       },
-      {
-        metalness: opts.metalness ?? 0.06,
-        roughness: opts.roughness ?? 0.92,
-      }
+      { useLambert }
     );
     const active = getMaterialForQualityTier(mat, useLambert);
     markSharedResource(mat);
@@ -279,6 +276,7 @@ export function pruneUnusedStructuralDeteriorationPools(
   activePreset = DEFAULT_RENDER_QUALITY_PRESET,
   options = {}
 ) {
+  if (getActiveSharedPoolOwnerCount() > 1) return 0;
   const keepPreset = normalizeQualityPreset(activePreset);
   const maxPresets = Math.max(1, options?.maxPresets ?? MAX_CACHED_QUALITY_PRESETS);
   if (deteriorationMaterialPool.size <= maxPresets) return 0;
@@ -469,7 +467,38 @@ function doesBoxOverlapAny(box, list, pad = 0) {
   return false;
 }
 
+const PROP_EXCLUSION_HEIGHTS = Object.freeze({
+  desk_broken: 0.9,
+  chair_broken: 0.96,
+  chair_overturned: 0.72,
+  filing_cabinet: 1.48,
+  filing_cabinet_overturned: 0.76,
+  storage_locker: 1.92,
+  storage_shelf: 1.56,
+  industrial_barrel: 0.98,
+  wooden_crate: 0.72,
+  toolbox: 0.44,
+  electrical_panel: 2.25,
+  debris_pile: 0.56,
+});
+
+function resolvePropWorldTransform(maze, prop) {
+  if (!prop || typeof prop !== 'object') return null;
+  let x = prop.x;
+  let z = prop.z;
+  if (!Number.isFinite(x) || !Number.isFinite(z)) {
+    const wp = gridToWorld(prop.row, prop.col, maze);
+    if (!wp) return null;
+    x = wp.x + (Number(prop.offsetX) || 0);
+    z = wp.z + (Number(prop.offsetZ) || 0);
+  }
+  const yaw = Number.isFinite(prop.yaw) ? prop.yaw : Number(prop.rotationYaw) || 0;
+  const scale = Number.isFinite(prop.scale) && prop.scale > 0 ? prop.scale : 1;
+  return { x, z, yaw, scale };
+}
+
 function addOrientedBoxAABB(outList, cx, cz, yaw, halfW, halfD, minY, maxY, kind) {
+  if (!Number.isFinite(cx) || !Number.isFinite(cz)) return;
   const cos = Math.abs(Math.cos(yaw || 0));
   const sin = Math.abs(Math.sin(yaw || 0));
   const ex = halfW * cos + halfD * sin;
@@ -574,11 +603,15 @@ function buildWallPropExclusionRects(maze, shaftCutouts) {
   const props = Array.isArray(maze?.environmentalProps) ? maze.environmentalProps : [];
   for (let i = 0; i < props.length; i += 1) {
     const p = props[i];
-    const spec = PROP_COLLIDER_SPECS?.[p.type];
-    const hw = (spec?.halfW ?? 0.55) + 0.14;
-    const hd = (spec?.halfD ?? 0.55) + 0.14;
-    const h = (spec?.height ?? 1.6) + 0.15;
-    addOrientedBoxAABB(boxes, p.x, p.z, p.yaw || 0, hw, hd, 0, h, 'prop');
+    const tf = resolvePropWorldTransform(maze, p);
+    if (!tf) continue;
+    const spec = PROP_PLACEMENT_SPECS?.[p.type];
+    const hw = (spec?.halfW ?? 0.55) * tf.scale + 0.14;
+    const hd = (spec?.halfD ?? 0.55) * tf.scale + 0.14;
+    const isWallMount = p.type === 'electrical_panel';
+    const minY = isWallMount ? 0.95 : 0;
+    const maxY = isWallMount ? 2.28 : (PROP_EXCLUSION_HEIGHTS[p.type] ?? 1.6) * tf.scale + 0.15;
+    addOrientedBoxAABB(boxes, tf.x, tf.z, tf.yaw, hw, hd, minY, maxY, 'prop');
   }
 
   // Wall/floor/overhead decoys that touch or hug walls
@@ -1258,9 +1291,14 @@ function buildCeilingArchitectureAndExclusions(maze, options, shaftCutouts) {
   for (let i = 0; i < lightFixtures.length; i += 1) {
     const f = lightFixtures[i];
     if (!Number.isFinite(f?.x) || !Number.isFinite(f?.z)) continue;
-    const hw = f.type === 'fluorescent' ? 0.65 : 0.42;
-    const hd = f.type === 'fluorescent' ? 0.35 : 0.42;
-    addOrientedBoxAABB(infraBoxes, f.x, f.z, f.yaw || 0, hw, hd, 3.0, soffitY + 0.05, 'light_fixture');
+    const yaw = Number.isFinite(f.yaw) ? f.yaw : Number(f.yaw90) || 0;
+    const isFluorescent =
+      f.type === 'fluorescent' ||
+      f.type === 'fluorescent_batten' ||
+      f.designType === 'fluorescent_batten';
+    const hw = Number.isFinite(f.width) ? f.width * 0.5 + 0.08 : isFluorescent ? 0.68 : 0.42;
+    const hd = Number.isFinite(f.depth) ? f.depth * 0.5 + 0.08 : isFluorescent ? 0.35 : 0.42;
+    addOrientedBoxAABB(infraBoxes, f.x, f.z, yaw, hw, hd, 3.0, soffitY + 0.05, 'light_fixture');
   }
 
   const overheadDecoys = collectHazardDecoyList(maze, [
@@ -1663,10 +1701,13 @@ function buildFloorExclusionContext(maze, shaftCutouts) {
   const props = Array.isArray(maze?.environmentalProps) ? maze.environmentalProps : [];
   for (let i = 0; i < props.length; i += 1) {
     const p = props[i];
-    const spec = PROP_COLLIDER_SPECS?.[p.type];
-    const hw = (spec?.halfW ?? 0.55) + 0.16;
-    const hd = (spec?.halfD ?? 0.55) + 0.16;
-    addOrientedBoxAABB(exclusionBoxes, p.x, p.z, p.yaw || 0, hw, hd, -0.1, 0.4, 'prop');
+    if (p.type === 'electrical_panel') continue;
+    const tf = resolvePropWorldTransform(maze, p);
+    if (!tf) continue;
+    const spec = PROP_PLACEMENT_SPECS?.[p.type];
+    const hw = (spec?.halfW ?? 0.55) * tf.scale + 0.16;
+    const hd = (spec?.halfD ?? 0.55) * tf.scale + 0.16;
+    addOrientedBoxAABB(exclusionBoxes, tf.x, tf.z, tf.yaw, hw, hd, -0.1, 0.4, 'prop');
   }
 
   // P02 floor & wall decoys

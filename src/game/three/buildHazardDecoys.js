@@ -32,6 +32,7 @@ import {
   MAX_CACHED_QUALITY_PRESETS,
   createTieredMaterial,
   disposeMaterialWithTierPeer,
+  getActiveSharedPoolOwnerCount,
   markSharedResource,
   registerSharedPoolClearer,
 } from './sharedResources';
@@ -302,21 +303,25 @@ export function pruneUnusedHazardDecoyPools(
   activePreset = DEFAULT_RENDER_QUALITY_PRESET,
   { maxPresets = MAX_CACHED_QUALITY_PRESETS } = {}
 ) {
+  if (getActiveSharedPoolOwnerCount() > 1) return 0;
   const keepPreset = normalizeQualityPreset(activePreset);
   const cap = Math.max(1, Math.floor(Number(maxPresets) || MAX_CACHED_QUALITY_PRESETS));
-  if (decoyMatBundles.size <= cap) return;
+  if (decoyMatBundles.size <= cap) return 0;
 
   const evictable = Array.from(decoyMatBundles.keys())
     .filter((id) => id !== keepPreset)
     .sort((a, b) => (decoyPresetLastUsed.get(a) || 0) - (decoyPresetLastUsed.get(b) || 0));
 
+  let disposed = 0;
   while (decoyMatBundles.size > cap && evictable.length > 0) {
     const victimId = evictable.shift();
     const bundle = decoyMatBundles.get(victimId);
     decoyMatBundles.delete(victimId);
     decoyPresetLastUsed.delete(victimId);
     disposePresetBundle(bundle);
+    disposed += 1;
   }
+  return disposed;
 }
 
 export function disposeHazardDecoyPools() {

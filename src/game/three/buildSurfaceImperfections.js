@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { createRng } from '../../utils/rng';
 import { CELL_TYPES } from '../generation/mazeConfig';
-import { PROP_COLLIDER_SPECS } from '../generation/environmentalPropPlacement';
+import { PROP_PLACEMENT_SPECS } from '../generation/environmentalPropPlacement';
 import { CELL_SIZE, WALL_HEIGHT, gridToWorld } from '../world/worldCoords';
 import {
   FLOOR_DETAIL_ATLAS_UVS,
@@ -362,6 +362,21 @@ function collectHazardDecoyItems(maze, keys) {
   return out;
 }
 
+const PROP_EXCLUSION_HEIGHTS = Object.freeze({
+  desk_broken: 0.9,
+  chair_broken: 0.96,
+  chair_overturned: 0.72,
+  filing_cabinet: 1.48,
+  filing_cabinet_overturned: 0.76,
+  storage_locker: 1.92,
+  storage_shelf: 1.56,
+  industrial_barrel: 0.98,
+  wooden_crate: 0.72,
+  toolbox: 0.44,
+  electrical_panel: 2.25,
+  debris_pile: 0.56,
+});
+
 function buildWallDecalExclusions(maze) {
   const boxes = [];
   const props = Array.isArray(maze?.environmentalProps)
@@ -369,22 +384,35 @@ function buildWallDecalExclusions(maze) {
     : [];
   for (let i = 0; i < props.length; i += 1) {
     const p = props[i];
-    if (!Number.isFinite(p?.x) || !Number.isFinite(p?.z)) continue;
-    const spec = PROP_COLLIDER_SPECS?.[p.type];
-    const hw = (spec?.halfW ?? 0.5) + 0.12;
-    const hd = (spec?.halfD ?? 0.5) + 0.12;
-    const cos = Math.abs(Math.cos(p.yaw || 0));
-    const sin = Math.abs(Math.sin(p.yaw || 0));
+    if (!p || typeof p !== 'object') continue;
+    let px = p.x;
+    let pz = p.z;
+    if (!Number.isFinite(px) || !Number.isFinite(pz)) {
+      const wp = gridToWorld(p.row, p.col, maze);
+      if (!wp) continue;
+      px = wp.x + (Number(p.offsetX) || 0);
+      pz = wp.z + (Number(p.offsetZ) || 0);
+    }
+    const yaw = Number.isFinite(p.yaw) ? p.yaw : Number(p.rotationYaw) || 0;
+    const scale = Number.isFinite(p.scale) && p.scale > 0 ? p.scale : 1;
+    const spec = PROP_PLACEMENT_SPECS?.[p.type];
+    const hw = (spec?.halfW ?? 0.5) * scale + 0.12;
+    const hd = (spec?.halfD ?? 0.5) * scale + 0.12;
+    const cos = Math.abs(Math.cos(yaw));
+    const sin = Math.abs(Math.sin(yaw));
     const ex = hw * cos + hd * sin;
     const ez = hw * sin + hd * cos;
     const isWallMount = p.type === 'electrical_panel';
+    const maxY = isWallMount
+      ? 2.25
+      : (PROP_EXCLUSION_HEIGHTS[p.type] ?? 1.55) * scale + 0.1;
     boxes.push({
-      minX: p.x - ex,
-      maxX: p.x + ex,
+      minX: px - ex,
+      maxX: px + ex,
       minY: isWallMount ? 0.95 : 0,
-      maxY: isWallMount ? 2.25 : (spec?.height ?? 1.55) + 0.1,
-      minZ: p.z - ez,
-      maxZ: p.z + ez,
+      maxY,
+      minZ: pz - ez,
+      maxZ: pz + ez,
     });
   }
 
