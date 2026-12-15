@@ -414,5 +414,3 @@ export function disposeMaterialWithTierPeer(mat, { allowShared = false } = {}) {
     }
   }
 }
-
-

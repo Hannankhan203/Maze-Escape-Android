@@ -1021,6 +1021,16 @@ function addBackdropBeaconsAndFinalize(ctx) {
   return root;
 }
 
+const BACKDROP_STAGES = Object.freeze([
+  addBackdropSkyAndApron,
+  addBackdropPiers,
+  addBackdropVaultRoof,
+  addBackdropGantries,
+  addBackdropDucts,
+  addBackdropCables,
+  addBackdropBeaconsAndFinalize,
+]);
+
 /**
  * Builds the procedural underground facility backdrop scaled to the active maze.
  * Detailed outer infrastructure lives in `extendedGroup` and beacon halos in
@@ -1039,13 +1049,10 @@ export function buildUndergroundBackdrop(
     shaftCutouts,
     surfaceSet,
   });
-  addBackdropSkyAndApron(ctx);
-  addBackdropPiers(ctx);
-  addBackdropVaultRoof(ctx);
-  addBackdropGantries(ctx);
-  addBackdropDucts(ctx);
-  addBackdropCables(ctx);
-  return addBackdropBeaconsAndFinalize(ctx);
+  for (let i = 0; i < BACKDROP_STAGES.length; i += 1) {
+    BACKDROP_STAGES[i](ctx);
+  }
+  return ctx.root;
 }
 
 /**
@@ -1067,22 +1074,13 @@ export async function buildUndergroundBackdropAsync(
     shaftCutouts,
     surfaceSet,
   });
-  const stages = [
-    addBackdropSkyAndApron,
-    addBackdropPiers,
-    addBackdropVaultRoof,
-    addBackdropGantries,
-    addBackdropDucts,
-    addBackdropCables,
-    addBackdropBeaconsAndFinalize,
-  ];
 
-  for (let i = 0; i < stages.length; i += 1) {
+  for (let i = 0; i < BACKDROP_STAGES.length; i += 1) {
     if (checkpoint && !(await checkpoint())) {
       disposeUndergroundBackdrop(ctx.root);
       return null;
     }
-    stages[i](ctx);
+    BACKDROP_STAGES[i](ctx);
   }
 
   return ctx.root;

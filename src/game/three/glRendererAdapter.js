@@ -376,6 +376,7 @@ export function createExpoWebGLRenderer({
   layoutWidth = 0,
   layoutHeight = 0,
 }) {
+
   const hasWebCanvas = Platform.OS === 'web' && isWebCanvasElement(gl?.canvas);
   const initialDpr =
     Platform.OS === 'web' && typeof window !== 'undefined' && window.devicePixelRatio

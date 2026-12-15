@@ -59,7 +59,11 @@ import {
   PlayerController,
 } from './PlayerController';
 import { createExpoWebGLRenderer } from './glRendererAdapter';
-import { buildMazeScene, buildMazeSceneAsync } from './buildMazeScene';
+import {
+  areMazeScenePresetTexturesCached,
+  buildMazeScene,
+  buildMazeSceneAsync,
+} from './buildMazeScene';
 import {
   DEFAULT_PLAYER_MODEL_CONFIG,
   FP_EMBODIED_BODY_REAR_OFFSET,
@@ -343,6 +347,8 @@ export class NativeSceneSession {
     this._lastCompiledShaderSignature = null;
     this._liveConfigDebounceTimer = null;
     this._preuploadedTextures = typeof WeakSet === 'function' ? new WeakSet() : null;
+    this._stagedHighPending = false;
+    this._flashlightShadowActivated = false;
 
     this._sharedPoolOwnerToken = Symbol('native-scene-session');
     acquireSharedPools(this._sharedPoolOwnerToken);
@@ -683,9 +689,13 @@ export class NativeSceneSession {
     };
 
     try {
+      const initialRendererConfig =
+        this._deferSceneBuild && this._renderConfig.presetId === 'high'
+          ? this._resolveStagedHighFirstFrameConfig(this._renderConfig)
+          : this._renderConfig;
       this.rendererAdapter = createExpoWebGLRenderer({
         gl: this.gl,
-        renderConfig: this._renderConfig,
+        renderConfig: initialRendererConfig,
         layoutWidth: options.layoutWidth || 0,
         layoutHeight: options.layoutHeight || 0,
       });
@@ -717,7 +727,9 @@ export class NativeSceneSession {
           this.scene,
           builtConfig,
           this.mazeSceneData,
-          { renderer: this.renderer }
+          {
+            renderer: this.renderer,
+          }
         );
         this._completeSceneSetup(controller, builtConfig);
       }
@@ -776,10 +788,28 @@ export class NativeSceneSession {
     }
   }
 
-  _completeSceneSetup(controller, builtConfig = null) {
+  _resolveStagedHighFirstFrameConfig(targetConfig = null) {
+    const resolvedTarget = targetConfig || this._renderConfig;
+    if (!resolvedTarget || resolvedTarget.presetId !== 'high') {
+      return resolvedTarget;
+    }
+    return resolveRenderConfig({
+      ...this._renderConfigInput,
+      qualityPreset: 'balanced',
+    });
+  }
+
+  _completeSceneSetup(
+    controller,
+    builtConfig = null,
+    { stagedHighActivation = false } = {}
+  ) {
     if (this.isDisposed || !controller) return false;
 
     const appliedConfig = builtConfig || this._renderConfig;
+    const isStagedHigh = Boolean(
+      stagedHighActivation && this._renderConfig?.presetId === 'high'
+    );
     this.mazeController = controller;
     const maze = this.mazeSceneData?.maze ?? null;
     const playerGroup = controller.playerGroup || null;
@@ -841,29 +871,56 @@ export class NativeSceneSession {
     }
 
     // Sync initial presentation, weapon visibility, flashlight, shadow settings, and FOV
+    this._flashlightShadowActivated = Boolean(
+      this._flashlightActive &&
+        Number(this._battery) > 0 &&
+        !this._isGameOver &&
+        !this._hasWon
+    );
     this._syncPlayerAnchorToCameraRig();
     this.cameraRig.update(0, { immediate: true });
-    this._syncFlashlightShadowSettings();
+    this._syncFlashlightShadowSettings(appliedConfig);
     this._applyPresentationAndWeaponSync(0, null);
     this._applySpotlightLightState(this._elapsedSec);
     this._syncCameraFov(true);
-    this._prewarmFlashlightResources({
-      skipRender: this._paused || this._deferSceneBuild,
-    });
+
+    if (isStagedHigh) {
+      // High cold-start defers blocking full-scene compileScene() and hidden-rig
+      // shader prewarm so frame 1 renders only immediately visible materials.
+      this._syncFlashlightRig();
+      this._applySpotlightLightState(this._elapsedSec);
+      this.scene.updateMatrixWorld?.(true);
+      this._updateFlashlightShadowCache();
+      this._lastCompiledShaderSignature = null;
+    } else {
+      const compiled = this._prewarmFlashlightResources({
+        skipRender: this._paused || this._deferSceneBuild,
+      });
+      this._lastCompiledShaderSignature = compiled
+        ? this._buildShaderCompileSignature(appliedConfig)
+        : null;
+    }
 
     this._appliedVisualSignature = this._buildVisualConfigSignature(appliedConfig);
     this._appliedPresetId = appliedConfig.presetId;
     this._appliedPixelRatioCap = appliedConfig.pixelRatioCap;
-    this._lastCompiledShaderSignature =
-      this._buildShaderCompileSignature(appliedConfig);
 
-    // If settings changed while initializeAsync was in flight, retain the
-    // latest visual config as pending so start()/resume() applies it cleanly.
+    // If settings changed while initializeAsync was in flight (or High startup
+    // staged first-frame readiness at Balanced), retain the latest visual config
+    // as pending so start()/resume() progressively activates it after frame 1.
     const latestSignature = this._buildVisualConfigSignature(this._renderConfig);
     if (latestSignature !== this._appliedVisualSignature) {
       this._pendingVisualConfig = this._renderConfig;
+      this._stagedHighPending = Boolean(
+        isStagedHigh && this._renderConfig?.presetId === 'high'
+      );
     } else {
       this._pendingVisualConfig = null;
+      this._stagedHighPending = false;
+      if (isStagedHigh) {
+        // User switched away from High to Balanced while initializeAsync ran.
+        this._syncFlashlightShadowSettings(this._renderConfig);
+      }
     }
 
     this._initialized = true;
@@ -977,13 +1034,27 @@ export class NativeSceneSession {
         }
 
         const initVersion = this._pendingInitVersion;
-        const builtConfig = this._renderConfig;
+        const targetConfig = this._renderConfig;
+        const stageHighActivation = targetConfig?.presetId === 'high';
+        const builtConfig = stageHighActivation
+          ? this._resolveStagedHighFirstFrameConfig(targetConfig)
+          : targetConfig;
+        const initialShadowDeferral = Boolean(
+          stageHighActivation &&
+            !(
+              this._flashlightActive &&
+              Number(this._battery) > 0 &&
+              !this._isGameOver &&
+              !this._hasWon
+            )
+        );
         const controller = await buildMazeSceneAsync(
           this.scene,
           builtConfig,
           this.mazeSceneData,
           {
             renderer: this.renderer,
+            deferInactiveShadowCast: initialShadowDeferral,
             shouldCancel: () =>
               checkCancelled() || this._pendingInitVersion !== initVersion,
           }
@@ -1016,10 +1087,13 @@ export class NativeSceneSession {
         // Cooperatively pre-upload generated DataTextures in bounded ~6ms
         // slices before _completeSceneSetup so compileScene() does not block
         // EXGL on ~32+ High-preset mipmapped textures in a single JS turn.
-        const uploadResult = await this._preuploadTexturesInSlicesAsync(
+        const presetTextures =
           typeof controller.collectPresetTextures === 'function'
             ? controller.collectPresetTextures(builtConfig.presetId)
-            : null,
+            : null;
+
+        const uploadResult = await this._preuploadTexturesInSlicesAsync(
+          presetTextures,
           {
             shouldCancel: () =>
               checkCancelled() ||
@@ -1070,7 +1144,9 @@ export class NativeSceneSession {
           }
         }
 
-        const completed = this._completeSceneSetup(controller, builtConfig);
+        const completed = this._completeSceneSetup(controller, builtConfig, {
+          stagedHighActivation: stageHighActivation,
+        });
         if (!completed) {
           if (typeof controller.dispose === 'function') {
             controller.dispose();
@@ -4138,13 +4214,33 @@ export class NativeSceneSession {
   // Character Torch / Dynamic SpotLight, Shadows, Battery & Flicker
   // =========================================================================
 
-  _areSpotlightShadowsEnabled() {
-    return Boolean(
+  _isHighShadowDeferralActive(effectiveConfig = null) {
+    const targetPreset =
+      this._renderConfig?.presetId || effectiveConfig?.presetId;
+    return targetPreset === 'high';
+  }
+
+  _areSpotlightShadowsEnabled(effectiveConfig = null) {
+    const cfg = effectiveConfig || this._renderConfig;
+    const presetId =
+      cfg?.presetId || this._appliedPresetId || this._renderConfig?.presetId;
+    const baseEnabled = Boolean(
       this.renderer?.shadowMap?.enabled &&
-        this._renderConfig?.renderer?.shadowsEnabled &&
-        this._renderConfig?.shadows?.enabled &&
-        this._renderConfig?.presetId !== 'performance'
+        cfg?.renderer?.shadowsEnabled &&
+        cfg?.shadows?.enabled &&
+        presetId !== 'performance'
     );
+    if (!baseEnabled) return false;
+    if (this._isHighShadowDeferralActive(cfg)) {
+      return Boolean(
+        this._flashlightShadowActivated ||
+          (this._flashlightActive &&
+            Number(this._battery) > 0 &&
+            !this._isGameOver &&
+            !this._hasWon)
+      );
+    }
+    return true;
   }
 
   _isFlashlightLit() {
@@ -4169,12 +4265,21 @@ export class NativeSceneSession {
     evalState.isGameOver = this._isGameOver;
     evalState.hasWon = this._hasWon;
     const nextIntensity = computeFlashlightIntensity(evalState);
-    const isLowPreset = this._renderConfig?.presetId === 'performance';
+    const activePreset = this._appliedPresetId || this._renderConfig?.presetId;
+    const isLowPreset = activePreset === 'performance';
     const nextVisible = isLowPreset ? nextIntensity > 0 : true;
     if (spot.visible !== nextVisible) {
       spot.visible = nextVisible;
     }
     spot.intensity = nextIntensity;
+    if (
+      nextIntensity > 0 &&
+      !this._flashlightShadowActivated &&
+      this._isHighShadowDeferralActive()
+    ) {
+      this._flashlightShadowActivated = true;
+      this._syncFlashlightShadowSettings();
+    }
     return nextIntensity;
   }
 
@@ -4217,20 +4322,22 @@ export class NativeSceneSession {
     }
   }
 
-  _syncFlashlightShadowSettings() {
+  _syncFlashlightShadowSettings(effectiveConfig = null) {
     const spot = this.mazeController?.spotlight;
     if (!spot) return;
 
-    const shadowsEnabled = this._areSpotlightShadowsEnabled();
+    const activePreset =
+      effectiveConfig?.presetId ||
+      this._appliedPresetId ||
+      this._renderConfig?.presetId;
+    const shadowsEnabled = this._areSpotlightShadowsEnabled(effectiveConfig);
     const wasEnabled = Boolean(spot.castShadow);
     spot.castShadow = shadowsEnabled;
 
     if (!spot.shadow) return;
 
     spot.shadow.autoUpdate = FLASHLIGHT_SHADOW_SETTINGS.autoUpdate;
-    const targetSize = resolveFlashlightShadowMapSize(
-      this._renderConfig?.presetId
-    );
+    const targetSize = resolveFlashlightShadowMapSize(activePreset);
     let mapResized = false;
 
     if (
@@ -4278,6 +4385,11 @@ export class NativeSceneSession {
       this._flashlightShadowCache?.mapSize !== targetSize
     ) {
       this.invalidateFlashlightShadow({ resetFirstRender: true });
+      if (!wasEnabled) {
+        // Transitioning spotlight shadow casting from off -> on introduces
+        // shadow shader variants not covered by any earlier prewarm.
+        this._lastCompiledShaderSignature = null;
+      }
       if (this._flashlightShadowCache) {
         this._flashlightShadowCache.castShadow = true;
         this._flashlightShadowCache.mapSize = targetSize;
@@ -4308,6 +4420,7 @@ export class NativeSceneSession {
       : false;
     if (!spot.castShadow || !shadowMapEnabled || !spot.visible || !this._isFlashlightLit()) {
       if (
+        !this._isHighShadowDeferralActive() &&
         spot.castShadow &&
         shadowMapEnabled &&
         spot.visible &&
@@ -4441,7 +4554,7 @@ export class NativeSceneSession {
     const nowMs = nowMilliseconds();
     if (!needsInvalidation && poseChanged) {
       const minIntervalMs = resolveFlashlightShadowIntervalMs(
-        this._renderConfig?.presetId
+        this._appliedPresetId || this._renderConfig?.presetId
       );
       if (
         minIntervalMs <= 0 ||
@@ -4493,6 +4606,7 @@ export class NativeSceneSession {
       hasWon: this._hasWon,
     });
 
+    let shadersCompiled = false;
     if (this.renderer && typeof this.renderer.compile === 'function') {
       const playerGroup = this.mazeController.playerGroup;
       const prevPlayerVisible = playerGroup ? playerGroup.visible : false;
@@ -4511,7 +4625,9 @@ export class NativeSceneSession {
         } else {
           this.renderer.compile(this.scene, this.camera);
         }
+        shadersCompiled = true;
       } catch {
+        shadersCompiled = false;
         // Ignore shader compile errors on restricted GL contexts.
       } finally {
         if (playerGroup) playerGroup.visible = prevPlayerVisible;
@@ -4572,7 +4688,7 @@ export class NativeSceneSession {
       this._updateFlashlightShadowCache();
     }
 
-    return true;
+    return shadersCompiled;
   }
 
   _stepFlashlightAndBattery(dt) {
@@ -5068,7 +5184,8 @@ export class NativeSceneSession {
       updateOpts.evaluatePickups = canEvaluateGameplay;
       updateOpts.playerRadius = this.playerController?.config?.radius;
       updateOpts.playerHeight = DEFAULT_PLAYER_MODEL_CONFIG.height;
-      updateOpts.qualityPreset = this._renderConfig.presetId;
+      updateOpts.qualityPreset =
+        this._appliedPresetId || this._renderConfig.presetId;
       cm.update(
         dt,
         currPos,
@@ -5604,7 +5721,8 @@ export class NativeSceneSession {
     mazeUpdateOpts.paused = false;
     mazeUpdateOpts.reducedMotion = this._renderConfig.reducedMotion;
     mazeUpdateOpts.highContrast = this._renderConfig.highContrast;
-    mazeUpdateOpts.qualityPreset = this._renderConfig.presetId;
+    mazeUpdateOpts.qualityPreset =
+      this._appliedPresetId || this._renderConfig.presetId;
     mazeUpdateOpts.playerPosition = moveResult?.position || null;
     mazeUpdateOpts.cameraPosition = this.camera.position;
     mazeUpdateOpts.spiritLanternActive = spiritLanternActive;
@@ -5788,7 +5906,23 @@ export class NativeSceneSession {
       // Phase A: Build replacement maze scenery & player controller atomically
       // before cancelling sequences or disposing the active maze so a failed
       // build never corrupts the live session.
-      const builtConfig = this._renderConfig;
+      const targetConfig = this._renderConfig;
+      const stageHighOnSwap = Boolean(
+        targetConfig?.presetId === 'high' &&
+          !areMazeScenePresetTexturesCached('high')
+      );
+      const builtConfig = stageHighOnSwap
+        ? this._resolveStagedHighFirstFrameConfig(targetConfig)
+        : targetConfig;
+      const deferSwapInactiveShadow = Boolean(
+        targetConfig?.presetId === 'high' &&
+          !(
+            this._flashlightActive &&
+            Number(this._battery) > 0 &&
+            !options?.isGameOver &&
+            !options?.hasWon
+          )
+      );
       const maze = nextMazeSceneData.maze;
       let nextController = null;
       let nextPlayerController = null;
@@ -5797,7 +5931,10 @@ export class NativeSceneSession {
           this.scene,
           builtConfig,
           nextMazeSceneData,
-          { renderer: this.renderer }
+          {
+            renderer: this.renderer,
+            deferInactiveShadowCast: deferSwapInactiveShadow,
+          }
         );
         if (!nextController) {
           throw new Error('buildMazeScene returned an invalid controller.');
@@ -5825,7 +5962,15 @@ export class NativeSceneSession {
           // Ignore rollback scene disposal errors.
         }
         try {
-          this.mazeController?.applyConfig?.(this._renderConfig, {
+          const rollbackConfig =
+            this._appliedPresetId &&
+            this._appliedPresetId !== this._renderConfig?.presetId
+              ? resolveRenderConfig({
+                  ...this._renderConfigInput,
+                  qualityPreset: this._appliedPresetId,
+                })
+              : this._renderConfig;
+          this.mazeController?.applyConfig?.(rollbackConfig, {
             renderer: this.renderer,
           });
         } catch {
@@ -5837,9 +5982,10 @@ export class NativeSceneSession {
       // Phase B: Candidate build succeeded; cleanly tear down the old maze
       // inside the persistent GL/renderer/scene/cameraRig session.
       this._clearLiveConfigDebounce();
-      if (this._applyingVisualConfig) {
+      if (this._applyingVisualConfig || this._stagedHighPending) {
         this._configGeneration += 1;
         this._applyingVisualConfig = false;
+        this._stagedHighPending = false;
       }
 
       if (this.isSpawnSequenceActive() || this.isExtractionSequenceActive()) {
@@ -6060,20 +6206,50 @@ export class NativeSceneSession {
           this._restorePersistenceSnapshot(snapshot);
         }
 
+        this._flashlightShadowActivated = Boolean(
+          this._flashlightActive &&
+            Number(this._battery) > 0 &&
+            !this._isGameOver &&
+            !this._hasWon
+        );
         this._syncPlayerAnchorToCameraRig();
         this.cameraRig?.update?.(0, { immediate: true });
-        this._syncFlashlightShadowSettings();
+        this._syncFlashlightShadowSettings(builtConfig);
         this.invalidateFlashlightShadow({ resetFirstRender: true });
         this._applyPresentationAndWeaponSync(0, null);
         this._applySpotlightLightState(this._elapsedSec);
         this._syncCameraFov(true);
-        this._prewarmFlashlightResources({ skipRender: this._paused });
+        if (targetConfig?.presetId === 'high') {
+          this._syncFlashlightRig();
+          this._applySpotlightLightState(this._elapsedSec);
+          this.scene.updateMatrixWorld?.(true);
+          this._updateFlashlightShadowCache();
+          // Synchronous compileScene() is intentionally skipped on High;
+          // never mark the replacement scene's shader signature as compiled.
+          this._lastCompiledShaderSignature = null;
+        } else {
+          const compiled = this._prewarmFlashlightResources({
+            skipRender: this._paused,
+          });
+          this._lastCompiledShaderSignature = compiled
+            ? this._buildShaderCompileSignature(builtConfig)
+            : null;
+        }
 
         this._appliedVisualSignature = this._buildVisualConfigSignature(builtConfig);
         this._appliedPresetId = builtConfig.presetId;
         this._appliedPixelRatioCap = builtConfig.pixelRatioCap;
-        this._lastCompiledShaderSignature =
-          this._buildShaderCompileSignature(builtConfig);
+        if (
+          stageHighOnSwap &&
+          this._buildVisualConfigSignature(this._renderConfig) !==
+            this._appliedVisualSignature
+        ) {
+          this._pendingVisualConfig = this._renderConfig;
+          this._stagedHighPending = true;
+        } else {
+          this._pendingVisualConfig = null;
+          this._stagedHighPending = false;
+        }
 
         const initialCell = this.playerController?.getCurrentCell?.();
         this._lastEmittedCellRow = initialCell ? initialCell.row : -1;
@@ -6120,6 +6296,8 @@ export class NativeSceneSession {
 
         if (this._paused) {
           this.renderSingleFrame();
+        } else if (this.hasPendingVisualConfig() && !this._applyingVisualConfig) {
+          this._beginPendingConfigFlush({ startLoopOnCommit: true });
         }
         return true;
       } catch (commitError) {
@@ -6187,7 +6365,7 @@ export class NativeSceneSession {
     }
   }
 
-  _commitVisualConfig(nextConfig) {
+  _commitVisualConfig(nextConfig, { skipShaderPrewarm = false } = {}) {
     if (this.isDisposed || !this._initialized || !nextConfig) return false;
 
     const prevShadowsEnabled = Boolean(this.renderer?.shadowMap?.enabled);
@@ -6200,9 +6378,11 @@ export class NativeSceneSession {
       }
     }
 
+    this._appliedPresetId = nextConfig.presetId;
+
     if (this.mazeController) {
       this.mazeController.applyConfig(nextConfig, { renderer: this.renderer });
-      this._syncFlashlightShadowSettings();
+      this._syncFlashlightShadowSettings(nextConfig);
       this._applySpotlightLightState(this._elapsedSec);
     }
 
@@ -6221,14 +6401,28 @@ export class NativeSceneSession {
     this._syncCameraFov(true);
 
     const nextShaderSignature = this._buildShaderCompileSignature(nextConfig);
-    if (
+    if (skipShaderPrewarm || nextConfig.presetId === 'high') {
+      // Avoid synchronous full-scene compileScene() with forced-visible hidden
+      // weapon rigs on High; keep transforms/lights/shadow-cache synced and let
+      // visible materials compile naturally without blocking gameplay or
+      // allocating inactive flashlight shadow maps prematurely.
+      // Because shader prewarming was skipped, never record nextShaderSignature
+      // as compiled.
+      this._syncFlashlightRig();
+      this._applySpotlightLightState(this._elapsedSec);
+      this.scene?.updateMatrixWorld?.(true);
+      this._updateFlashlightShadowCache();
+      this._lastCompiledShaderSignature = null;
+    } else if (
       this.mazeController &&
       nextShaderSignature !== this._lastCompiledShaderSignature
     ) {
       // Compile any newly introduced shader variants once without performing an
       // extra full renderer.render() before the imminent resume frame.
-      this._prewarmFlashlightResources({ skipRender: true });
-      this._lastCompiledShaderSignature = nextShaderSignature;
+      const compiled = this._prewarmFlashlightResources({
+        skipRender: true,
+      });
+      this._lastCompiledShaderSignature = compiled ? nextShaderSignature : null;
     }
 
     this._appliedVisualSignature = this._buildVisualConfigSignature(nextConfig);
@@ -6241,13 +6435,24 @@ export class NativeSceneSession {
     ) {
       this._pendingVisualConfig = null;
     }
+    if (
+      nextConfig.presetId === 'high' ||
+      !this._pendingVisualConfig ||
+      this._pendingVisualConfig.presetId !== 'high'
+    ) {
+      this._stagedHighPending = false;
+    }
     return true;
   }
 
   _beginPendingConfigFlush({ startLoopOnCommit = true } = {}) {
     if (this.isDisposed || !this._initialized || this._paused) return;
+    if (!this.hasPendingVisualConfig()) {
+      this._pendingVisualConfig = null;
+      this._stagedHighPending = false;
+      return;
+    }
     const targetConfig = this._pendingVisualConfig;
-    if (!targetConfig) return;
 
     this._clearLiveConfigDebounce();
     this._configGeneration += 1;
@@ -6264,19 +6469,30 @@ export class NativeSceneSession {
     generationToken,
     { startLoopOnCommit = true } = {}
   ) {
+    const startController = this.mazeController;
+    const targetPreset = targetConfig.presetId;
+    const isStagedHigh = Boolean(
+      this._stagedHighPending && targetPreset === 'high'
+    );
+
     const isCancelled = () =>
       this.isDisposed ||
       !this._initialized ||
       this._paused ||
+      this.mazeController !== startController ||
       generationToken !== this._configGeneration;
 
     try {
-      // Yield so Pause/Settings dismissal and RN action-button onLayout mount cleanly
-      // before any background texture slices or GL work begin.
+      // Yield so first-frame presentation, transition overlays, or Pause/Settings
+      // dismissal settle cleanly before cooperative texture/backdrop slices begin.
       await yieldToEventLoop();
       if (isCancelled()) return;
+      if (isStagedHigh) {
+        await yieldToEventLoop();
+        if (isCancelled()) return;
+      }
 
-      const targetPreset = targetConfig.presetId;
+      // Stage 1: Cooperatively generate target preset procedural textures.
       if (
         this.mazeController &&
         typeof this.mazeController.preparePresetResourcesAsync === 'function' &&
@@ -6294,23 +6510,50 @@ export class NativeSceneSession {
 
       if (isCancelled()) return;
 
-      // Cooperatively pre-upload any un-uploaded preset DataTextures in bounded
-      // time slices (~6ms) so _commitVisualConfig avoids both multi-texture
-      // upload stalls and dozens of redundant Android macrotask timer hops.
-      if (typeof this.mazeController?.collectPresetTextures === 'function') {
-        const uploadResult = await this._preuploadTexturesInSlicesAsync(
-          this.mazeController.collectPresetTextures(targetPreset),
+      // Stage 2: Cooperatively build High underground backdrop while hidden so
+      // visual commit never triggers a synchronous multi-layer geometry stall.
+      if (
+        targetPreset === 'high' &&
+        this.mazeController &&
+        typeof this.mazeController.prepareBackdropAsync === 'function'
+      ) {
+        const backdropReady = await this.mazeController.prepareBackdropAsync(
+          targetConfig,
           {
             shouldCancel: isCancelled,
-            sliceMs: 6,
+            budgetMs: 6,
+          }
+        );
+        if (!backdropReady || isCancelled()) return;
+      }
+
+      if (isCancelled()) return;
+
+      // Stage 3: Cooperatively pre-upload preset & backdrop DataTextures in
+      // bounded time slices so _commitVisualConfig avoids multi-texture upload stalls.
+      if (typeof this.mazeController?.collectPresetTextures === 'function') {
+        const texturesToUpload =
+          this.mazeController.collectPresetTextures(targetPreset);
+        const uploadResult = await this._preuploadTexturesInSlicesAsync(
+          texturesToUpload,
+          {
+            shouldCancel: isCancelled,
+            sliceMs: isStagedHigh ? 5 : 6,
           }
         );
         if (!uploadResult.completed || isCancelled()) return;
       }
 
       if (isCancelled()) return;
+      if (isStagedHigh) {
+        await yieldToEventLoop();
+        if (isCancelled()) return;
+      }
 
-      this._commitVisualConfig(targetConfig);
+      // Stage 4: Commit full High visual configuration atomically onto the live scene.
+      this._commitVisualConfig(targetConfig, {
+        skipShaderPrewarm: targetPreset === 'high',
+      });
       this._applyingVisualConfig = false;
 
       if (this.isDisposed || this._paused) return;
@@ -6432,16 +6675,25 @@ export class NativeSceneSession {
       nextVisualSignature === this._appliedVisualSignature
     ) {
       this._clearLiveConfigDebounce();
-      if (this._pendingVisualConfig || this._applyingVisualConfig) {
+      const wasStagedHigh = this._stagedHighPending;
+      if (this._pendingVisualConfig || this._applyingVisualConfig || wasStagedHigh) {
         this._configGeneration += 1;
         this._pendingVisualConfig = null;
         this._applyingVisualConfig = false;
+        this._stagedHighPending = false;
+        if (wasStagedHigh && this.mazeController) {
+          // Restore standard non-High shadow behavior immediately (e.g. High -> Balanced).
+          this._syncFlashlightShadowSettings(nextConfig);
+        }
       }
       return;
     }
 
     // Visual/preset configuration changed: coalesce via generation token and
     // store only the latest target config.
+    if (this._stagedHighPending && nextConfig.presetId !== 'high') {
+      this._stagedHighPending = false;
+    }
     this._configGeneration += 1;
     this._pendingVisualConfig = nextConfig;
     this._applyingVisualConfig = false;
@@ -6480,6 +6732,8 @@ export class NativeSceneSession {
   dispose() {
     if (this.isDisposed) return false;
     this.isDisposed = true;
+    this._stagedHighPending = false;
+    this._flashlightShadowActivated = false;
     this._configGeneration += 1;
     this._clearLiveConfigDebounce();
     this._pendingVisualConfig = null;

@@ -18,7 +18,12 @@ import {
   syncUndergroundBackdropQuality,
   updateUndergroundBackdrop,
 } from './undergroundBackdrop';
-import { createTieredMaterial, isSharedResource } from './sharedResources';
+import {
+  createTieredMaterial,
+  isSharedResource,
+  nowMs,
+  yieldToEventLoop,
+} from './sharedResources';
 
 /**
  * Subterranean environment, vault plinth, atmospheric dust, fog, and global
@@ -536,6 +541,101 @@ export function applyEnvironmentConfig(envRoot, scene, renderConfig) {
 }
 
 /**
+ * Cooperatively builds and attaches the High-preset underground cavern backdrop
+ * while keeping it hidden (`visible = false`) until `applyEnvironmentConfig`
+ * commits High. Safely disposes any partial or stale group on cancellation.
+ */
+export async function prepareEnvironmentBackdropAsync(
+  envRoot,
+  renderConfig,
+  { shouldCancel = null, budgetMs = 6 } = {}
+) {
+  if (!envRoot || !envRoot.userData?.isEnvironmentRoot) return false;
+  const ud = envRoot.userData;
+  if (ud.isDisposed) return false;
+
+  const isCancelled = () =>
+    ud.isDisposed ||
+    (typeof shouldCancel === 'function' && Boolean(shouldCancel()));
+  if (isCancelled()) return false;
+
+  const config = resolveRenderConfig(renderConfig || {});
+  const preset = resolveTextureQualityPreset(config.presetId);
+  const showBackdrop =
+    preset === 'high' && config.environment?.backdropEnabled !== false;
+  if (!showBackdrop || !ud.maze) return true;
+  if (ud.backdropGroup) return true;
+
+  let lastYieldAtMs = nowMs();
+  const safeBudgetMs = Number.isFinite(budgetMs) && budgetMs > 0 ? budgetMs : 6;
+  const checkpoint = async (forceYield = false) => {
+    if (isCancelled()) return false;
+    if (forceYield || nowMs() - lastYieldAtMs >= safeBudgetMs) {
+      await yieldToEventLoop();
+      lastYieldAtMs = nowMs();
+      if (isCancelled()) return false;
+    }
+    return true;
+  };
+
+  const surfaceSet = getMazeSurfaceTextureSet({ qualityPreset: preset });
+  const builtBackdrop = await buildUndergroundBackdropAsync(ud.maze, {
+    qualityPreset: preset,
+    shaftCutouts: ud.shaftCutouts || [],
+    surfaceSet,
+    checkpoint,
+  });
+
+  if (!builtBackdrop) {
+    return false;
+  }
+
+  if (isCancelled() || ud.backdropGroup) {
+    disposeUndergroundBackdrop(builtBackdrop);
+    return !isCancelled() && Boolean(ud.backdropGroup);
+  }
+
+  // Keep hidden until atomic High visual config commit enables it cleanly.
+  builtBackdrop.visible = false;
+  ud.backdropGroup = builtBackdrop;
+  envRoot.add(builtBackdrop);
+  return true;
+}
+
+/**
+ * Collects unique textures owned by an attached underground backdrop group
+ * (such as the procedural warning-beacon halo DataTexture) for cooperative
+ * pre-upload before activating High visual settings.
+ */
+export function collectEnvironmentBackdropTextures(envRoot) {
+  const ud = envRoot?.userData;
+  const backdropGroup = ud?.backdropGroup;
+  if (!backdropGroup || ud?.isDisposed) return [];
+  const unique = new Set();
+  backdropGroup.traverse((node) => {
+    const mat = node?.material;
+    if (!mat) return;
+    const mats = Array.isArray(mat) ? mat : [mat];
+    for (let i = 0; i < mats.length; i += 1) {
+      const m = mats[i];
+      if (!m) continue;
+      if (m.map && m.map.isTexture && !m.map.isRenderTargetTexture && !m.map.userData?.isDisposed) {
+        unique.add(m.map);
+      }
+      if (
+        m.alphaMap &&
+        m.alphaMap.isTexture &&
+        !m.alphaMap.isRenderTargetTexture &&
+        !m.alphaMap.userData?.isDisposed
+      ) {
+        unique.add(m.alphaMap);
+      }
+    }
+  });
+  return Array.from(unique);
+}
+
+/**
  * Advances subtle atmospheric motion (distant warning beacons + gentle dust
  * drift). Automatically freezes when paused, reducedMotion, or performance.
  */
@@ -676,6 +776,7 @@ export function stepSpiritLanternLighting(
 export function disposeEnvironment(envRoot, scene = null) {
   if (!envRoot) return false;
   const ud = envRoot.userData || {};
+  ud.isDisposed = true;
 
   if (ud.backdropGroup) {
     disposeUndergroundBackdrop(ud.backdropGroup);

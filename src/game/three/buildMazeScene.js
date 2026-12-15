@@ -6,7 +6,9 @@ import {
   applyEnvironmentConfig,
   buildEnvironment,
   buildEnvironmentAsync,
+  collectEnvironmentBackdropTextures,
   disposeEnvironment,
+  prepareEnvironmentBackdropAsync,
   stepEnvironmentAtmosphere,
   stepSpiritLanternLighting,
 } from './buildEnvironment';
@@ -438,6 +440,7 @@ function createMazeSceneController({
   playerOrientation,
   cameraPose,
   renderer = null,
+  deferInactiveShadowCast = false,
 }) {
   let activeConfig = resolveRenderConfig(initialConfig || {});
   let disposed = false;
@@ -532,7 +535,8 @@ function createMazeSceneController({
     activeQualityPreset
   );
   const initialShadowsEnabled = Boolean(
-    activeConfig?.renderer?.shadowsEnabled &&
+    !deferInactiveShadowCast &&
+      activeConfig?.renderer?.shadowsEnabled &&
       (renderer?.shadowMap ? renderer.shadowMap.enabled : true)
   );
 
@@ -1051,6 +1055,14 @@ function createMazeSceneController({
           addBundle(playerSet?.[PLAYER_TEXTURE_KEYS[i]]);
         }
       }
+      if (resolvedPreset === 'high' && parts.environmentGroup) {
+        const backdropTextures = collectEnvironmentBackdropTextures(
+          parts.environmentGroup
+        );
+        for (let i = 0; i < backdropTextures.length; i += 1) {
+          addTex(backdropTextures[i]);
+        }
+      }
       if (resolvedPreset === activeQualityPreset && root) {
         root.traverse((node) => {
           const mat = node?.material;
@@ -1086,6 +1098,21 @@ function createMazeSceneController({
         {
           shouldCancel,
           budgetMs: prepOptions?.budgetMs ?? 8,
+        }
+      );
+    },
+    async prepareBackdropAsync(nextConfig, prepOptions = {}) {
+      if (disposed || !parts.environmentGroup) return true;
+      const shouldCancel = () =>
+        disposed ||
+        (typeof prepOptions?.shouldCancel === 'function' &&
+          Boolean(prepOptions.shouldCancel()));
+      return prepareEnvironmentBackdropAsync(
+        parts.environmentGroup,
+        nextConfig || activeConfig,
+        {
+          shouldCancel,
+          budgetMs: prepOptions?.budgetMs ?? 6,
         }
       );
     },
@@ -1394,7 +1421,7 @@ export function buildMazeScene(
       }
     }
 
-    return createMazeSceneController({
+    const controller = createMazeSceneController({
       scene,
       initialConfig: activeConfig,
       mazeSceneData,
@@ -1404,7 +1431,9 @@ export function buildMazeScene(
       playerOrientation,
       cameraPose,
       renderer: options?.renderer || null,
+      deferInactiveShadowCast: Boolean(options?.deferInactiveShadowCast),
     });
+    return controller;
   } catch (error) {
     disposePartialSceneSubsystems(parts, scene);
     throw error;
@@ -1477,14 +1506,12 @@ export async function buildMazeSceneAsync(
     // StartTransitionOverlay timers remain responsive on Hermes.
     for (let i = 0; i < CONCRETE_SURFACE_PARTS.length; i += 1) {
       if (!(await checkpoint())) return null;
-      const warmed = await warmMazeSurfaceTexturePartAsync(
-        CONCRETE_SURFACE_PARTS[i],
-        {
-          qualityPreset: activeQualityPreset,
-          shouldCancel: isCancelled,
-          budgetMs: 8,
-        }
-      );
+      const surfacePart = CONCRETE_SURFACE_PARTS[i];
+      const warmed = await warmMazeSurfaceTexturePartAsync(surfacePart, {
+        qualityPreset: activeQualityPreset,
+        shouldCancel: isCancelled,
+        budgetMs: 8,
+      });
       if (!warmed || isCancelled()) {
         disposePartialSceneSubsystems(parts, scene);
         return null;
@@ -1614,14 +1641,12 @@ export async function buildMazeSceneAsync(
     if (maze && startCell) {
       for (let i = 0; i < PLAYER_TEXTURE_KEYS.length; i += 1) {
         if (!(await checkpoint())) return null;
-        const playerWarmed = await warmPlayerTextureFamilyAsync(
-          PLAYER_TEXTURE_KEYS[i],
-          {
-            qualityPreset: activeQualityPreset,
-            shouldCancel: isCancelled,
-            budgetMs: 8,
-          }
-        );
+        const familyKey = PLAYER_TEXTURE_KEYS[i];
+        const playerWarmed = await warmPlayerTextureFamilyAsync(familyKey, {
+          qualityPreset: activeQualityPreset,
+          shouldCancel: isCancelled,
+          budgetMs: 8,
+        });
         if (!playerWarmed || isCancelled()) {
           disposePartialSceneSubsystems(parts, scene);
           return null;
@@ -1642,7 +1667,7 @@ export async function buildMazeSceneAsync(
 
     if (!(await checkpoint())) return null;
 
-    return createMazeSceneController({
+    const controller = createMazeSceneController({
       scene,
       initialConfig: activeConfig,
       mazeSceneData,
@@ -1652,7 +1677,9 @@ export async function buildMazeSceneAsync(
       playerOrientation,
       cameraPose,
       renderer: options?.renderer || null,
+      deferInactiveShadowCast: Boolean(options?.deferInactiveShadowCast),
     });
+    return controller;
   } catch (error) {
     disposePartialSceneSubsystems(parts, scene);
     throw error;
