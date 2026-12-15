@@ -24,6 +24,12 @@ import {
   OPTIONAL_COLLECTIBLE_PICK_COUNT,
   PERMANENT_COLLECTIBLE_CATEGORIES,
 } from './collectiblesConfig';
+import {
+  ALL_HIDING_SPOT_TYPES,
+  HIDING_SPOT_SELECTION_COUNT,
+  MIN_HIDING_SPOT_INSTANCES_PER_TYPE,
+  isValidHidingSpotType,
+} from './hidingConfig';
 
 export const DEFAULT_INITIAL_LEVEL = 1;
 export const INITIAL_BASE_SEED = 409217;
@@ -810,6 +816,34 @@ export function getLevelConfig(
     collectibleConfig: collectibleConfigOverrides,
   });
 
+  const hidingSpotConfig =
+    progressionConfig?.hidingSpots ??
+    progressionConfig?.hidingSpotConfig ??
+    progressionConfig?.hidingSpotProgression;
+  const hidingSpotSelection = selectHidingSpotTypesForLevel({
+    level: normalizedLevel,
+    seed,
+    baseSeed: normalizedBase,
+    hidingConfig: hidingSpotConfig,
+  });
+  const hidingSpotAllocation = allocateHidingSpotQuantitiesForLevel({
+    level: normalizedLevel,
+    seed,
+    baseSeed: normalizedBase,
+    rows: dimensions.rows,
+    cols: dimensions.cols,
+    selection: hidingSpotSelection,
+    hidingConfig: hidingSpotConfig,
+  });
+
+  const hazardHidingCapacityPlan = coordinateHazardAndHidingCapacity({
+    rows: dimensions.rows,
+    cols: dimensions.cols,
+    reservedOtherCount: collectibleAllocation.totalTargetItems || 0,
+    hazardSelection: null,
+    hidingSpotAllocation,
+  });
+
   return {
     level: normalizedLevel,
     currentLevel: normalizedLevel,
@@ -832,5 +866,545 @@ export function getLevelConfig(
       range:
         collectibleAllocation.categoryRanges[KEYCARD_COLLECTIBLE_TYPE] || null,
     },
+    hidingSpotSelection,
+    hidingSpotAllocation,
+    hidingSpotAllocationSummary: {
+      category: 'hiding_spot',
+      selectedTypes: [...hidingSpotSelection.selectedTypes],
+      unselectedTypes: [...hidingSpotSelection.unselectedTypes],
+      typeQuantities: { ...hidingSpotAllocation.typeQuantities },
+      totalTargetSpots: hidingSpotAllocation.totalTargetSpots,
+      capacityCap: hidingSpotAllocation.capacityCap,
+      wasCapacityCapped: hidingSpotAllocation.wasCapacityCapped,
+    },
+    hazardHidingCapacityPlan,
+  };
+}
+
+/**
+ * Level-aware per-type hiding-spot quantity ranges.
+ * Every selected type always targets at least 2 instances and scales gradually
+ * with level and maze size without overcrowding corridors.
+ */
+export const DEFAULT_HIDING_QUANTITY_SCHEDULE = Object.freeze([
+  Object.freeze({ minLevel: 1, maxLevel: 5, min: 2, max: 3 }),
+  Object.freeze({ minLevel: 6, maxLevel: 10, min: 2, max: 4 }),
+  Object.freeze({ minLevel: 11, maxLevel: 20, min: 3, max: 4 }),
+  Object.freeze({ minLevel: 21, maxLevel: 35, min: 3, max: 5 }),
+  Object.freeze({ minLevel: 36, maxLevel: Infinity, min: 4, max: 6 }),
+]);
+
+/**
+ * Centralized, configurable hiding-spot selection and quantity progression settings.
+ */
+export const DEFAULT_HIDING_PROGRESSION_CONFIG = Object.freeze({
+  availableTypes: ALL_HIDING_SPOT_TYPES,
+  selectionCount: HIDING_SPOT_SELECTION_COUNT,
+  minInstancesPerType: MIN_HIDING_SPOT_INSTANCES_PER_TYPE,
+  baseInstancesPerType: MIN_HIDING_SPOT_INSTANCES_PER_TYPE,
+  maxInstancesPerType: 6,
+  maxTotalHidingSpots: 24,
+  maxWalkableOccupancyRatio: 0.18,
+  quantitySchedule: DEFAULT_HIDING_QUANTITY_SCHEDULE,
+  perTypeQuantities: null,
+  forcedTypes: null,
+});
+
+/**
+ * Sanitizes hiding-spot progression overrides against `DEFAULT_HIDING_PROGRESSION_CONFIG`.
+ * Deduplicates and validates hiding-spot types so selection is always well-formed.
+ */
+export function resolveHidingProgressionConfig(overrides = {}) {
+  const src = overrides && typeof overrides === 'object' ? overrides : {};
+  const allowEmpty = Boolean(src.allowEmpty);
+
+  const hasTypesArray = Array.isArray(src.availableTypes);
+  const rawTypes =
+    hasTypesArray && (allowEmpty || src.availableTypes.length > 0)
+      ? src.availableTypes
+      : DEFAULT_HIDING_PROGRESSION_CONFIG.availableTypes;
+  const dedupedTypes = Array.from(
+    new Set(
+      rawTypes
+        .filter((t) => typeof t === 'string' && isValidHidingSpotType(t.trim()))
+        .map((t) => t.trim())
+    )
+  );
+  const availableTypes =
+    allowEmpty && hasTypesArray
+      ? dedupedTypes
+      : dedupedTypes.length > 0
+        ? dedupedTypes
+        : [...DEFAULT_HIDING_PROGRESSION_CONFIG.availableTypes];
+  const availableSet = new Set(availableTypes);
+
+  const rawSelectionCount =
+    Number.isFinite(src.selectionCount) &&
+    src.selectionCount >= (allowEmpty ? 0 : 1)
+      ? Math.floor(src.selectionCount)
+      : DEFAULT_HIDING_PROGRESSION_CONFIG.selectionCount;
+  const selectionCount =
+    allowEmpty && availableTypes.length === 0
+      ? 0
+      : Math.max(1, Math.min(availableTypes.length, rawSelectionCount));
+
+  const minInstancesPerType =
+    Number.isFinite(src.minInstancesPerType) &&
+    src.minInstancesPerType >= (allowEmpty ? 0 : 1)
+      ? Math.floor(src.minInstancesPerType)
+      : DEFAULT_HIDING_PROGRESSION_CONFIG.minInstancesPerType;
+
+  const baseInstancesPerType =
+    Number.isFinite(src.baseInstancesPerType) &&
+    src.baseInstancesPerType >= minInstancesPerType
+      ? Math.floor(src.baseInstancesPerType)
+      : Math.max(
+          minInstancesPerType,
+          DEFAULT_HIDING_PROGRESSION_CONFIG.baseInstancesPerType
+        );
+
+  const maxInstancesPerType =
+    Number.isFinite(src.maxInstancesPerType) &&
+    src.maxInstancesPerType >= baseInstancesPerType
+      ? Math.floor(src.maxInstancesPerType)
+      : Math.max(
+          baseInstancesPerType,
+          DEFAULT_HIDING_PROGRESSION_CONFIG.maxInstancesPerType
+        );
+
+  const maxTotalHidingSpots =
+    Number.isFinite(src.maxTotalHidingSpots) && src.maxTotalHidingSpots >= 1
+      ? Math.floor(src.maxTotalHidingSpots)
+      : DEFAULT_HIDING_PROGRESSION_CONFIG.maxTotalHidingSpots;
+
+  const maxWalkableOccupancyRatio =
+    typeof src.maxWalkableOccupancyRatio === 'number' &&
+    Number.isFinite(src.maxWalkableOccupancyRatio) &&
+    src.maxWalkableOccupancyRatio > 0 &&
+    src.maxWalkableOccupancyRatio <= 1
+      ? src.maxWalkableOccupancyRatio
+      : DEFAULT_HIDING_PROGRESSION_CONFIG.maxWalkableOccupancyRatio;
+
+  const quantitySchedule =
+    Array.isArray(src.quantitySchedule) && src.quantitySchedule.length > 0
+      ? src.quantitySchedule
+      : DEFAULT_HIDING_PROGRESSION_CONFIG.quantitySchedule;
+
+  const perTypeQuantities =
+    src.perTypeQuantities &&
+    (typeof src.perTypeQuantities === 'object' ||
+      typeof src.perTypeQuantities === 'function')
+      ? src.perTypeQuantities
+      : null;
+
+  const forcedTypes = Array.isArray(src.forcedTypes)
+    ? Array.from(
+        new Set(
+          src.forcedTypes.filter(
+            (t) => typeof t === 'string' && availableSet.has(t)
+          )
+        )
+      )
+    : null;
+
+  return {
+    allowEmpty,
+    availableTypes,
+    selectionCount,
+    minInstancesPerType,
+    baseInstancesPerType,
+    maxInstancesPerType,
+    maxTotalHidingSpots,
+    maxWalkableOccupancyRatio,
+    quantitySchedule,
+    perTypeQuantities,
+    forcedTypes,
+  };
+}
+
+/**
+ * Stage 1: Deterministically selects 4 distinct hiding-spot types out of 8
+ * without replacement using an isolated PRNG stream seeded by level and seed.
+ */
+export function selectHidingSpotTypesForLevel(params = {}) {
+  const { safeParams, normLevel, resolvedSeed } = resolveSeedAndLevel(params);
+  const cfg = resolveHidingProgressionConfig(
+    safeParams.hidingConfig ?? safeParams.hidingProgression
+  );
+  const selectionSeed = `hiding-selection:level:${normLevel}:seed:${resolvedSeed}`;
+  const rng = createRng(selectionSeed);
+  const shuffled = shuffleWithRng([...cfg.availableTypes], rng);
+  const pickCount = Math.min(cfg.availableTypes.length, cfg.selectionCount);
+
+  let selectedTypes;
+  if (cfg.forcedTypes && cfg.forcedTypes.length > 0) {
+    const forced = cfg.forcedTypes.slice(0, pickCount);
+    const forcedSet = new Set(forced);
+    const remainder = shuffled.filter((t) => !forcedSet.has(t));
+    selectedTypes = [...forced, ...remainder].slice(0, pickCount);
+  } else {
+    selectedTypes = shuffled.slice(0, pickCount);
+  }
+
+  const selectedSet = new Set(selectedTypes);
+  const unselectedTypes = shuffled.filter((t) => !selectedSet.has(t));
+
+  return {
+    level: normLevel,
+    seed: resolvedSeed,
+    selectionSeed,
+    availableTypesPool: [...cfg.availableTypes],
+    totalAvailableTypes: cfg.availableTypes.length,
+    selectedTypes,
+    unselectedTypes,
+    activeTypeCount: selectedTypes.length,
+  };
+}
+
+function resolveHidingQuantityRangeForLevel(type, effectiveLevel, cfg, context) {
+  if (cfg.perTypeQuantities) {
+    const rawOverride =
+      typeof cfg.perTypeQuantities === 'function'
+        ? cfg.perTypeQuantities(type, context)
+        : cfg.perTypeQuantities[type];
+    if (rawOverride !== undefined && rawOverride !== null) {
+      const normalized = normalizeQuantityRange(
+        rawOverride,
+        cfg.minInstancesPerType,
+        cfg.maxInstancesPerType
+      );
+      return {
+        min: Math.max(0, normalized.min),
+        max: Math.max(normalized.min, normalized.max),
+        isExplicitOverride: true,
+      };
+    }
+  }
+
+  let matchedTier = null;
+  if (Array.isArray(cfg.quantitySchedule) && cfg.quantitySchedule.length > 0) {
+    for (let i = 0; i < cfg.quantitySchedule.length; i += 1) {
+      const tier = cfg.quantitySchedule[i];
+      if (!tier) continue;
+      const minL = Number.isFinite(tier.minLevel) ? tier.minLevel : 1;
+      const maxL =
+        tier.maxLevel === Infinity || Number.isFinite(tier.maxLevel)
+          ? tier.maxLevel
+          : Infinity;
+      if (effectiveLevel >= minL && effectiveLevel <= maxL) {
+        matchedTier = tier;
+        break;
+      }
+    }
+    if (!matchedTier) {
+      matchedTier = cfg.quantitySchedule[cfg.quantitySchedule.length - 1];
+    }
+  }
+
+  const tierMin = Number.isFinite(matchedTier?.min)
+    ? Math.floor(matchedTier.min)
+    : cfg.baseInstancesPerType;
+  const tierMax = Number.isFinite(matchedTier?.max)
+    ? Math.floor(matchedTier.max)
+    : cfg.maxInstancesPerType;
+
+  const clampedMin = Math.max(
+    cfg.minInstancesPerType,
+    Math.min(cfg.maxInstancesPerType, tierMin)
+  );
+  const clampedMax = Math.max(
+    clampedMin,
+    Math.min(cfg.maxInstancesPerType, tierMax)
+  );
+
+  return {
+    min: clampedMin,
+    max: clampedMax,
+    isExplicitOverride: false,
+  };
+}
+
+/**
+ * Stage 2: Deterministically allocates level-aware and maze-size-aware quantities
+ * for each selected hiding-spot type using an isolated allocation PRNG stream.
+ */
+export function allocateHidingSpotQuantitiesForLevel(params = {}) {
+  const { safeParams, normLevel, resolvedSeed } = resolveSeedAndLevel(params);
+  const cfg = resolveHidingProgressionConfig(
+    safeParams.hidingConfig ?? safeParams.hidingProgression
+  );
+  const selection =
+    safeParams.selection && Array.isArray(safeParams.selection.selectedTypes)
+      ? safeParams.selection
+      : selectHidingSpotTypesForLevel({
+          level: normLevel,
+          baseSeed: safeParams.baseSeed,
+          seed: resolvedSeed,
+          hidingConfig: cfg,
+        });
+
+  const allocationSeed = `hiding-allocation:level:${normLevel}:seed:${resolvedSeed}`;
+  const trimRng = createRng(`${allocationSeed}:trim`);
+
+  const effectiveLevel = getEffectiveScaleLevel(
+    normLevel,
+    safeParams.rows,
+    safeParams.cols
+  );
+
+  const estimatedWalkable = estimateMazeWalkableCells(
+    safeParams.rows,
+    safeParams.cols,
+    safeParams.walkableCount
+  );
+
+  const minCount = cfg.minInstancesPerType;
+  const selectedTypes = [...selection.selectedTypes];
+  const typeRanges = {};
+  const typeQuantities = {};
+  let preCapTotalSpots = 0;
+
+  for (let i = 0; i < selectedTypes.length; i += 1) {
+    const type = selectedTypes[i];
+    const range = resolveHidingQuantityRangeForLevel(type, effectiveLevel, cfg, {
+      level: normLevel,
+      effectiveLevel,
+      seed: resolvedSeed,
+      rows: safeParams.rows,
+      cols: safeParams.cols,
+      walkableCount: estimatedWalkable,
+    });
+    typeRanges[type] = { min: range.min, max: range.max };
+
+    const typeRng = createRng(`${allocationSeed}:type:${type}`);
+    const count =
+      range.max <= range.min
+        ? range.min
+        : range.min + Math.floor(typeRng() * (range.max - range.min + 1));
+
+    typeQuantities[type] = count;
+    preCapTotalSpots += count;
+  }
+
+  const minimumRequiredTotal = selectedTypes.length * minCount;
+  const occupancyCap = Math.max(
+    minimumRequiredTotal,
+    Math.floor(estimatedWalkable * cfg.maxWalkableOccupancyRatio)
+  );
+  const capacityCap = Math.min(cfg.maxTotalHidingSpots, occupancyCap);
+
+  let totalTargetSpots = preCapTotalSpots;
+  let wasCapacityCapped = false;
+
+  if (totalTargetSpots > capacityCap) {
+    wasCapacityCapped = true;
+    const trimFloor = capacityCap >= minimumRequiredTotal ? minCount : 0;
+    let guard = totalTargetSpots + 1;
+
+    while (totalTargetSpots > capacityCap && guard > 0) {
+      let maxQty = -1;
+      const highestTypes = [];
+      for (let i = 0; i < selectedTypes.length; i += 1) {
+        const type = selectedTypes[i];
+        const qty = typeQuantities[type] || 0;
+        if (qty <= trimFloor) continue;
+        if (qty > maxQty) {
+          maxQty = qty;
+          highestTypes.length = 0;
+          highestTypes.push(type);
+        } else if (qty === maxQty) {
+          highestTypes.push(type);
+        }
+      }
+      if (highestTypes.length === 0) break;
+
+      const chosenIndex =
+        highestTypes.length === 1
+          ? 0
+          : Math.floor(trimRng() * highestTypes.length);
+      const chosenType = highestTypes[chosenIndex];
+      typeQuantities[chosenType] -= 1;
+      totalTargetSpots -= 1;
+      guard -= 1;
+    }
+  }
+
+  return {
+    level: normLevel,
+    effectiveLevel,
+    seed: resolvedSeed,
+    allocationSeed,
+    selectedTypes,
+    minInstancesPerType: minCount,
+    typeRanges,
+    typeQuantities,
+    preCapTotalSpots,
+    totalTargetSpots,
+    capacityCap,
+    wasCapacityCapped,
+  };
+}
+
+/**
+ * Coordinates shared walkable placement capacity between hazards and hiding spots
+ * without altering selected categories or substituting unselected types.
+ */
+export function coordinateHazardAndHidingCapacity({
+  rows = DEFAULT_BASE_MAZE_DIMENSION,
+  cols = DEFAULT_BASE_MAZE_DIMENSION,
+  walkableCount = null,
+  reservedOtherCount = 0,
+  startExitBuffer = 6,
+  hazardSelection = null,
+  hidingSpotAllocation = null,
+} = {}) {
+  const estimatedWalkable = estimateMazeWalkableCells(rows, cols, walkableCount);
+  const reservedOther = Math.max(0, Math.floor(Number(reservedOtherCount) || 0));
+  const reservedBuffer = Math.max(0, Math.floor(Number(startExitBuffer) || 0));
+  const availableSharedCells = Math.max(
+    0,
+    estimatedWalkable - reservedBuffer - reservedOther
+  );
+
+  const hazardSelectedTypes = Array.isArray(hazardSelection?.selectedTypes)
+    ? hazardSelection.selectedTypes
+    : [];
+  const hazardMinPerType = Number.isFinite(hazardSelection?.minInstancesPerType)
+    ? hazardSelection.minInstancesPerType
+    : 2;
+  const hazardOriginalQuantities = {
+    ...(hazardSelection?.typeQuantities || {}),
+  };
+  const hazardQuantities = { ...hazardOriginalQuantities };
+  const hazardOriginalTotal = hazardSelectedTypes.reduce(
+    (sum, t) =>
+      sum + (Number.isInteger(hazardQuantities[t]) ? hazardQuantities[t] : 0),
+    0
+  );
+  const hazardMinRequired = hazardSelectedTypes.length * hazardMinPerType;
+
+  const hidingSelectedTypes = Array.isArray(hidingSpotAllocation?.selectedTypes)
+    ? hidingSpotAllocation.selectedTypes
+    : [];
+  const hidingMinPerType = Number.isFinite(
+    hidingSpotAllocation?.minInstancesPerType
+  )
+    ? hidingSpotAllocation.minInstancesPerType
+    : MIN_HIDING_SPOT_INSTANCES_PER_TYPE;
+  const hidingOriginalQuantities = {
+    ...(hidingSpotAllocation?.typeQuantities || {}),
+  };
+  const hidingQuantities = { ...hidingOriginalQuantities };
+  const hidingOriginalTotal = hidingSelectedTypes.reduce(
+    (sum, t) =>
+      sum + (Number.isInteger(hidingQuantities[t]) ? hidingQuantities[t] : 0),
+    0
+  );
+  const hidingMinRequired = hidingSelectedTypes.length * hidingMinPerType;
+
+  let hazardTotal = hazardOriginalTotal;
+  let hidingTotal = hidingOriginalTotal;
+  let hazardTrimmedCount = 0;
+  let hidingTrimmedCount = 0;
+
+  if (hazardTotal + hidingTotal > availableSharedCells) {
+    let guard = hazardTotal + hidingTotal;
+    while (hazardTotal + hidingTotal > availableSharedCells && guard > 0) {
+      let trimmedThisPass = false;
+      const hazardBonus = hazardTotal - hazardMinRequired;
+      const hidingBonus = hidingTotal - hidingMinRequired;
+
+      if (hazardBonus >= hidingBonus && hazardBonus > 0) {
+        let bestType = null;
+        let bestQty = hazardMinPerType;
+        for (let i = hazardSelectedTypes.length - 1; i >= 0; i -= 1) {
+          const t = hazardSelectedTypes[i];
+          if ((hazardQuantities[t] || 0) > bestQty) {
+            bestQty = hazardQuantities[t];
+            bestType = t;
+          }
+        }
+        if (bestType) {
+          hazardQuantities[bestType] -= 1;
+          hazardTotal -= 1;
+          hazardTrimmedCount += 1;
+          trimmedThisPass = true;
+        }
+      } else if (hidingBonus > 0) {
+        let bestType = null;
+        let bestQty = hidingMinPerType;
+        for (let i = hidingSelectedTypes.length - 1; i >= 0; i -= 1) {
+          const t = hidingSelectedTypes[i];
+          if ((hidingQuantities[t] || 0) > bestQty) {
+            bestQty = hidingQuantities[t];
+            bestType = t;
+          }
+        }
+        if (bestType) {
+          hidingQuantities[bestType] -= 1;
+          hidingTotal -= 1;
+          hidingTrimmedCount += 1;
+          trimmedThisPass = true;
+        }
+      }
+
+      if (!trimmedThisPass) break;
+      guard -= 1;
+    }
+  }
+
+  const combinedMinRequired = hazardMinRequired + hidingMinRequired;
+  const insufficientForCombinedMinimums =
+    availableSharedCells < combinedMinRequired;
+  const capacityConstrained =
+    hazardTrimmedCount > 0 ||
+    hidingTrimmedCount > 0 ||
+    insufficientForCombinedMinimums;
+
+  const coordinatedHazardRequestedTypes = [];
+  if (hazardTrimmedCount > 0) {
+    const maxHazardQty = hazardSelectedTypes.reduce(
+      (max, t) => Math.max(max, hazardQuantities[t] || 0),
+      0
+    );
+    for (let wave = 0; wave < maxHazardQty; wave += 1) {
+      for (let i = 0; i < hazardSelectedTypes.length; i += 1) {
+        const t = hazardSelectedTypes[i];
+        if (wave < (hazardQuantities[t] || 0)) {
+          coordinatedHazardRequestedTypes.push(t);
+        }
+      }
+    }
+  }
+
+  return {
+    walkableCount: estimatedWalkable,
+    reservedBuffer,
+    reservedOtherCount: reservedOther,
+    availableSharedCells,
+    hazardMinRequired,
+    hidingMinRequired,
+    combinedMinRequired,
+    hazardOriginalTotal,
+    hazardCoordinatedTotal: hazardTotal,
+    hidingOriginalTotal,
+    hidingCoordinatedTotal: hidingTotal,
+    hazardTrimmedCount,
+    hidingTrimmedCount,
+    hazardQuantities,
+    hidingQuantities,
+    coordinatedHazardRequestedTypes:
+      hazardTrimmedCount > 0
+        ? coordinatedHazardRequestedTypes
+        : Array.isArray(hazardSelection?.requestedHazardTypes)
+          ? [...hazardSelection.requestedHazardTypes]
+          : [],
+    capacityConstrained,
+    insufficientForCombinedMinimums,
+    reason: insufficientForCombinedMinimums
+      ? 'insufficient_shared_maze_capacity_for_combined_minimums'
+      : hazardTrimmedCount > 0 || hidingTrimmedCount > 0
+        ? 'bonus_instances_trimmed_for_shared_capacity'
+        : null,
   };
 }

@@ -26,7 +26,12 @@ import {
   normalizeLevel,
   selectCollectibleCategoriesForLevel,
   allocateCollectibleQuantitiesForLevel,
+  selectHidingSpotTypesForLevel,
+  allocateHidingSpotQuantitiesForLevel,
+  coordinateHazardAndHidingCapacity,
 } from '../mechanics/levelProgression';
+import { isValidHidingSpotType } from '../mechanics/hidingConfig';
+import { createHidingSpotSpawnRecord } from '../mechanics/hidingSpotModel';
 import {
   placeCollectiblesWithReport,
   placeFlareAmmoPickupsWithReport,
@@ -35,6 +40,10 @@ import { KEYCARD_TYPE, placeKeycardsWithReport } from './keycardPlacement';
 import { COLLECTIBLE_TYPES } from '../mechanics/collectiblesConfig';
 import { placeEnvironmentalPropsWithReport } from './environmentalPropPlacement';
 import { placeAllHazardDecoysWithReport } from './hazardDecoyPlacement';
+import {
+  placeHidingSpotsWithReport,
+  resolveFloorHatchCutouts,
+} from './hidingSpotPlacement';
 
 const CARVE_DIRS = [
   { row: -2, col: 0 },
@@ -279,9 +288,7 @@ export function generateMaze(options = {}) {
   });
 
   const hazards = Array.isArray(safeOptions.hazards) ? safeOptions.hazards : [];
-  const hidingSpots = Array.isArray(safeOptions.hidingSpots)
-    ? safeOptions.hidingSpots
-    : [];
+  const hasExplicitHidingSpots = Array.isArray(safeOptions.hidingSpots);
   const enemies = Array.isArray(safeOptions.enemies) ? safeOptions.enemies : [];
 
   const baseMaze = {
@@ -337,6 +344,155 @@ export function generateMaze(options = {}) {
     coins: [],
     powerUps: [],
   };
+
+  const hidingConfig =
+    safeOptions.hidingConfig ??
+    safeOptions.hidingSpotConfig ??
+    safeOptions.hidingSpotsConfig ??
+    safeOptions.progressionConfig?.hidingSpots ??
+    safeOptions.progressionConfig?.hidingSpotConfig ??
+    safeOptions.progressionConfig?.hidingSpotProgression ??
+    undefined;
+  const hidingSpotsEnabled =
+    safeOptions.hidingSpotsEnabled !== false && hidingConfig?.enabled !== false;
+
+  const hidingSpotSelection = selectHidingSpotTypesForLevel({
+    level,
+    baseSeed: resolvedBaseSeed ?? undefined,
+    seed,
+    hidingConfig,
+  });
+
+  const baseHidingSpotAllocation = allocateHidingSpotQuantitiesForLevel({
+    level,
+    baseSeed: resolvedBaseSeed ?? undefined,
+    seed,
+    rows,
+    cols,
+    walkableCount: validation.reachableCount,
+    selection: hidingSpotSelection,
+    hidingConfig,
+  });
+
+  const hazardHidingCapacityPlan = coordinateHazardAndHidingCapacity({
+    rows,
+    cols,
+    walkableCount: validation.reachableCount,
+    reservedOtherCount: keycards.length + collectibles.items.length,
+    hazardSelection: null,
+    hidingSpotAllocation: baseHidingSpotAllocation,
+  });
+
+  const hidingSpotAllocation = {
+    ...baseHidingSpotAllocation,
+    typeQuantities: hazardHidingCapacityPlan.hidingQuantities,
+    totalTargetSpots: hazardHidingCapacityPlan.hidingCoordinatedTotal,
+  };
+
+  let hidingResult;
+  if (hasExplicitHidingSpots) {
+    const normalizedExplicitSpots = safeOptions.hidingSpots.map((spot) =>
+      spot && isValidHidingSpotType(spot.type)
+        ? createHidingSpotSpawnRecord(spot, baseMaze, { level, seed })
+        : spot
+    );
+    const placedByType = {};
+    for (let i = 0; i < normalizedExplicitSpots.length; i += 1) {
+      const t = normalizedExplicitSpots[i]?.type;
+      if (t) placedByType[t] = (placedByType[t] || 0) + 1;
+    }
+    const explicitSelectedTypes = Array.from(new Set(Object.keys(placedByType)));
+    hidingResult = {
+      hidingSpots: normalizedExplicitSpots,
+      selection: {
+        ...hidingSpotSelection,
+        selectedTypes:
+          explicitSelectedTypes.length > 0
+            ? explicitSelectedTypes
+            : hidingSpotSelection.selectedTypes,
+      },
+      allocation: hidingSpotAllocation,
+      report: {
+        level,
+        seed,
+        placementSeed: 'explicit-hiding-spots',
+        candidateCellCount: validation.reachableCount,
+        requestedTotal: normalizedExplicitSpots.length,
+        placedTotal: normalizedExplicitSpots.length,
+        missingTotal: 0,
+        shortfallTotal: 0,
+        hadShortfall: false,
+        requestedByType: { ...placedByType },
+        allocatedByType: { ...placedByType },
+        placedByType,
+        missingByType: {},
+        shortfallsByType: {},
+        shortfallTypes: [],
+        preferencesByType: {},
+        unselectedSpawnCount: 0,
+        coexistenceRejections: 0,
+        coexistenceRejectionReasons: {},
+        fullySatisfied: true,
+        failures: [],
+        selectedTypes: explicitSelectedTypes,
+        unselectedTypes: hidingSpotSelection.availableTypesPool.filter(
+          (t) => !placedByType[t]
+        ),
+      },
+    };
+  } else if (hidingSpotsEnabled) {
+    hidingResult = placeHidingSpotsWithReport(baseMaze, {
+      ...(safeOptions.hidingOptions && typeof safeOptions.hidingOptions === 'object'
+        ? safeOptions.hidingOptions
+        : {}),
+      level,
+      seed,
+      baseSeed: resolvedBaseSeed ?? undefined,
+      hazards,
+      keycards,
+      collectibles,
+      enemies,
+      hidingConfig,
+      hidingSpotSelection,
+      hidingSpotAllocation,
+    });
+  } else {
+    hidingResult = {
+      hidingSpots: [],
+      selection: hidingSpotSelection,
+      allocation: hidingSpotAllocation,
+      report: {
+        level,
+        seed,
+        placementSeed: '',
+        candidateCellCount: 0,
+        requestedTotal: 0,
+        placedTotal: 0,
+        missingTotal: 0,
+        shortfallTotal: 0,
+        hadShortfall: false,
+        requestedByType: {},
+        allocatedByType: {},
+        placedByType: {},
+        missingByType: {},
+        shortfallsByType: {},
+        shortfallTypes: [],
+        preferencesByType: {},
+        unselectedSpawnCount: 0,
+        coexistenceRejections: 0,
+        coexistenceRejectionReasons: {},
+        fullySatisfied: true,
+        failures: [],
+        selectedTypes: [...hidingSpotSelection.selectedTypes],
+        unselectedTypes: [...hidingSpotSelection.unselectedTypes],
+      },
+    };
+  }
+
+  const hidingSpots = Array.isArray(hidingResult.hidingSpots)
+    ? hidingResult.hidingSpots
+    : [];
+  const floorHatchCutouts = resolveFloorHatchCutouts(hidingSpots);
 
   const flareAmmoResult = placeFlareAmmoPickupsWithReport(baseMaze, {
     level,
@@ -523,6 +679,30 @@ export function generateMaze(options = {}) {
     environmentalPropReport: environmentalPropsResult.report,
     hazardDecoys: hazardDecoysResult.decoys,
     hazardDecoyReport: hazardDecoysResult.report,
+    hidingSpotsEnabled,
+    ...(hidingConfig ? { hidingProgressionConfig: hidingConfig } : {}),
+    hidingSpotSelection: hidingResult.selection || hidingSpotSelection,
+    hidingSpotAllocation: hidingResult.allocation || hidingSpotAllocation,
+    hidingSpotPlacementReport: hidingResult.report,
+    hazardHidingCapacityPlan,
+    floorHatchCutouts,
+    hidingSpotMetadata: {
+      category: 'hiding_spot',
+      enabled: hidingSpotsEnabled,
+      selectedTypes: [
+        ...((hidingResult.selection || hidingSpotSelection).selectedTypes || []),
+      ],
+      unselectedTypes: [
+        ...((hidingResult.selection || hidingSpotSelection).unselectedTypes ||
+          []),
+      ],
+      allocatedTotal:
+        (hidingResult.allocation || hidingSpotAllocation).totalTargetSpots || 0,
+      placedCount: hidingSpots.length,
+      floorHatchCutoutCount: floorHatchCutouts.length,
+      shortfallCount: hidingResult.report?.missingTotal || 0,
+      hadShortfall: Boolean(hidingResult.report?.hadShortfall),
+    },
     hazards,
     keycards,
     collectibles,

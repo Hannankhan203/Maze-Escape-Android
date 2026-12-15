@@ -62,6 +62,24 @@ export function createMazeSceneData(options = {}) {
           ...(safeOptions.environmentalPropsConfig !== undefined
             ? { environmentalPropsConfig: safeOptions.environmentalPropsConfig }
             : {}),
+          ...(safeOptions.hidingSpotsEnabled !== undefined
+            ? { hidingSpotsEnabled: safeOptions.hidingSpotsEnabled }
+            : {}),
+          ...(safeOptions.hidingConfig !== undefined
+            ? { hidingConfig: safeOptions.hidingConfig }
+            : {}),
+          ...(safeOptions.hidingSpotConfig !== undefined
+            ? { hidingSpotConfig: safeOptions.hidingSpotConfig }
+            : {}),
+          ...(safeOptions.hidingSpotsConfig !== undefined
+            ? { hidingSpotsConfig: safeOptions.hidingSpotsConfig }
+            : {}),
+          ...(safeOptions.hidingOptions !== undefined
+            ? { hidingOptions: safeOptions.hidingOptions }
+            : {}),
+          ...(safeOptions.hidingSpots !== undefined
+            ? { hidingSpots: safeOptions.hidingSpots }
+            : {}),
         });
 
   const bounds = getMazeWorldBounds(maze);
@@ -99,6 +117,17 @@ export function createMazeSceneData(options = {}) {
         ? maze.environmentalProps.length
         : 0,
       hazardDecoyCount: Number(maze.hazardDecoyReport?.totalPlaced) || 0,
+      hidingSpotCount: Array.isArray(maze.hidingSpots)
+        ? maze.hidingSpots.length
+        : 0,
+      hidingSpotSelectedTypes: Object.freeze(
+        Array.isArray(maze.hidingSpotSelection?.selectedTypes)
+          ? [...maze.hidingSpotSelection.selectedTypes]
+          : []
+      ),
+      floorHatchCutoutCount: Array.isArray(maze.floorHatchCutouts)
+        ? maze.floorHatchCutouts.length
+        : 0,
     }),
     world: Object.freeze({
       cellSize: CELL_SIZE,

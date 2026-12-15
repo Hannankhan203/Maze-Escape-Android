@@ -91,6 +91,7 @@ import {
   warmElevatorShaftPools,
 } from './buildElevatorShafts';
 import { CollectibleManager } from './CollectibleManager';
+import { HidingSpotManager } from './HidingSpotManager';
 import { applyHighContrastToScene } from './highContrastOutlines';
 import {
   buildPlayer,
@@ -419,6 +420,14 @@ export async function prepareMazeScenePresetResourcesAsync(
 }
 
 function disposePartialSceneSubsystems(parts, scene) {
+  if (parts.hidingSpotManager) {
+    try {
+      parts.hidingSpotManager.dispose();
+    } catch {
+      // Ignore partial teardown errors.
+    }
+    parts.hidingSpotManager = null;
+  }
   if (parts.collectibleManager) {
     try {
       parts.collectibleManager.dispose();
@@ -951,6 +960,9 @@ function createMazeSceneController({
       if (parts.collectibleManager && !parts.collectibleManager.isDisposed) {
         parts.collectibleManager.setQualityPreset(nextPreset);
       }
+      if (parts.hidingSpotManager && !parts.hidingSpotManager.isDisposed) {
+        parts.hidingSpotManager.syncQuality(nextPreset);
+      }
       // Bounded LRU pool retention: keep up to MAX_CACHED_QUALITY_PRESETS
       // (default 2) so toggling between two presets avoids full texture
       // regeneration while keeping GPU/JS memory strictly capped.
@@ -1089,6 +1101,7 @@ function createMazeSceneController({
     ceilingElectricalGroup: parts.ceilingElectricalGroup,
     structuralDeteriorationGroup: parts.structuralDeteriorationGroup,
     collectibleManager: parts.collectibleManager,
+    hidingSpotManager: parts.hidingSpotManager,
     playerGroup: parts.playerGroup,
     flashlightRig,
     spotlight,
@@ -1622,6 +1635,7 @@ export function buildMazeScene(
     ceilingElectricalGroup: null,
     structuralDeteriorationGroup: null,
     collectibleManager: null,
+    hidingSpotManager: null,
     playerGroup: null,
   };
 
@@ -1781,6 +1795,15 @@ export function buildMazeScene(
         spawnBursts: false,
         isReset: true,
       });
+
+      // 6b. Dormant Hiding-Spot Foundation Registry & Metadata Ownership (P02)
+      parts.hidingSpotManager = new HidingSpotManager(null, {
+        qualityPreset: activeQualityPreset,
+      });
+      if (parts.hidingSpotManager.rootGroup) {
+        root.add(parts.hidingSpotManager.rootGroup);
+      }
+      parts.hidingSpotManager.setMaze(maze);
     }
 
     // 7. Stationary Procedural Third-Person Player Character at maze.start
@@ -1856,6 +1879,7 @@ export async function buildMazeSceneAsync(
     ceilingElectricalGroup: null,
     structuralDeteriorationGroup: null,
     collectibleManager: null,
+    hidingSpotManager: null,
     playerGroup: null,
   };
 
@@ -2108,6 +2132,16 @@ export async function buildMazeSceneAsync(
         spawnBursts: false,
         isReset: true,
       });
+
+      // 6b. Dormant Hiding-Spot Foundation Registry & Metadata Ownership (P02)
+      if (!(await checkpoint())) return null;
+      parts.hidingSpotManager = new HidingSpotManager(null, {
+        qualityPreset: activeQualityPreset,
+      });
+      if (parts.hidingSpotManager.rootGroup) {
+        root.add(parts.hidingSpotManager.rootGroup);
+      }
+      parts.hidingSpotManager.setMaze(maze);
     }
 
     // 7. Warm player procedural texture families in bounded row slices, then build player geometry

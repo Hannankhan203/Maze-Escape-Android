@@ -387,6 +387,11 @@ export function setStaticPropCollidersEnabledByOwner(index, ownerId, enabled) {
   return updated;
 }
 
+export function getDynamicCollider(index, id) {
+  if (!index || !id || !index.dynamicById) return null;
+  return index.dynamicById.get(id) || null;
+}
+
 /**
  * Registers a dynamic OBB or circle collider into the unified spatial index.
  */
@@ -424,7 +429,11 @@ export function registerDynamicCollider(index, spec) {
       : Number(spec.halfD) || 0.25,
     radius: Number.isFinite(spec.radius) ? spec.radius : undefined,
     enabled: spec.enabled !== false,
+    enemyOnly: Boolean(spec.enemyOnly),
     blocksVision: Boolean(spec.blocksVision),
+    allowCorridorBlock: Boolean(spec.allowCorridorBlock),
+    traversable: Boolean(spec.traversable),
+    stepHeight: Number.isFinite(spec.stepHeight) ? spec.stepHeight : 0,
     isDynamic: true,
     _visitStamp: 0,
     _bucketCells: null,
@@ -462,7 +471,12 @@ export function updateDynamicCollider(index, id, patch) {
   }
   if (Number.isFinite(patch.radius)) desc.radius = patch.radius;
   if (typeof patch.propType === 'string') desc.propType = patch.propType;
+  if (typeof patch.category === 'string') desc.category = patch.category;
   if (typeof patch.enabled === 'boolean') desc.enabled = patch.enabled;
+  if (typeof patch.enemyOnly === 'boolean') desc.enemyOnly = patch.enemyOnly;
+  if (typeof patch.blocksVision === 'boolean') desc.blocksVision = patch.blocksVision;
+  if (typeof patch.traversable === 'boolean') desc.traversable = patch.traversable;
+  if (Number.isFinite(patch.stepHeight)) desc.stepHeight = patch.stepHeight;
 
   syncColliderWorldBounds(desc);
 
@@ -519,6 +533,26 @@ export function unregisterDynamicCollider(index, id) {
     }
   }
   return true;
+}
+
+/**
+ * Unregisters all dynamic colliders belonging to `ownerId`.
+ */
+export function unregisterDynamicCollidersByOwner(index, ownerId) {
+  if (!index || !ownerId || !index.dynamicById) return 0;
+  const ids = [];
+  for (const [id, desc] of index.dynamicById.entries()) {
+    if (desc && (desc.ownerId === ownerId || desc.propId === ownerId)) {
+      ids.push(id);
+    }
+  }
+  let removed = 0;
+  for (let i = 0; i < ids.length; i += 1) {
+    if (unregisterDynamicCollider(index, ids[i])) {
+      removed += 1;
+    }
+  }
+  return removed;
 }
 
 /**
