@@ -27,6 +27,7 @@ import {
 } from './renderConfig';
 import { createTieredMaterial } from './sharedResources';
 import { subtractCutoutRectsFromBoxes } from './buildElevatorScenery';
+import { buildCeilingImperfectionMesh } from './buildSurfaceImperfections';
 
 /**
  * Architectural underground concrete ceiling builder for THE ABYSS Android.
@@ -548,6 +549,19 @@ export function buildMazeCeiling(
     ceilingGroup.add(pillarsMesh);
   }
 
+  const ceilingImperfectionsMesh = buildCeilingImperfectionMesh(
+    maze,
+    resolvedSurfaceSet.wallDetailMaterial,
+    {
+      soffitY: cfg.soffitY,
+      excludedCutouts: shaftCutouts,
+      chunkLayout,
+    }
+  );
+  if (ceilingImperfectionsMesh) {
+    ceilingGroup.add(ceilingImperfectionsMesh);
+  }
+
   ceilingGroup.userData = {
     isMazeCeiling: true,
     soffitY: cfg.soffitY,
@@ -557,6 +571,7 @@ export function buildMazeCeiling(
     deckMesh,
     beamsMesh,
     pillarsMesh,
+    ceilingImperfectionsMesh,
     ceilingMat,
     beamMat,
     pillarMat,

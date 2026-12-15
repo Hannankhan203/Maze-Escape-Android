@@ -13,6 +13,11 @@ import {
 } from './mazeSurfaceTextures';
 import { buildMazeCeiling } from './buildMazeCeiling';
 import {
+  buildFloorImperfectionMesh,
+  buildSelectiveGraffitiMesh,
+  buildWallImperfectionMesh,
+} from './buildSurfaceImperfections';
+import {
   buildChunkedLayerNode,
   createMazeChunkLayout,
 } from './spatialChunking';
@@ -379,6 +384,45 @@ export function buildMazeMeshes(
     root.add(ceilingGroup);
   }
 
+  // -------------------------------------------------------------------------
+  // 4. Prop #22 — Surface Imperfections & Selective Stenciled Graffiti Decals
+  // -------------------------------------------------------------------------
+  const floorImperfectionsMesh = buildFloorImperfectionMesh(
+    maze,
+    surfaceSet.floorDetailMaterial,
+    {
+      excludedCutouts: shaftCutouts,
+      chunkLayout,
+    }
+  );
+  if (floorImperfectionsMesh) {
+    root.add(floorImperfectionsMesh);
+  }
+
+  let wallImperfectionsMesh = null;
+  let graffitiMesh = null;
+  if (wallCount > 0) {
+    wallImperfectionsMesh = buildWallImperfectionMesh(
+      maze,
+      surfaceSet.wallDetailMaterial,
+      {
+        bodyHeight,
+        chunkLayout,
+      }
+    );
+    if (wallImperfectionsMesh) {
+      root.add(wallImperfectionsMesh);
+    }
+
+    graffitiMesh = buildSelectiveGraffitiMesh(maze, surfaceSet.graffitiMaterial, {
+      bodyHeight,
+      chunkLayout,
+    });
+    if (graffitiMesh) {
+      root.add(graffitiMesh);
+    }
+  }
+
   root.userData = {
     mazeId: maze.id || null,
     rows,
@@ -397,6 +441,11 @@ export function buildMazeMeshes(
     wallNode,
     capNode,
     ceilingGroup,
+    floorImperfectionsMesh,
+    wallImperfectionsMesh,
+    graffitiMesh,
+    ceilingImperfectionsMesh:
+      ceilingGroup?.userData?.ceilingImperfectionsMesh || null,
     floorMat,
     wallMat,
     capMat,
@@ -457,6 +506,10 @@ export function disposeMazeGroup(group) {
     group.userData.wallNode = null;
     group.userData.capNode = null;
     group.userData.ceilingGroup = null;
+    group.userData.floorImperfectionsMesh = null;
+    group.userData.wallImperfectionsMesh = null;
+    group.userData.graffitiMesh = null;
+    group.userData.ceilingImperfectionsMesh = null;
     group.userData.floorMat = null;
     group.userData.wallMat = null;
     group.userData.capMat = null;

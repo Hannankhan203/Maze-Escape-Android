@@ -108,6 +108,7 @@ import {
 } from './playerTextures';
 import { createMazeChunkLayout } from './spatialChunking';
 import {
+  SURFACE_PART_KEYS,
   getMazeSurfaceTextureSet,
   isMazeSurfacePresetCached,
   pruneUnusedMazeSurfacePools,
@@ -333,7 +334,7 @@ export function computeMazeCorridorCameraPose(maze, playerOrientation = null) {
   };
 }
 
-const CONCRETE_SURFACE_PARTS = Object.freeze(['floor', 'wall', 'cap', 'ceiling']);
+const CONCRETE_SURFACE_PARTS = SURFACE_PART_KEYS;
 
 export function areMazeScenePresetTexturesCached(
   qualityPreset = DEFAULT_RENDER_QUALITY_PRESET
@@ -1252,6 +1253,13 @@ function createMazeSceneController({
         addBundle(surf?.wall);
         addBundle(surf?.cap);
         addBundle(surf?.ceiling);
+        addTex(surf?.graffitiAtlas);
+        addTex(surf?.wallDetailAtlas);
+        addTex(surf?.wallDetailBumpAtlas);
+        addTex(surf?.wallDetailRoughnessAtlas);
+        addTex(surf?.floorDetailAtlas);
+        addTex(surf?.floorDetailBumpAtlas);
+        addTex(surf?.floorDetailRoughnessAtlas);
       }
       if (
         isElevatorSceneryPresetCached(resolvedPreset) &&
