@@ -231,21 +231,25 @@ export function buildEnvironment(
     ENVIRONMENT_DEFAULTS.plinthTopY - ENVIRONMENT_DEFAULTS.plinthThickness * 0.5;
   plinthMesh.castShadow = false;
   plinthMesh.receiveShadow = false;
-  plinthMesh.visible = preset === 'high' && config.environment?.backdropEnabled !== false;
+  const showBackdropInitially =
+    preset === 'high' && config.environment?.backdropEnabled !== false;
+  plinthMesh.visible = showBackdropInitially;
   root.add(plinthMesh);
 
   // -------------------------------------------------------------------------
   // 3. Surrounding Underground Facility Backdrop (High preset only)
   // -------------------------------------------------------------------------
-  const backdropGroup = buildUndergroundBackdrop(maze, {
-    qualityPreset: preset,
-    shaftCutouts,
-    surfaceSet: resolvedSurfaceSet,
-  });
-  if (backdropGroup) {
-    backdropGroup.visible =
-      preset === 'high' && config.environment?.backdropEnabled !== false;
-    root.add(backdropGroup);
+  let backdropGroup = null;
+  if (showBackdropInitially) {
+    backdropGroup = buildUndergroundBackdrop(maze, {
+      qualityPreset: preset,
+      shaftCutouts,
+      surfaceSet: resolvedSurfaceSet,
+    });
+    if (backdropGroup) {
+      backdropGroup.visible = true;
+      root.add(backdropGroup);
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -277,6 +281,8 @@ export function buildEnvironment(
     plinthMesh,
     plinthMat,
     backdropGroup,
+    maze,
+    shaftCutouts,
     dustPoints,
     activePreset: preset,
   };
@@ -375,6 +381,22 @@ export function applyEnvironmentConfig(envRoot, scene, renderConfig) {
   // vertex/draw/stencil overhead on lower presets.
   const showBackdrop =
     preset === 'high' && config.environment?.backdropEnabled !== false;
+  const surfaceSet = showBackdrop
+    ? getMazeSurfaceTextureSet({ qualityPreset: preset })
+    : null;
+
+  if (showBackdrop && !ud.backdropGroup && ud.maze) {
+    const lazyBackdrop = buildUndergroundBackdrop(ud.maze, {
+      qualityPreset: preset,
+      shaftCutouts: ud.shaftCutouts || [],
+      surfaceSet,
+    });
+    if (lazyBackdrop) {
+      ud.backdropGroup = lazyBackdrop;
+      envRoot.add(lazyBackdrop);
+    }
+  }
+
   if (ud.backdropGroup) {
     syncUndergroundBackdropQuality(ud.backdropGroup, preset);
     ud.backdropGroup.visible = showBackdrop;
@@ -385,11 +407,8 @@ export function applyEnvironmentConfig(envRoot, scene, renderConfig) {
   }
 
   // Plinth albedo texture sync (only needed when plinth is visible on High)
-  if (showBackdrop) {
-    const surfaceSet = getMazeSurfaceTextureSet({ qualityPreset: preset });
-    if (ud.plinthMat && surfaceSet?.floor) {
-      syncMaterialSurfaceBundle(ud.plinthMat, surfaceSet.floor, false, false, false);
-    }
+  if (showBackdrop && ud.plinthMat && surfaceSet?.floor) {
+    syncMaterialSurfaceBundle(ud.plinthMat, surfaceSet.floor, false, false, false);
   }
 
   // Dust motes strictly gated by preset & particlesEnabled (0 on performance)
@@ -559,6 +578,8 @@ export function disposeEnvironment(envRoot, scene = null) {
     disposeUndergroundBackdrop(ud.backdropGroup);
     ud.backdropGroup = null;
   }
+  ud.maze = null;
+  ud.shaftCutouts = null;
 
   if (ud.lights) {
     const list = Object.values(ud.lights);

@@ -499,6 +499,9 @@ export default function GameplayScreen({
   const [runId, setRunId] = useState(1);
   const runIdRef = useRef(runId);
   const [isViewportReady, setIsViewportReady] = useState(false);
+  const isViewportReadyRef = useRef(isViewportReady);
+  const [pendingRestartRunId, setPendingRestartRunId] = useState(null);
+  const pendingRestartRunIdRef = useRef(pendingRestartRunId);
   const [sequenceState, setSequenceState] = useState({
     spawnActive: false,
     spawnStage: SPAWN_SEQUENCE_STAGES.IDLE,
@@ -1598,6 +1601,8 @@ export default function GameplayScreen({
 
   const handleOpenPause = useCallback(() => {
     if (
+      !isViewportReadyRef.current ||
+      pendingRestartRunIdRef.current !== null ||
       isTransitioning ||
       levelTransitionRef.current?.active ||
       isPauseMenuOpenRef.current ||
@@ -1671,16 +1676,18 @@ export default function GameplayScreen({
     };
     setIsEchoPulseHudActive(false);
     abilityHotbarRef.current?.setTimers(liveAbilityClockRef.current.effects, 0);
-    const willPlaySpawnSequence = Boolean(nextProgress?.maze?.start);
+
+    const nextRunId = runIdRef.current + 1;
+    runIdRef.current = nextRunId;
+    pendingRestartRunIdRef.current = nextRunId;
+    setPendingRestartRunId(nextRunId);
     setArrivalEntryPath(ARRIVAL_ENTRY_PATHS.REPLAY_LEVEL);
     setSequenceState({
-      spawnActive: willPlaySpawnSequence,
-      spawnStage: willPlaySpawnSequence
-        ? SPAWN_SEQUENCE_STAGES.ELEVATOR_DESCEND
-        : SPAWN_SEQUENCE_STAGES.IDLE,
+      spawnActive: false,
+      spawnStage: SPAWN_SEQUENCE_STAGES.IDLE,
       extractionActive: false,
     });
-    setRunId((prev) => prev + 1);
+    setRunId(nextRunId);
     setPauseSnapshot(null);
     setIsPauseMenuOpen(false);
   }, [
@@ -1752,6 +1759,15 @@ export default function GameplayScreen({
 
   const handleMazeSwapped = useCallback(
     ({ maze: readyMaze, runId: readyRunId } = {}) => {
+      if (
+        pendingRestartRunIdRef.current !== null &&
+        (typeof readyRunId !== 'number' ||
+          readyRunId >= pendingRestartRunIdRef.current)
+      ) {
+        pendingRestartRunIdRef.current = null;
+        setPendingRestartRunId(null);
+      }
+
       const cur = levelTransitionRef.current;
       if (!cur?.active || cur.phase !== ELEVATOR_TRANSITION_PHASES.TRAVELING) {
         return;
@@ -1898,12 +1914,16 @@ export default function GameplayScreen({
             liveAbilityClockRef.current.effects,
             0
           );
+          pendingRestartRunIdRef.current = null;
+          setPendingRestartRunId(null);
           setSequenceState({
             spawnActive: false,
             spawnStage: SPAWN_SEQUENCE_STAGES.IDLE,
             extractionActive: false,
           });
-          setRunId((prev) => prev + 1);
+          const nextRunId = runIdRef.current + 1;
+          runIdRef.current = nextRunId;
+          setRunId(nextRunId);
 
           setLevelTransition((prev) => {
             if (!prev.active || prev.transitionId !== transitionId) return prev;
@@ -2068,13 +2088,17 @@ export default function GameplayScreen({
       };
       setIsEchoPulseHudActive(false);
       abilityHotbarRef.current?.setTimers(liveAbilityClockRef.current.effects, 0);
+      pendingRestartRunIdRef.current = null;
+      setPendingRestartRunId(null);
       setArrivalEntryPath(ARRIVAL_ENTRY_PATHS.FRESH_GAME);
       setSequenceState({
         spawnActive: false,
         spawnStage: SPAWN_SEQUENCE_STAGES.IDLE,
         extractionActive: false,
       });
-      setRunId((prev) => prev + 1);
+      const nextRunId = runIdRef.current + 1;
+      runIdRef.current = nextRunId;
+      setRunId(nextRunId);
       setPauseSnapshot(null);
       setIsPauseMenuOpen(false);
       return nextProgress;
@@ -2188,6 +2212,8 @@ export default function GameplayScreen({
     viewportBridgeRef.current?.setWeaponAiming?.(false);
     clearWeaponFeedback();
     stopPauseAmbience();
+    pendingRestartRunIdRef.current = null;
+    setPendingRestartRunId(null);
     setPauseSnapshot(null);
     setIsPauseMenuOpen(false);
     if (typeof onExitToMenu === 'function') {
@@ -2410,6 +2436,10 @@ export default function GameplayScreen({
   const handleSpawnSequenceChange = useCallback((nextState) => {
     const nextActive = Boolean(nextState?.active);
     const nextStage = nextState?.stage || SPAWN_SEQUENCE_STAGES.IDLE;
+    if (nextActive && pendingRestartRunIdRef.current !== null) {
+      pendingRestartRunIdRef.current = null;
+      setPendingRestartRunId(null);
+    }
     setSequenceState((prev) =>
       prev.spawnActive === nextActive && prev.spawnStage === nextStage
         ? prev
@@ -2500,6 +2530,7 @@ export default function GameplayScreen({
   }, []);
 
   const handleViewportReady = useCallback(() => {
+    isViewportReadyRef.current = true;
     setIsViewportReady(true);
     if (typeof onViewportReady === 'function') {
       onViewportReady();
@@ -2507,7 +2538,10 @@ export default function GameplayScreen({
   }, [onViewportReady]);
 
   const handleViewportContextLost = useCallback(() => {
+    isViewportReadyRef.current = false;
     setIsViewportReady(false);
+    pendingRestartRunIdRef.current = null;
+    setPendingRestartRunId(null);
     touchRouter.resetAll();
     resetAllControlInputs();
     clearWeaponFeedback();
@@ -2525,7 +2559,10 @@ export default function GameplayScreen({
 
   const handleViewportError = useCallback(
     (error) => {
+      isViewportReadyRef.current = false;
       setIsViewportReady(false);
+      pendingRestartRunIdRef.current = null;
+      setPendingRestartRunId(null);
       cancelActiveLevelTransition(error);
       stopElevatorCues?.({ immediate: true });
       touchRouter.resetAll();
@@ -2629,6 +2666,7 @@ export default function GameplayScreen({
 
   const isGameOver = Boolean(sessionProgress?.isGameOver);
   const hasWon = Boolean(sessionProgress?.hasWon);
+  const isPendingRestart = pendingRestartRunId !== null;
   const isViewportPaused = Boolean(
     !isTransitioning &&
       (isPauseMenuOpen || isExternalOverlayOpen || hasWon || isGameOver)
@@ -2642,7 +2680,9 @@ export default function GameplayScreen({
       !isGameOver
   );
   const controlsBlocked = Boolean(
-    isViewportPaused ||
+    !isViewportReady ||
+      isPendingRestart ||
+      isViewportPaused ||
       isTransitioning ||
       levelTransitionActive ||
       isExternalOverlayOpen ||
@@ -2661,6 +2701,8 @@ export default function GameplayScreen({
   );
   const isTouchHudVisible = Boolean(
     showTouchControls &&
+      isViewportReady &&
+      !isPendingRestart &&
       !isTransitioning &&
       !levelTransitionActive &&
       !isPauseMenuOpen &&
@@ -2693,7 +2735,7 @@ export default function GameplayScreen({
         runId,
       };
     }
-    if (isTransitioning) {
+    if (isPendingRestart || isTransitioning) {
       return {
         active: true,
         phase: ARRIVAL_SEQUENCE_PHASES.PREPARING,
@@ -2712,6 +2754,7 @@ export default function GameplayScreen({
   }, [
     arrivalEntryPath,
     currentActiveLevel,
+    isPendingRestart,
     isTransitioning,
     levelTransition,
     runId,
@@ -2892,6 +2935,8 @@ export default function GameplayScreen({
     isPauseMenuOpenRef.current = isPauseMenuOpen;
     isExternalOverlayOpenRef.current = isExternalOverlayOpen;
     isAppActiveRef.current = isAppActive;
+    isViewportReadyRef.current = isViewportReady;
+    pendingRestartRunIdRef.current = pendingRestartRunId;
     runIdRef.current = runId;
     levelTransitionRef.current = levelTransition;
     hasWonRef.current = Boolean(sessionProgress?.hasWon);
@@ -3061,7 +3106,9 @@ export default function GameplayScreen({
   ]);
 
   const isStaminaHudVisible = Boolean(
-    !isTransitioning &&
+    isViewportReady &&
+      !isPendingRestart &&
+      !isTransitioning &&
       !levelTransitionActive &&
       !isPauseMenuOpen &&
       !isExternalOverlayOpen &&
@@ -3552,6 +3599,8 @@ export default function GameplayScreen({
   ]);
   const isMinimapVisible = Boolean(
     activeMinimapMaze &&
+      isViewportReady &&
+      !isPendingRestart &&
       !isTransitioning &&
       !levelTransitionActive &&
       !isPauseMenuOpen &&
@@ -3609,7 +3658,9 @@ export default function GameplayScreen({
   const isCompactVitalsLayout =
     windowWidth > 0 && (windowWidth < 680 || centeredTopSpanWidth < 332);
   const isGameplayHudVisible = Boolean(
-    !isTransitioning &&
+    isViewportReady &&
+      !isPendingRestart &&
+      !isTransitioning &&
       !levelTransitionActive &&
       !isPauseMenuOpen &&
       !isExternalOverlayOpen &&
@@ -3618,7 +3669,9 @@ export default function GameplayScreen({
       isAppActive
   );
   const isTopHudVisible = Boolean(
-    !isTransitioning &&
+    isViewportReady &&
+      !isPendingRestart &&
+      !isTransitioning &&
       !levelTransitionActive &&
       !isPauseMenuOpen &&
       !isExternalOverlayOpen
@@ -3630,7 +3683,9 @@ export default function GameplayScreen({
     Math.max(168, Math.round((windowWidth || 720) * 0.34))
   );
   const isSubtitlesPaused = Boolean(
-    isPauseMenuOpen ||
+    !isViewportReady ||
+      isPendingRestart ||
+      isPauseMenuOpen ||
       isExternalOverlayOpen ||
       !isAppActive ||
       isTransitioning ||
@@ -3677,6 +3732,16 @@ export default function GameplayScreen({
   const toastTopOffset = belowTopHudOffset;
   const hidingLeakTopOffset = belowTopHudOffset;
 
+  const isPauseDisabled = Boolean(
+    !isViewportReady ||
+      isPendingRestart ||
+      isTransitioning ||
+      isLevelTransitionActive ||
+      isPauseMenuOpen ||
+      hasWon ||
+      isGameOver
+  );
+
   useEffect(() => {
     actionButtonConfigRef.current = {
       isTopHudVisible,
@@ -3684,13 +3749,7 @@ export default function GameplayScreen({
       isGameplayHudVisible,
       isFlareEquipped,
       controlsBlocked: isGameplayInputLocked,
-      pauseDisabled: Boolean(
-        isTransitioning ||
-          isLevelTransitionActive ||
-          isPauseMenuOpen ||
-          hasWon ||
-          isGameOver
-      ),
+      pauseDisabled: isPauseDisabled,
       isTorchDisabled,
       weaponAimDisabled: isGameplayInputLocked || weaponHud.isReloading || isSlotTransitioning,
       weaponReloadDisabled: isGameplayInputLocked || !weaponHud.canReload,
@@ -3767,13 +3826,13 @@ export default function GameplayScreen({
     isFlareEquipped,
     isGameplayHudVisible,
     isGameOver,
+    isPauseDisabled,
     isPauseMenuOpen,
     isPhantomVeilActive,
     isSlotTransitioning,
     isTimeFragmentActive,
     isTopHudVisible,
     isTorchDisabled,
-    isTransitioning,
     isWatchersEyeActive,
     isWeaponHudVisible,
     sessionProgress?.inventory,
@@ -3822,7 +3881,11 @@ export default function GameplayScreen({
           initialGameplayState={initialGameplayStateForViewport}
           isPaused={isViewportPaused}
           isInteractionDisabled={Boolean(
-            isTransitioning || levelTransitionActive || isSequenceActive
+            !isViewportReady ||
+              isPendingRestart ||
+              isTransitioning ||
+              levelTransitionActive ||
+              isSequenceActive
           )}
           isGameOver={isGameOver}
           hasWon={hasWon}
@@ -3966,13 +4029,15 @@ export default function GameplayScreen({
               pointerEvents={touchButtonPointerMode}
               onLayout={handlePauseBtnLayout}
               onPress={handleOpenPause}
+              disabled={isPauseDisabled}
               hitSlop={{ top: 6, bottom: 6, left: 6, right: 4 }}
               accessibilityRole="button"
               accessibilityLabel="Open Pause Menu"
+              accessibilityState={{ disabled: isPauseDisabled }}
               testID="gameplay-pause-btn"
               style={({ pressed }) => [
                 styles.pauseButton,
-                pressed || activeTouchButtonId === 'pause'
+                (pressed || activeTouchButtonId === 'pause') && !isPauseDisabled
                   ? styles.pauseButtonPressed
                   : null,
               ]}
@@ -4482,7 +4547,7 @@ export default function GameplayScreen({
       <ElevatorTransitionOverlay
         transitionState={levelTransition}
         reducedMotion={renderConfig.reducedMotion}
-        timings={effectiveTransitionTimings}
+        transitionConfig={effectiveTransitionTimings}
       />
 
       {(() => {

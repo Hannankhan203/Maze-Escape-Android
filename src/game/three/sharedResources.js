@@ -144,7 +144,7 @@ export async function runChunkedRowsAsync(
   const requestedCap = Number(maxRowsPerSlice);
   const safeMaxRows =
     Number.isFinite(requestedCap) && requestedCap > 0
-      ? Math.max(safeTotal, Math.floor(requestedCap))
+      ? Math.min(safeTotal, Math.floor(requestedCap))
       : safeTotal;
   const safeStep = Math.max(1, Math.min(safeMaxRows, Math.floor(Number(stepRows) || 8)));
 

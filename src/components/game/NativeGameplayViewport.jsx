@@ -41,6 +41,8 @@ import {
 } from './touchControlUtils';
 
 const MAX_AUTO_CONTEXT_RECOVERIES = 1;
+const GL_CONTEXT_CREATE_TIMEOUT_MS = 12000;
+const VIEWPORT_SCENE_INIT_TIMEOUT_MS = 25000;
 
 function clampAxis(value) {
   const numeric = Number(value);
@@ -168,6 +170,14 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   );
   const autoRecoveryCountRef = useRef(0);
   const initTokenRef = useRef(0);
+  const surfaceKeyRef = useRef(surfaceKey);
+  const viewportErrorRef = useRef(viewportError);
+  const isViewportFrameReadyRef = useRef(isViewportFrameReady);
+  const glContextCreatedForSurfaceRef = useRef(-1);
+  const initWatchdogTimerRef = useRef(null);
+  const lastFailureTokenRef = useRef(-1);
+  const highestRequestedRunIdRef = useRef(runId);
+  const pendingSwapRef = useRef(null);
   const onReadyRef = useRef(onReady);
   const onErrorRef = useRef(onError);
   const onContextLostRef = useRef(onContextLost);
@@ -853,9 +863,18 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     };
   }, [movementBridge]);
 
+  const clearInitWatchdog = useCallback(() => {
+    if (initWatchdogTimerRef.current !== null) {
+      clearTimeout(initWatchdogTimerRef.current);
+      initWatchdogTimerRef.current = null;
+    }
+  }, []);
+
   const disposeActiveSession = useCallback(
     ({ preserveState = false } = {}) => {
       initTokenRef.current += 1;
+      clearInitWatchdog();
+      pendingSwapRef.current = null;
       resetCameraGesture();
       const activeSession = sessionRef.current;
       if (
@@ -875,8 +894,103 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
         activeSession.dispose();
       }
     },
-    [resetCameraGesture, resetMovementInput]
+    [clearInitWatchdog, resetCameraGesture, resetMovementInput]
   );
+
+  useEffect(() => {
+    surfaceKeyRef.current = surfaceKey;
+    viewportErrorRef.current = viewportError;
+    isViewportFrameReadyRef.current = isViewportFrameReady;
+  }, [isViewportFrameReady, surfaceKey, viewportError]);
+
+  const reportViewportFailure = useCallback(
+    (error, fallbackMessage) => {
+      if (!isMountedRef.current) return;
+      clearInitWatchdog();
+      if (lastFailureTokenRef.current === initTokenRef.current) {
+        return;
+      }
+      lastFailureTokenRef.current = initTokenRef.current;
+
+      const message =
+        (error && typeof error.message === 'string' && error.message.trim()) ||
+        fallbackMessage ||
+        'Unable to initialize the 3D graphics viewport on this device.';
+
+      isViewportFrameReadyRef.current = false;
+      viewportErrorRef.current = message;
+      setIsViewportFrameReady(false);
+      setViewportError(message);
+
+      if (typeof onErrorRef.current === 'function') {
+        onErrorRef.current(error instanceof Error ? error : new Error(message));
+      }
+    },
+    [clearInitWatchdog]
+  );
+
+  const scheduleInitWatchdog = useCallback(() => {
+    clearInitWatchdog();
+    if (
+      !isMountedRef.current ||
+      viewportErrorRef.current ||
+      isViewportFrameReadyRef.current ||
+      effectivePausedRef.current
+    ) {
+      return;
+    }
+
+    const activeSurfaceKey = surfaceKeyRef.current;
+    const contextCreated =
+      glContextCreatedForSurfaceRef.current === activeSurfaceKey;
+    const timeoutMs = contextCreated
+      ? VIEWPORT_SCENE_INIT_TIMEOUT_MS
+      : GL_CONTEXT_CREATE_TIMEOUT_MS;
+
+    initWatchdogTimerRef.current = setTimeout(() => {
+      initWatchdogTimerRef.current = null;
+      if (
+        !isMountedRef.current ||
+        viewportErrorRef.current ||
+        isViewportFrameReadyRef.current ||
+        effectivePausedRef.current ||
+        surfaceKeyRef.current !== activeSurfaceKey
+      ) {
+        return;
+      }
+
+      const timedOutAfterContext =
+        glContextCreatedForSurfaceRef.current === activeSurfaceKey;
+      const err = new Error(
+        timedOutAfterContext
+          ? '3D scene initialization timed out before rendering the first frame.'
+          : '3D graphics context did not initialize in time.'
+      );
+      disposeActiveSession({ preserveState: true });
+      reportViewportFailure(
+        err,
+        timedOutAfterContext
+          ? 'Unable to finish building the 3D scene on this device.'
+          : 'Unable to initialize the 3D graphics context on this device.'
+      );
+    }, timeoutMs);
+  }, [clearInitWatchdog, disposeActiveSession, reportViewportFailure]);
+
+  useEffect(() => {
+    if (effectivePaused || isViewportFrameReady || viewportError) {
+      clearInitWatchdog();
+      return undefined;
+    }
+    scheduleInitWatchdog();
+    return clearInitWatchdog;
+  }, [
+    clearInitWatchdog,
+    effectivePaused,
+    isViewportFrameReady,
+    scheduleInitWatchdog,
+    surfaceKey,
+    viewportError,
+  ]);
 
   // Sync external movementInputRef into active session if caller swaps it.
   useEffect(() => {
@@ -1076,6 +1190,153 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     );
   }, [renderConfigInput, resolvedConfig]);
 
+  // Sync inter-level elevator transition & unified arrival state into the persistent
+  // session BEFORE any setMaze swap or resume runs in the same commit.
+  useEffect(() => {
+    const session = sessionRef.current;
+    if (!session || session.isDisposed) return;
+    if (levelTransitionState) {
+      session.setLevelTransitionState?.(levelTransitionState);
+    } else {
+      session.setLevelTransitionState?.({ active: false });
+    }
+    if (arrivalState) {
+      session.setArrivalState?.(arrivalState);
+    } else {
+      session.setArrivalState?.({ active: false });
+    }
+  }, [
+    arrivalState,
+    arrivalState?.active,
+    arrivalState?.entryPath,
+    arrivalState?.level,
+    arrivalState?.phase,
+    arrivalState?.runId,
+    levelTransitionState,
+    levelTransitionState?.active,
+    levelTransitionState?.cancelled,
+    levelTransitionState?.doorsOpenDurationMs,
+    levelTransitionState?.fromLevel,
+    levelTransitionState?.phase,
+    levelTransitionState?.toLevel,
+    levelTransitionState?.transitionId,
+    levelTransitionState?.travelDurationMs,
+  ]);
+
+  // Swap maze/level non-destructively inside the existing persistent EGL/Three.js session
+  // BEFORE pause/resume synchronization runs in the same commit so Restart never resumes
+  // an obsolete maze or drops pending swaps during async initialization.
+  useEffect(() => {
+    if (!activeMazeSceneData?.maze) {
+      return;
+    }
+    if (runId < highestRequestedRunIdRef.current) {
+      return;
+    }
+    highestRequestedRunIdRef.current = runId;
+
+    const session = sessionRef.current;
+    if (!session || session.isDisposed) {
+      pendingSwapRef.current = {
+        runId,
+        mazeSceneData: activeMazeSceneData,
+      };
+      return;
+    }
+
+    const lastBuilt = builtSceneIdentityRef.current;
+    if (
+      lastBuilt.session === session &&
+      lastBuilt.runId === runId &&
+      lastBuilt.mazeSceneData === activeMazeSceneData
+    ) {
+      pendingSwapRef.current = null;
+      return;
+    }
+
+    const replacementPayload = {
+      runId,
+      mazeSceneData: activeMazeSceneData,
+      persistenceSnapshot: initialPersistenceSnapshotRef.current,
+      gameplayState: initialGameplayStateRef.current,
+      isGameOver: isGameOverRef.current,
+      hasWon: hasWonRef.current,
+      skipSpawnSequence: Boolean(
+        skipSpawnSequenceRef.current ||
+          levelTransitionStateRef.current?.active
+      ),
+      skipExtractionSequence: skipExtractionSequenceRef.current,
+    };
+
+    if (!session.isInitialized?.()) {
+      pendingSwapRef.current = {
+        runId,
+        mazeSceneData: activeMazeSceneData,
+      };
+      session.queuePendingSceneReplacement?.(replacementPayload);
+      return;
+    }
+
+    pendingSwapRef.current = null;
+    resetCameraGesture();
+    resetMovementInput();
+
+    if (!session.isPaused) {
+      session.pause?.();
+    }
+
+    const swapped = session.setMaze(activeMazeSceneData, replacementPayload);
+
+    if (!swapped) {
+      if (sessionRef.current === session && !session.isDisposed) {
+        isViewportFrameReadyRef.current = false;
+        setIsViewportFrameReady(false);
+        disposeActiveSession({ preserveState: true });
+        reportViewportFailure(
+          new Error('Failed to rebuild the 3D maze for the new run.'),
+          'Unable to reload the 3D maze on restart. You can retry the viewport or return to the menu.'
+        );
+      }
+      return;
+    }
+
+    builtSceneIdentityRef.current = {
+      session,
+      runId,
+      mazeSceneData: activeMazeSceneData,
+    };
+    persistedStateRef.current =
+      initialPersistenceSnapshotRef.current || null;
+    sessionSyncedGameplayRef.current = session;
+    viewportErrorRef.current = null;
+    isViewportFrameReadyRef.current = true;
+    setViewportError(null);
+    setIsViewportFrameReady(true);
+    clearInitWatchdog();
+    if (effectivePausedRef.current) {
+      session.pause();
+      session.renderSingleFrame?.();
+    } else {
+      session.resume();
+    }
+    onMazeSwappedRef.current?.({
+      maze: activeMazeSceneData?.maze || null,
+      runId,
+      level:
+        activeMazeSceneData?.metadata?.level ??
+        activeMazeSceneData?.maze?.level ??
+        null,
+    });
+  }, [
+    activeMazeSceneData,
+    clearInitWatchdog,
+    disposeActiveSession,
+    reportViewportFailure,
+    resetCameraGesture,
+    resetMovementInput,
+    runId,
+  ]);
+
   // Synchronize pause/resume state with the active session and clear movement/gesture state.
   useEffect(() => {
     if (effectivePaused) {
@@ -1103,28 +1364,6 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     });
   }, [hasWon, isGameOver]);
 
-  // Keep inter-level elevator transition & unified arrival state synchronized with session camera framing and protection locks.
-  useEffect(() => {
-    const session = sessionRef.current;
-    if (!session || session.isDisposed) return;
-    session.setLevelTransitionState?.(levelTransitionState);
-    session.setArrivalState?.(arrivalState);
-  }, [arrivalState, levelTransitionState]);
-
-  const reportViewportFailure = useCallback((error, fallbackMessage) => {
-    if (!isMountedRef.current) return;
-    const message =
-      (error && typeof error.message === 'string' && error.message.trim()) ||
-      fallbackMessage ||
-      'Unable to initialize the 3D graphics viewport on this device.';
-
-    setViewportError(message);
-
-    if (typeof onErrorRef.current === 'function') {
-      onErrorRef.current(error instanceof Error ? error : new Error(message));
-    }
-  }, []);
-
   const handleContextLost = useCallback(() => {
     disposeActiveSession({ preserveState: true });
     if (typeof onContextLostRef.current === 'function') {
@@ -1135,12 +1374,16 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     // Attempt a single automatic surface rebuild if the OS reclaimed the GL surface.
     if (autoRecoveryCountRef.current < MAX_AUTO_CONTEXT_RECOVERIES) {
       autoRecoveryCountRef.current += 1;
+      glContextCreatedForSurfaceRef.current = -1;
+      viewportErrorRef.current = null;
+      isViewportFrameReadyRef.current = false;
       setViewportError(null);
       setIsViewportFrameReady(false);
       setSurfaceKey((prev) => prev + 1);
       return;
     }
 
+    isViewportFrameReadyRef.current = false;
     setIsViewportFrameReady(false);
     reportViewportFailure(
       new Error('The 3D graphics context was lost.'),
@@ -1158,17 +1401,25 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       // while preserving player/camera/weapon state if replacing a live session.
       disposeActiveSession({ preserveState: Boolean(sessionRef.current) });
       const activeInitToken = initTokenRef.current;
+      glContextCreatedForSurfaceRef.current = surfaceKeyRef.current;
+      viewportErrorRef.current = null;
+      isViewportFrameReadyRef.current = false;
       setViewportError(null);
       setIsViewportFrameReady(false);
+      scheduleInitWatchdog();
 
       try {
         const { width, height } = layoutSizeRef.current;
         const currentConfig = configRef.current;
 
         const initialRunId = runIdRef.current;
+        if (initialRunId > highestRequestedRunIdRef.current) {
+          highestRequestedRunIdRef.current = initialRunId;
+        }
         const initialSceneData = mazeSceneDataRef.current;
         const session = new NativeSceneSession({
           gl,
+          runId: initialRunId,
           mazeSceneData: initialSceneData,
           deferSceneBuild: true,
           initialPaused: effectivePausedRef.current,
@@ -1340,8 +1591,10 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
             if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
               return;
             }
+            clearInitWatchdog();
             autoRecoveryCountRef.current = 0;
             hasEverRenderedFrameRef.current = true;
+            isViewportFrameReadyRef.current = true;
             setIsViewportFrameReady(true);
             if (typeof onReadyRef.current === 'function') {
               onReadyRef.current();
@@ -1352,6 +1605,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
             if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
               return;
             }
+            isViewportFrameReadyRef.current = false;
             setIsViewportFrameReady(false);
             disposeActiveSession({ preserveState: true });
             reportViewportFailure(
@@ -1390,52 +1644,105 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
         session
           .initializeAsync({ isCancelled })
           .then((initialized) => {
-            if (!initialized || isCancelled()) {
+            if (!initialized) {
+              if (!isCancelled()) {
+                disposeActiveSession({ preserveState: true });
+                reportViewportFailure(
+                  new Error('Unable to initialize the 3D scene on this device.'),
+                  'Unable to initialize the 3D scene on this device.'
+                );
+              }
               return;
             }
+            if (isCancelled()) {
+              return;
+            }
+
+            const builtRunId = session.getActiveSceneRunId?.() ?? initialRunId;
+            const builtSceneData = session.mazeSceneData || initialSceneData;
             const latestRunId = runIdRef.current;
             const latestSceneData = mazeSceneDataRef.current;
+            const pendingTarget = pendingSwapRef.current;
+
             if (
               latestSceneData &&
-              (latestRunId !== builtSceneIdentityRef.current.runId ||
-                latestSceneData !== builtSceneIdentityRef.current.mazeSceneData)
+              (latestRunId > builtRunId ||
+                (latestRunId === builtRunId && latestSceneData !== builtSceneData))
             ) {
+              pendingSwapRef.current = null;
               const swapped = session.setMaze(latestSceneData, {
+                runId: latestRunId,
                 persistenceSnapshot: initialPersistenceSnapshotRef.current,
                 gameplayState: initialGameplayStateRef.current,
                 isGameOver: isGameOverRef.current,
                 hasWon: hasWonRef.current,
-                skipSpawnSequence: skipSpawnSequenceRef.current,
+                skipSpawnSequence: Boolean(
+                  skipSpawnSequenceRef.current ||
+                    levelTransitionStateRef.current?.active
+                ),
                 skipExtractionSequence: skipExtractionSequenceRef.current,
               });
-              if (swapped) {
-                builtSceneIdentityRef.current = {
-                  session,
-                  runId: latestRunId,
-                  mazeSceneData: latestSceneData,
-                };
+              if (!swapped) {
+                if (sessionRef.current === session && !session.isDisposed) {
+                  disposeActiveSession({ preserveState: true });
+                  reportViewportFailure(
+                    new Error('Failed to load the requested 3D maze.'),
+                    'Unable to load the requested 3D scene on this device.'
+                  );
+                }
+                return;
+              }
+              builtSceneIdentityRef.current = {
+                session,
+                runId: latestRunId,
+                mazeSceneData: latestSceneData,
+              };
+              persistedStateRef.current =
+                initialPersistenceSnapshotRef.current || null;
+              sessionSyncedGameplayRef.current = session;
+              onMazeSwappedRef.current?.({
+                maze: latestSceneData?.maze || null,
+                runId: latestRunId,
+                level:
+                  latestSceneData?.metadata?.level ??
+                  latestSceneData?.maze?.level ??
+                  null,
+              });
+            } else {
+              builtSceneIdentityRef.current = {
+                session,
+                runId: builtRunId,
+                mazeSceneData: builtSceneData,
+              };
+              pendingSwapRef.current = null;
+              if (
+                pendingTarget ||
+                builtRunId > initialRunId ||
+                builtSceneData !== initialSceneData
+              ) {
                 persistedStateRef.current =
                   initialPersistenceSnapshotRef.current || null;
                 sessionSyncedGameplayRef.current = session;
                 onMazeSwappedRef.current?.({
-                  maze: latestSceneData?.maze || null,
-                  runId: latestRunId,
+                  maze: builtSceneData?.maze || null,
+                  runId: builtRunId,
                   level:
-                    latestSceneData?.metadata?.level ??
-                    latestSceneData?.maze?.level ??
+                    builtSceneData?.metadata?.level ??
+                    builtSceneData?.maze?.level ??
                     null,
                 });
+              } else if (
+                sessionSyncedGameplayRef.current !== session &&
+                initialGameplayStateRef.current &&
+                typeof initialGameplayStateRef.current === 'object'
+              ) {
+                session.syncGameplayState(initialGameplayStateRef.current, {
+                  spawnBursts: false,
+                  isReset: true,
+                });
               }
-            } else if (
-              sessionSyncedGameplayRef.current !== session &&
-              initialGameplayStateRef.current &&
-              typeof initialGameplayStateRef.current === 'object'
-            ) {
-              session.syncGameplayState(initialGameplayStateRef.current, {
-                spawnBursts: false,
-                isReset: true,
-              });
             }
+
             const latestLayout = layoutSizeRef.current;
             if (latestLayout.width > 0 && latestLayout.height > 0) {
               session.resize(latestLayout.width, latestLayout.height);
@@ -1465,106 +1772,14 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
         );
       }
     },
-    [disposeActiveSession, handleContextLost, reportViewportFailure]
+    [
+      clearInitWatchdog,
+      disposeActiveSession,
+      handleContextLost,
+      reportViewportFailure,
+      scheduleInitWatchdog,
+    ]
   );
-
-  // Sync inter-level elevator transition & unified arrival state into the persistent
-  // session BEFORE any setMaze swap runs in the same commit.
-  useEffect(() => {
-    const session = sessionRef.current;
-    if (!session || session.isDisposed) return;
-    if (levelTransitionState) {
-      session.setLevelTransitionState?.(levelTransitionState);
-    } else {
-      session.setLevelTransitionState?.({ active: false });
-    }
-  }, [
-    levelTransitionState,
-    levelTransitionState?.active,
-    levelTransitionState?.phase,
-    levelTransitionState?.transitionId,
-    levelTransitionState?.fromLevel,
-    levelTransitionState?.toLevel,
-    levelTransitionState?.doorsOpenDurationMs,
-    levelTransitionState?.travelDurationMs,
-    levelTransitionState?.cancelled,
-  ]);
-
-  useEffect(() => {
-    const session = sessionRef.current;
-    if (!session || session.isDisposed) return;
-    if (arrivalState) {
-      session.setArrivalState?.(arrivalState);
-    } else {
-      session.setArrivalState?.({ active: false });
-    }
-  }, [
-    arrivalState,
-    arrivalState?.active,
-    arrivalState?.phase,
-    arrivalState?.entryPath,
-    arrivalState?.level,
-    arrivalState?.runId,
-  ]);
-
-  // Swap maze/level non-destructively inside the existing persistent EGL/Three.js session
-  // whenever activeMazeSceneData or runId advances after initial scene build.
-  useEffect(() => {
-    const session = sessionRef.current;
-    if (!session || session.isDisposed || !activeMazeSceneData?.maze) {
-      return;
-    }
-    if (!session.isInitialized?.()) {
-      return;
-    }
-    const lastBuilt = builtSceneIdentityRef.current;
-    if (
-      lastBuilt.session === session &&
-      lastBuilt.runId === runId &&
-      lastBuilt.mazeSceneData === activeMazeSceneData
-    ) {
-      return;
-    }
-
-    resetCameraGesture();
-    resetMovementInput();
-
-    const swapped = session.setMaze(activeMazeSceneData, {
-      persistenceSnapshot: initialPersistenceSnapshotRef.current,
-      gameplayState: initialGameplayStateRef.current,
-      isGameOver: isGameOverRef.current,
-      hasWon: hasWonRef.current,
-      skipSpawnSequence: skipSpawnSequenceRef.current,
-      skipExtractionSequence: skipExtractionSequenceRef.current,
-    });
-
-    if (swapped) {
-      builtSceneIdentityRef.current = {
-        session,
-        runId,
-        mazeSceneData: activeMazeSceneData,
-      };
-      persistedStateRef.current =
-        initialPersistenceSnapshotRef.current || null;
-      sessionSyncedGameplayRef.current = session;
-      setViewportError(null);
-      setIsViewportFrameReady(true);
-      if (effectivePausedRef.current) {
-        session.pause();
-        session.renderSingleFrame?.();
-      } else {
-        session.resume();
-      }
-      onMazeSwappedRef.current?.({
-        maze: activeMazeSceneData?.maze || null,
-        runId,
-        level:
-          activeMazeSceneData?.metadata?.level ??
-          activeMazeSceneData?.maze?.level ??
-          null,
-      });
-    }
-  }, [activeMazeSceneData, resetCameraGesture, resetMovementInput, runId]);
 
   const syncViewportLayout = useCallback((width, height) => {
     if (!Number.isFinite(width) || !Number.isFinite(height)) return;
@@ -1587,6 +1802,9 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   const handleRetryViewport = useCallback(() => {
     disposeActiveSession({ preserveState: true });
     autoRecoveryCountRef.current = 0;
+    glContextCreatedForSurfaceRef.current = -1;
+    viewportErrorRef.current = null;
+    isViewportFrameReadyRef.current = false;
     setIsViewportFrameReady(false);
     setViewportError(null);
     setSurfaceKey((prev) => prev + 1);

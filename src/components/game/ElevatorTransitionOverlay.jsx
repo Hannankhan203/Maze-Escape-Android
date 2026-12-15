@@ -93,6 +93,7 @@ const ScanlineVeil = React.memo(function ScanlineVeil() {
 export default function ElevatorTransitionOverlay({
   transitionState = null,
   transitionConfig = null,
+  timings: timingsProp = null,
   reducedMotion = false,
 }) {
   const { width, height } = useWindowDimensions();
@@ -202,23 +203,34 @@ export default function ElevatorTransitionOverlay({
     };
   }, [cabinVibeX, cabinVibeY, isActive, isTraveling, reducedMotion]);
 
+  const effectiveTransitionConfig = transitionConfig || timingsProp;
+
   // Schedule destination level indicator flip at 45% through travel phase
   useEffect(() => {
     if (!isActive || !isTraveling || !transitionId) {
       return undefined;
     }
-    const timings = resolveElevatorTransitionTimings(
-      transitionConfig,
+    const resolvedTimings = resolveElevatorTransitionTimings(
+      effectiveTransitionConfig,
       Boolean(reducedMotion)
     );
-    const delayMs = Math.max(16, Math.round(timings.travelMinDurationMs * 0.45));
+    const delayMs = Math.max(
+      16,
+      Math.round(resolvedTimings.travelMinDurationMs * 0.45)
+    );
     const timer = setTimeout(() => {
       setRevealedTransitionId(transitionId);
     }, delayMs);
     return () => {
       clearTimeout(timer);
     };
-  }, [isActive, isTraveling, reducedMotion, transitionConfig, transitionId]);
+  }, [
+    effectiveTransitionConfig,
+    isActive,
+    isTraveling,
+    reducedMotion,
+    transitionId,
+  ]);
 
   const layoutMetrics = useMemo(() => {
     const safeTop = insets?.top || 0;

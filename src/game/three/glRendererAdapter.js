@@ -429,6 +429,7 @@ export function createExpoWebGLRenderer({
   let scaledTargetVerified = false;
   let scaledTargetPixelVerified = false;
   let scaledTargetPixelVerifiedOnce = false;
+  let scaledTargetPresentCount = 0;
   let scaledTargetFailed = false;
   let useScaledTarget = false;
   let presentSceneCompiled = false;
@@ -549,6 +550,7 @@ export function createExpoWebGLRenderer({
     scaledTargetHeight = 0;
     scaledTargetVerified = false;
     scaledTargetPixelVerified = false;
+    scaledTargetPresentCount = 0;
   }
 
   function disposePresentResources() {
@@ -628,6 +630,7 @@ export function createExpoWebGLRenderer({
       scaledTargetHeight = safeHeight;
       scaledTargetVerified = false;
       scaledTargetPixelVerified = false;
+      scaledTargetPresentCount = 0;
       ensurePresentResources(scaledRenderTarget.texture);
       return scaledRenderTarget;
     }
@@ -638,6 +641,7 @@ export function createExpoWebGLRenderer({
       scaledTargetHeight = safeHeight;
       scaledTargetVerified = false;
       scaledTargetPixelVerified = false;
+      scaledTargetPresentCount = 0;
     }
     ensurePresentResources(scaledRenderTarget.texture);
     return scaledRenderTarget;
@@ -869,6 +873,7 @@ export function createExpoWebGLRenderer({
     if (
       scaledTargetPixelVerified ||
       scaledTargetPixelVerifiedOnce ||
+      scaledTargetPresentCount < 2 ||
       hasWebCanvas ||
       !pixelProbeBuffer ||
       typeof gl.readPixels !== 'function' ||
@@ -955,6 +960,7 @@ export function createExpoWebGLRenderer({
           renderer.shadowMap.autoUpdate = false;
         }
         renderer.render(presentScene, presentCamera);
+        scaledTargetPresentCount += 1;
         if (!verifyPresentedCenterPixel()) {
           needsDirectFallbackRender = true;
         }
@@ -997,6 +1003,7 @@ export function createExpoWebGLRenderer({
     scaledTargetVerified = false;
     scaledTargetPixelVerified = false;
     scaledTargetPixelVerifiedOnce = false;
+    scaledTargetPresentCount = 0;
     presentSceneCompiled = false;
     if (!hasWebCanvas && typeof canvas.dispatchEvent === 'function') {
       canvas.dispatchEvent({

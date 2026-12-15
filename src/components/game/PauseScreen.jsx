@@ -150,23 +150,38 @@ function PauseScreen({
 
   const [activeView, setActiveView] = useState(PAUSE_VIEWS.MENU);
   const [isSaveLoadBusy, setIsSaveLoadBusy] = useState(false);
+  const [isRestartBusy, setIsRestartBusy] = useState(false);
   const [confirmDialog, setConfirmDialog] = useState(null); // 'restart' | 'main-menu' | null
   const [latchedRootSize, setLatchedRootSize] = useState(null);
   const latchedRootSizeRef = useRef(null);
   const subPageScrollRef = useRef(null);
+  const isRestartBusyRef = useRef(false);
+  const restartBusyTimerRef = useRef(null);
   const isKeyboardVisibleRef = useRef(Boolean(isKeyboardVisible));
   isKeyboardVisibleRef.current = Boolean(isKeyboardVisible);
+
+  const clearRestartBusy = useCallback(() => {
+    if (restartBusyTimerRef.current !== null) {
+      clearTimeout(restartBusyTimerRef.current);
+      restartBusyTimerRef.current = null;
+    }
+    isRestartBusyRef.current = false;
+    setIsRestartBusy(false);
+  }, []);
+
+  useEffect(() => clearRestartBusy, [clearRestartBusy]);
 
   // Always reset to root Pause Menu whenever Pause closes
   useEffect(() => {
     if (!isVisible) {
+      clearRestartBusy();
       setActiveView(PAUSE_VIEWS.MENU);
       setIsSaveLoadBusy(false);
       setConfirmDialog(null);
       latchedRootSizeRef.current = null;
       setLatchedRootSize(null);
     }
-  }, [isVisible]);
+  }, [clearRestartBusy, isVisible]);
 
   // Reset sub-page scroll offset cleanly whenever switching between subviews
   useEffect(() => {
@@ -233,21 +248,67 @@ function PauseScreen({
     });
   }, []);
 
+  const triggerRestartAction = useCallback(
+    (actionFn) => {
+      if (
+        typeof actionFn !== 'function' ||
+        isSaveLoadBusy ||
+        isRestartBusyRef.current
+      ) {
+        return;
+      }
+      isRestartBusyRef.current = true;
+      setIsRestartBusy(true);
+      if (restartBusyTimerRef.current !== null) {
+        clearTimeout(restartBusyTimerRef.current);
+      }
+      restartBusyTimerRef.current = setTimeout(() => {
+        restartBusyTimerRef.current = null;
+        isRestartBusyRef.current = false;
+        setIsRestartBusy(false);
+      }, 1500);
+
+      try {
+        const result = actionFn();
+        if (result && typeof result.catch === 'function') {
+          result.catch(() => {
+            clearRestartBusy();
+          });
+        }
+      } catch (err) {
+        clearRestartBusy();
+        throw err;
+      }
+    },
+    [clearRestartBusy, isSaveLoadBusy]
+  );
+
   const handleRequestRestart = useCallback(() => {
-    if (typeof onRestart !== 'function') return;
+    if (
+      typeof onRestart !== 'function' ||
+      isSaveLoadBusy ||
+      isRestartBusyRef.current
+    ) {
+      return;
+    }
     if (hasUnsavedProgress && !isSandbox) {
       setConfirmDialog('restart');
       return;
     }
-    onRestart();
-  }, [hasUnsavedProgress, isSandbox, onRestart]);
+    triggerRestartAction(onRestart);
+  }, [hasUnsavedProgress, isSandbox, isSaveLoadBusy, onRestart, triggerRestartAction]);
 
   const handleConfirmRestart = useCallback(() => {
-    setConfirmDialog(null);
-    if (typeof onRestart === 'function') {
-      onRestart();
+    if (isSaveLoadBusy || isRestartBusyRef.current) {
+      return;
     }
-  }, [onRestart]);
+    setConfirmDialog(null);
+    triggerRestartAction(onRestart);
+  }, [isSaveLoadBusy, onRestart, triggerRestartAction]);
+
+  const handleRequestRestartNewSeed = useCallback(() => {
+    triggerRestartAction(onRestartNewSeed);
+  }, [onRestartNewSeed, triggerRestartAction]);
 
   const handleRequestMainMenu = useCallback(() => {
     if (typeof resolvedMainMenu !== 'function') return;
@@ -432,7 +493,7 @@ function PauseScreen({
       key: 'restart',
       label: isSandbox ? 'Restart (Same Seed)' : 'Restart',
       onPress: handleRequestRestart,
-      disabled: typeof onRestart !== 'function',
+      disabled: typeof onRestart !== 'function' || isSaveLoadBusy || isRestartBusy,
       testID: 'pause-restart-btn',
     },
   ];
@@ -441,7 +502,8 @@ function PauseScreen({
     secondaryActions.push({
       key: 'restart-new-seed',
       label: 'Restart (New Seed)',
-      onPress: onRestartNewSeed,
+      onPress: handleRequestRestartNewSeed,
+      disabled: isSaveLoadBusy || isRestartBusy,
       testID: 'pause-restart-new-seed-btn',
     });
   }
@@ -867,6 +929,7 @@ function PauseScreen({
               <Button
                 variant="danger"
                 size="sm"
+                disabled={typeof onRestart !== 'function' || isSaveLoadBusy || isRestartBusy}
                 onPress={handleConfirmRestart}
                 testID="pause-restart-confirm-btn"
               >

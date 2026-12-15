@@ -274,6 +274,9 @@ export class NativeSceneSession {
     this._shaftDarknessApplied = false;
     this._isSwappingMaze = false;
     this._activeSeqYaw = null;
+    this._activeSceneRunId = options.runId ?? 0;
+    this._pendingInitVersion = 0;
+    this._pendingSceneReplacement = null;
 
     this._elevatorSeqInstanceToken = 0;
     this._startDescentCueFired = false;
@@ -897,7 +900,13 @@ export class NativeSceneSession {
       !this._hasWon &&
       maze?.start
     ) {
-      this.startSpawnSequence({ resetCamera: true, forceNotify: true });
+      const spawnStarted = this.startSpawnSequence({
+        resetCamera: true,
+        forceNotify: true,
+      });
+      if (!spawnStarted) {
+        return false;
+      }
     } else {
       this._emitSpawnSequenceChange(true);
     }
@@ -911,6 +920,24 @@ export class NativeSceneSession {
     return true;
   }
 
+  getActiveSceneRunId() {
+    return this._activeSceneRunId;
+  }
+
+  queuePendingSceneReplacement(replacement = null) {
+    if (
+      this.isDisposed ||
+      this._initialized ||
+      !replacement ||
+      !replacement.mazeSceneData?.maze?.grid
+    ) {
+      return false;
+    }
+    this._pendingInitVersion += 1;
+    this._pendingSceneReplacement = replacement;
+    return true;
+  }
+
   async initializeAsync({ isCancelled = null } = {}) {
     if (this.isDisposed) return false;
     if (this._initialized) return true;
@@ -920,32 +947,104 @@ export class NativeSceneSession {
       this.isDisposed ||
       (typeof isCancelled === 'function' && Boolean(isCancelled()));
 
-    if (checkCancelled()) return false;
+    if (checkCancelled()) {
+      this._pendingSceneReplacement = null;
+      return false;
+    }
 
     this._initializing = true;
     try {
-      const builtConfig = this._renderConfig;
-      const controller = await buildMazeSceneAsync(
-        this.scene,
-        builtConfig,
-        this.mazeSceneData,
-        {
-          renderer: this.renderer,
-          shouldCancel: checkCancelled,
+      while (!checkCancelled()) {
+        if (this._pendingSceneReplacement) {
+          const replacement = this._pendingSceneReplacement;
+          this._pendingSceneReplacement = null;
+          this.mazeSceneData = replacement.mazeSceneData;
+          if (replacement.runId !== undefined) {
+            this._activeSceneRunId = replacement.runId;
+          }
+          this._initialSnapshot = replacement.persistenceSnapshot ?? null;
+          this._initialGameplayStateToSync = replacement.gameplayState ?? null;
+          this._isGameOver = Boolean(replacement.isGameOver);
+          this._hasWon = Boolean(replacement.hasWon);
+          if (typeof replacement.skipSpawnSequence === 'boolean') {
+            this._skipSpawnSequence = replacement.skipSpawnSequence;
+          }
+          if (typeof replacement.skipExtractionSequence === 'boolean') {
+            this._skipExtractionSequence = replacement.skipExtractionSequence;
+          }
         }
-      );
 
-      if (!controller || checkCancelled()) {
-        if (controller && typeof controller.dispose === 'function') {
-          controller.dispose();
+        const initVersion = this._pendingInitVersion;
+        const builtConfig = this._renderConfig;
+        const controller = await buildMazeSceneAsync(
+          this.scene,
+          builtConfig,
+          this.mazeSceneData,
+          {
+            renderer: this.renderer,
+            shouldCancel: () =>
+              checkCancelled() || this._pendingInitVersion !== initVersion,
+          }
+        );
+
+        if (checkCancelled()) {
+          if (controller && typeof controller.dispose === 'function') {
+            controller.dispose();
+          }
+          this._pendingSceneReplacement = null;
+          this._initializing = false;
+          return false;
         }
-        this._initializing = false;
-        return false;
+
+        if (
+          this._pendingInitVersion !== initVersion ||
+          this._pendingSceneReplacement
+        ) {
+          if (controller && typeof controller.dispose === 'function') {
+            controller.dispose();
+          }
+          continue;
+        }
+
+        if (!controller) {
+          this._initializing = false;
+          return false;
+        }
+
+        const completed = this._completeSceneSetup(controller, builtConfig);
+        if (!completed) {
+          if (typeof controller.dispose === 'function') {
+            controller.dispose();
+          }
+          this._initializing = false;
+          return false;
+        }
+
+        if (
+          this._pendingInitVersion !== initVersion ||
+          this._pendingSceneReplacement
+        ) {
+          const latest = this._pendingSceneReplacement;
+          this._pendingSceneReplacement = null;
+          if (latest?.mazeSceneData?.maze?.grid) {
+            const swapped = this.setMaze(latest.mazeSceneData, latest);
+            if (!swapped) {
+              this._initializing = false;
+              return false;
+            }
+          }
+        }
+
+        this._pendingSceneReplacement = null;
+        return true;
       }
 
-      return this._completeSceneSetup(controller, builtConfig);
+      this._pendingSceneReplacement = null;
+      this._initializing = false;
+      return false;
     } catch (error) {
       this._initializing = false;
+      this._pendingSceneReplacement = null;
       if (!this.isDisposed) {
         this.dispose();
       }
@@ -1602,6 +1701,9 @@ export class NativeSceneSession {
 
     if (!started) {
       this._elevatorExitSequence.cancel?.();
+      this.playerController?.setIgnorePropColliders?.(false);
+      this._syncMovementLockToController();
+      this._emitSpawnSequenceChange(true);
       return false;
     }
 
@@ -1655,18 +1757,22 @@ export class NativeSceneSession {
     if (!this._elevatorExitSequence) return false;
     const wasActive = this._elevatorExitSequence.cancel();
     this._activeSeqYaw = null;
+    this.playerController?.setIgnorePropColliders?.(false);
     if (this.cameraRig && !this.cameraRig.isDisposed) {
+      this.cameraRig.clearArrivalCameraPose?.();
       this.cameraRig.setShakePitch?.(0);
       this.cameraRig.setShakeRoll?.(0);
     }
+    this._restoreBaselineShaftLighting();
     this.mazeController?.setStartElevatorSequenceState?.({
       stage: SPAWN_SEQUENCE_STAGES.IDLE,
       elevatorY: 0,
       vibrationY: 0,
       reducedMotion: this._renderConfig.reducedMotion,
     });
-    if (wasActive && !this.isDisposed) {
+    if (!this.isDisposed) {
       if (
+        wasActive &&
         !this._isSwappingMaze &&
         this.playerController &&
         !this.playerController.isDisposed
@@ -1685,11 +1791,13 @@ export class NativeSceneSession {
         this._syncPlayerAnchorToCameraRig();
         this.cameraRig?.update?.(0, { immediate: true });
       }
-      this._syncMovementLockToController();
-      this._flushQueuedCameraMode();
-      this._publishWeaponHud(true);
-      this._publishSpecialCameraState(true);
-      if (!options?.silent) {
+      if (!this._isSwappingMaze) {
+        this._syncMovementLockToController();
+        this._flushQueuedCameraMode();
+        this._publishWeaponHud(true);
+        this._publishSpecialCameraState(true);
+      }
+      if (wasActive && !options?.silent) {
         this._emitElevatorAudioEvent({ action: 'stop', immediate: true });
         this._emitSpawnSequenceChange(true);
       }
@@ -5659,7 +5767,8 @@ export class NativeSceneSession {
       }
 
       if (this.isSpawnSequenceActive() || this.isExtractionSequenceActive()) {
-        this._emitElevatorAudioEvent('stop', {
+        this._emitElevatorAudioEvent({
+          action: 'stop',
           immediate: true,
           reason: 'setMaze',
         });
@@ -5756,6 +5865,9 @@ export class NativeSceneSession {
       this._fpWorldArmsHidden = false;
 
       this.mazeSceneData = nextMazeSceneData;
+      if (options?.runId !== undefined) {
+        this._activeSceneRunId = options.runId;
+      }
       this.mazeController = nextController;
       this.playerController = nextPlayerController;
 
@@ -5905,7 +6017,15 @@ export class NativeSceneSession {
           !this._hasWon &&
           maze?.start
         ) {
-          this.startSpawnSequence({ resetCamera: true, forceNotify: true });
+          const spawnStarted = this.startSpawnSequence({
+            resetCamera: true,
+            forceNotify: true,
+          });
+          if (!spawnStarted) {
+            throw new Error(
+              'Failed to start elevator arrival sequence after maze replacement.'
+            );
+          }
         } else {
           if (this._levelTransitionState.active) {
             this._syncArrivalCameraPose();
@@ -6407,6 +6527,8 @@ export class NativeSceneSession {
     this._onElevatorAudioEvent = null;
     this._pendingExtractionCell = null;
     this._initialGameplayStateToSync = null;
+    this._pendingInitVersion += 1;
+    this._pendingSceneReplacement = null;
     this._onFirstFrame = null;
     this._onContextLost = null;
     this._onError = null;
