@@ -31,13 +31,20 @@ import {
   getElevatorColliderDescriptors,
   getElevatorFloorHeightAtWorld,
   getElevatorTextureSet,
+  getExtractionDeckOffsetY,
+  getStartElevatorOffsetY,
   isElevatorSceneryPresetCached,
   pruneUnusedElevatorSceneryPools,
   resolveElevatorShaftCutouts,
   setElevatorExitLockedState,
+  setExtractionElevatorSequenceState,
+  setStartElevatorSequenceState,
   stepElevatorLandingDustPool,
   syncElevatorLandingDustConfig,
   syncElevatorSceneryQuality,
+  triggerElevatorLandingDust,
+  updateExtractionElevatorScenery,
+  updateStartElevatorScenery,
   warmElevatorTextureSetAsync,
 } from './buildElevatorScenery';
 import { CollectibleManager } from './CollectibleManager';
@@ -946,6 +953,41 @@ function createMazeSceneController({
         );
       }
     },
+    setStartElevatorSequenceState(seqState) {
+      if (disposed || !parts.elevatorSceneryGroup) return false;
+      return setStartElevatorSequenceState(parts.elevatorSceneryGroup, {
+        ...(seqState || {}),
+        reducedMotion: Boolean(activeConfig?.reducedMotion),
+      });
+    },
+    getStartElevatorOffsetY() {
+      if (disposed || !parts.elevatorSceneryGroup) return 0;
+      return getStartElevatorOffsetY(parts.elevatorSceneryGroup);
+    },
+    triggerLandingDust(worldX, worldY, worldZ) {
+      if (disposed || !parts.elevatorSceneryGroup) return 0;
+      return triggerElevatorLandingDust(
+        parts.elevatorSceneryGroup,
+        worldX,
+        worldY,
+        worldZ
+      );
+    },
+    setExtractionElevatorSequenceState(seqState) {
+      if (disposed || !parts.elevatorSceneryGroup) return false;
+      return setExtractionElevatorSequenceState(parts.elevatorSceneryGroup, {
+        ...(seqState || {}),
+        reducedMotion: Boolean(activeConfig?.reducedMotion),
+      });
+    },
+    getExtractionDeckOffsetY() {
+      if (disposed || !parts.elevatorSceneryGroup) return 0;
+      return getExtractionDeckOffsetY(parts.elevatorSceneryGroup);
+    },
+    getExtractionDoorOpenProgress() {
+      if (disposed || !parts.elevatorSceneryGroup?.userData) return 0;
+      return parts.elevatorSceneryGroup.userData.extractionDoorProgress ?? 0;
+    },
     spawnEchoPulse(worldPos, pulseOptions = {}) {
       if (disposed || !parts.collectibleManager) return null;
       return parts.collectibleManager.spawnEchoPulse(worldPos, pulseOptions);
@@ -1079,6 +1121,8 @@ function createMazeSceneController({
 
       if (parts.elevatorSceneryGroup) {
         stepElevatorLandingDustPool(parts.elevatorSceneryGroup, dt);
+        updateStartElevatorScenery(parts.elevatorSceneryGroup, dt, elapsedSec);
+        updateExtractionElevatorScenery(parts.elevatorSceneryGroup, dt, elapsedSec);
       }
 
       if (parts.environmentGroup) {

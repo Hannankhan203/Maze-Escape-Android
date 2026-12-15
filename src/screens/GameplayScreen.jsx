@@ -436,8 +436,12 @@ export default function GameplayScreen({
   const [isAppActive, setIsAppActive] = useState(
     () => !AppState.currentState || AppState.currentState === 'active'
   );
-  const [viewportSessionKey, setViewportSessionKey] = useState(0);
+  const [viewportSessionKey] = useState(0);
   const [runId, setRunId] = useState(1);
+  const [sequenceState, setSequenceState] = useState({
+    spawnActive: false,
+    extractionActive: false,
+  });
   const [activeTouchButtonId, setActiveTouchButtonId] = useState(null);
   const [staminaHudHeight, setStaminaHudHeight] = useState(74);
   const [vitalsBarHeight, setVitalsBarHeight] = useState(26);
@@ -1554,7 +1558,7 @@ export default function GameplayScreen({
     };
     setIsEchoPulseHudActive(false);
     abilityHotbarRef.current?.setTimers(liveAbilityClockRef.current.effects, 0);
-    setViewportSessionKey((prev) => prev + 1);
+    setSequenceState({ spawnActive: false, extractionActive: false });
     setRunId((prev) => prev + 1);
     setPauseSnapshot(null);
     setIsPauseMenuOpen(false);
@@ -1637,7 +1641,7 @@ export default function GameplayScreen({
     };
     setIsEchoPulseHudActive(false);
     abilityHotbarRef.current?.setTimers(liveAbilityClockRef.current.effects, 0);
-    setViewportSessionKey((prev) => prev + 1);
+    setSequenceState({ spawnActive: false, extractionActive: false });
     setRunId((prev) => prev + 1);
     setPauseSnapshot(null);
     setIsPauseMenuOpen(false);
@@ -1718,7 +1722,7 @@ export default function GameplayScreen({
       };
       setIsEchoPulseHudActive(false);
       abilityHotbarRef.current?.setTimers(liveAbilityClockRef.current.effects, 0);
-      setViewportSessionKey((prev) => prev + 1);
+      setSequenceState({ spawnActive: false, extractionActive: false });
       setRunId((prev) => prev + 1);
       setPauseSnapshot(null);
       setIsPauseMenuOpen(false);
@@ -2039,6 +2043,29 @@ export default function GameplayScreen({
     }
   }, [emitProgressEventFeedback]);
 
+  const handleSpawnSequenceChange = useCallback((nextState) => {
+    const nextActive = Boolean(nextState?.active);
+    setSequenceState((prev) =>
+      prev.spawnActive === nextActive ? prev : { ...prev, spawnActive: nextActive }
+    );
+  }, []);
+
+  const handleExtractionSequenceChange = useCallback((nextState) => {
+    const nextActive = Boolean(nextState?.active);
+    setSequenceState((prev) =>
+      prev.extractionActive === nextActive
+        ? prev
+        : { ...prev, extractionActive: nextActive }
+    );
+  }, []);
+
+  const handleExtractionComplete = useCallback(() => {
+    setSequenceState((prev) =>
+      prev.extractionActive ? { ...prev, extractionActive: false } : prev
+    );
+    handleExitReached();
+  }, [handleExitReached]);
+
   const handlePlayerCellChange = useCallback((cell) => {
     if (!cell || !Number.isInteger(cell.row) || !Number.isInteger(cell.col)) {
       return;
@@ -2086,6 +2113,7 @@ export default function GameplayScreen({
     resetAllControlInputs();
     clearWeaponFeedback();
     setSpecialCameraState(null);
+    setSequenceState({ spawnActive: false, extractionActive: false });
     const resetStamina = buildStaminaHudSnapshot();
     staminaHudRef.current = resetStamina;
     topRightVitalsRef.current?.setStamina(resetStamina);
@@ -2098,6 +2126,7 @@ export default function GameplayScreen({
       resetAllControlInputs();
       clearWeaponFeedback();
       setSpecialCameraState(null);
+      setSequenceState({ spawnActive: false, extractionActive: false });
       const resetStamina = buildStaminaHudSnapshot();
       staminaHudRef.current = resetStamina;
       topRightVitalsRef.current?.setStamina(resetStamina);
@@ -2196,8 +2225,12 @@ export default function GameplayScreen({
       hasWon ||
       isGameOver
   );
+  const isSequenceActive = Boolean(
+    sequenceState.spawnActive || sequenceState.extractionActive
+  );
+  const isGameplayInputLocked = Boolean(controlsBlocked || isSequenceActive);
   const isTorchBlocked = Boolean(
-    controlsBlocked || specialCameraState?.isArrivalActive
+    isGameplayInputLocked || specialCameraState?.isArrivalActive
   );
   const isTouchHudVisible = Boolean(
     showTouchControls &&
@@ -2262,11 +2295,11 @@ export default function GameplayScreen({
 
   useEffect(() => {
     touchRouter.setConfig({
-      enabled: !controlsBlocked,
+      enabled: !isGameplayInputLocked,
       touchMovementEnabled: showTouchControls,
     });
 
-    if (controlsBlocked) {
+    if (isGameplayInputLocked) {
       resetAllControlInputs();
       viewportBridgeRef.current?.setWeaponAiming?.(false);
     }
@@ -2277,7 +2310,7 @@ export default function GameplayScreen({
       touchRouter.setBounds({ joystick: null, sprint: null });
     }
 
-    if (!showTouchControls && !controlsBlocked) {
+    if (!showTouchControls && !isGameplayInputLocked) {
       joystickVectorRef.current = { forward: 0, strafe: 0 };
       if (sprintHeldRef.current) {
         sprintHeldRef.current = false;
@@ -2291,7 +2324,7 @@ export default function GameplayScreen({
       viewportBridgeRef.current?.resetMovementInput?.();
     }
   }, [
-    controlsBlocked,
+    isGameplayInputLocked,
     isTouchHudVisible,
     resetAllControlInputs,
     showTouchControls,
@@ -2509,9 +2542,9 @@ export default function GameplayScreen({
 
   const isCrosshairVisible = Boolean(
     resolveCrosshairVisibility({
-      controlsEnabled: !controlsBlocked && isAppActive,
+      controlsEnabled: !isGameplayInputLocked && isAppActive,
       isPaused: isPauseMenuOpen,
-      isTransitioning,
+      isTransitioning: Boolean(isTransitioning || isSequenceActive),
     }) && !isExternalOverlayOpen
   );
 
@@ -2548,7 +2581,7 @@ export default function GameplayScreen({
 
   const handleSelectCameraMode = useCallback(
     (nextMode) => {
-      if (controlsBlocked) return;
+      if (isGameplayInputLocked) return;
       const normalized = normalizeCameraMode(nextMode, DEFAULT_CAMERA_MODE);
       const bridge = viewportBridgeRef.current;
       if (!bridge || typeof bridge.setCameraMode !== 'function') {
@@ -2574,7 +2607,7 @@ export default function GameplayScreen({
         updateSettingFnRef.current('gameplay', 'cameraMode', resolvedActive);
       }
     },
-    [controlsBlocked]
+    [isGameplayInputLocked]
   );
 
   const handleToggleFlashlight = useCallback(() => {
@@ -2651,7 +2684,7 @@ export default function GameplayScreen({
   const wayfinderKeyBinding =
     settingsContext?.controls?.keyBindings?.wayfinder || 'h';
   const isWayfinderKeyBlocked = Boolean(
-    controlsBlocked ||
+    isGameplayInputLocked ||
       !wayfinderEnabled ||
       isGameOver ||
       hasWon ||
@@ -2659,7 +2692,7 @@ export default function GameplayScreen({
   );
 
   const handleTriggerWayfinderHint = useCallback(() => {
-    if (controlsBlocked || !wayfinderEnabled || hasWon || isGameOver) {
+    if (isGameplayInputLocked || !wayfinderEnabled || hasWon || isGameOver) {
       return null;
     }
     const hint = minimapRef.current?.triggerHint?.() || null;
@@ -2672,7 +2705,7 @@ export default function GameplayScreen({
     }
     return hint;
   }, [
-    controlsBlocked,
+    isGameplayInputLocked,
     hasWon,
     isGameOver,
     touchHapticsEnabled,
@@ -2685,7 +2718,7 @@ export default function GameplayScreen({
         flushPendingPlayerCell(true);
       }
       const current = flushPendingAbilityTick();
-      if (!current || controlsBlocked || current.hasWon || current.isGameOver) {
+      if (!current || isGameplayInputLocked || current.hasWon || current.isGameOver) {
         return;
       }
       const available = current.inventory?.[abilityType] || 0;
@@ -2731,7 +2764,7 @@ export default function GameplayScreen({
       }
     },
     [
-      controlsBlocked,
+      isGameplayInputLocked,
       emitProgressEventFeedback,
       flushPendingAbilityTick,
       flushPendingPlayerCell,
@@ -2806,7 +2839,7 @@ export default function GameplayScreen({
     if (
       Platform.OS !== 'web' ||
       typeof window === 'undefined' ||
-      controlsBlocked ||
+      isGameplayInputLocked ||
       hasWon ||
       isGameOver
     ) {
@@ -2881,19 +2914,19 @@ export default function GameplayScreen({
     };
   }, [
     abilityKeyBindings,
-    controlsBlocked,
+    isGameplayInputLocked,
     handleActivateAbility,
     hasWon,
     isGameOver,
   ]);
 
   const handleToggleFlareGun = useCallback(() => {
-    if (controlsBlocked) return;
+    if (isGameplayInputLocked) return;
     viewportBridgeRef.current?.toggleFlareGun?.();
-  }, [controlsBlocked]);
+  }, [isGameplayInputLocked]);
 
   const handleToggleWeaponAim = useCallback(() => {
-    if (controlsBlocked) return;
+    if (isGameplayInputLocked) return;
     const bridge = viewportBridgeRef.current;
     if (!bridge || typeof bridge.setWeaponAiming !== 'function') return;
     const liveWeaponState = bridge.getWeaponState?.();
@@ -2902,17 +2935,17 @@ export default function GameplayScreen({
         ? liveWeaponState.isAiming
         : weaponHud.isAiming;
     bridge.setWeaponAiming(!currentlyAiming);
-  }, [controlsBlocked, weaponHud.isAiming]);
+  }, [isGameplayInputLocked, weaponHud.isAiming]);
 
   const handleFireFlareGun = useCallback(() => {
-    if (controlsBlocked) return;
+    if (isGameplayInputLocked) return;
     viewportBridgeRef.current?.fireFlareGun?.();
-  }, [controlsBlocked]);
+  }, [isGameplayInputLocked]);
 
   const handleReloadFlareGun = useCallback(() => {
-    if (controlsBlocked) return;
+    if (isGameplayInputLocked) return;
     viewportBridgeRef.current?.reloadFlareGun?.();
-  }, [controlsBlocked]);
+  }, [isGameplayInputLocked]);
 
   const topInset = Math.max(insets.top, SPACING[3]);
   const bottomInset = Math.max(insets.bottom, SPACING[4]);
@@ -3103,13 +3136,13 @@ export default function GameplayScreen({
       isWeaponHudVisible,
       isGameplayHudVisible,
       isFlareEquipped,
-      controlsBlocked,
+      controlsBlocked: isGameplayInputLocked,
       pauseDisabled: Boolean(isTransitioning || isPauseMenuOpen || hasWon || isGameOver),
       isTorchDisabled,
-      weaponAimDisabled: controlsBlocked || weaponHud.isReloading || isSlotTransitioning,
-      weaponReloadDisabled: controlsBlocked || !weaponHud.canReload,
-      weaponFireDisabled: controlsBlocked || weaponHud.isReloading || isSlotTransitioning,
-      weaponToggleDisabled: controlsBlocked,
+      weaponAimDisabled: isGameplayInputLocked || weaponHud.isReloading || isSlotTransitioning,
+      weaponReloadDisabled: isGameplayInputLocked || !weaponHud.canReload,
+      weaponFireDisabled: isGameplayInputLocked || weaponHud.isReloading || isSlotTransitioning,
+      weaponToggleDisabled: isGameplayInputLocked,
       inventory: sessionProgress?.inventory || null,
       activeEffects: {
         phantomVeilRemainingMs: isPhantomVeilActive ? 1 : 0,
@@ -3166,7 +3199,7 @@ export default function GameplayScreen({
     }
     syncActionButtonsInRouter();
   }, [
-    controlsBlocked,
+    isGameplayInputLocked,
     handleActivateAbility,
     handleFireFlareGun,
     handleOpenPause,
@@ -3211,14 +3244,14 @@ export default function GameplayScreen({
         style={styles.touchCoordinator}
         collapsable={false}
         onLayout={handleCoordinatorLayout}
-        onTouchStart={controlsBlocked ? undefined : handleCoordinatorTouchStart}
-        onTouchMove={controlsBlocked ? undefined : handleCoordinatorTouchMove}
-        onTouchEnd={controlsBlocked ? undefined : handleCoordinatorTouchEnd}
+        onTouchStart={isGameplayInputLocked ? undefined : handleCoordinatorTouchStart}
+        onTouchMove={isGameplayInputLocked ? undefined : handleCoordinatorTouchMove}
+        onTouchEnd={isGameplayInputLocked ? undefined : handleCoordinatorTouchEnd}
         onTouchCancel={
-          controlsBlocked ? undefined : handleCoordinatorTouchCancel
+          isGameplayInputLocked ? undefined : handleCoordinatorTouchCancel
         }
         onMouseDown={
-          Platform.OS === 'web' && !controlsBlocked
+          Platform.OS === 'web' && !isGameplayInputLocked
             ? handleWebMouseDown
             : undefined
         }
@@ -3227,13 +3260,14 @@ export default function GameplayScreen({
         <NativeGameplayViewport
           key={viewportSessionKey}
           ref={viewportBridgeRef}
+          runId={runId}
           movementInputRef={movementInputRef}
           renderConfig={renderConfig}
           mazeSceneData={activeMazeSceneData}
           initialPersistenceSnapshot={initialPersistenceSnapshot}
           initialGameplayState={initialGameplayStateForViewport}
           isPaused={isViewportPaused}
-          isInteractionDisabled={isTransitioning}
+          isInteractionDisabled={Boolean(isTransitioning || isSequenceActive)}
           externalTouchCoordinator
           onLookRegionLayout={handleLookRegionLayout}
           onStaminaChange={handleStaminaChange}
@@ -3249,6 +3283,9 @@ export default function GameplayScreen({
           onExitReached={handleExitReached}
           onLockedExitAttempt={handleLockedExitAttempt}
           onPlayerCellChange={handlePlayerCellChange}
+          onSpawnSequenceChange={handleSpawnSequenceChange}
+          onExtractionSequenceChange={handleExtractionSequenceChange}
+          onExtractionComplete={handleExtractionComplete}
           onReady={onViewportReady}
           onContextLost={handleViewportContextLost}
           onError={handleViewportError}
@@ -3286,7 +3323,7 @@ export default function GameplayScreen({
             >
               <VirtualJoystick
                 ref={joystickRef}
-                disabled={controlsBlocked}
+                disabled={isGameplayInputLocked}
                 deadzone={DEFAULT_JOYSTICK_DEADZONE}
                 size={DEFAULT_JOYSTICK_BASE_SIZE}
                 thumbSize={DEFAULT_JOYSTICK_THUMB_SIZE}
@@ -3316,7 +3353,7 @@ export default function GameplayScreen({
                 accessibilityLabel="Sprint"
                 accessibilityHint="Press and hold while moving to sprint, or drag outward to look while sprinting."
                 accessibilityState={{
-                  disabled: controlsBlocked,
+                  disabled: isGameplayInputLocked,
                   selected: isSprintPressed,
                 }}
                 testID="gameplay-sprint-btn"
@@ -3561,7 +3598,7 @@ export default function GameplayScreen({
                   onLayout={handleWeaponAimLayout}
                   onPress={handleToggleWeaponAim}
                   disabled={
-                    controlsBlocked || weaponHud.isReloading || isSlotTransitioning
+                    isGameplayInputLocked || weaponHud.isReloading || isSlotTransitioning
                   }
                   hitSlop={{ top: 5, bottom: 5, left: 3, right: 3 }}
                   accessibilityRole="button"
@@ -3569,18 +3606,18 @@ export default function GameplayScreen({
                   accessibilityState={{
                     selected: weaponHud.isAiming,
                     disabled:
-                      controlsBlocked || weaponHud.isReloading || isSlotTransitioning,
+                      isGameplayInputLocked || weaponHud.isReloading || isSlotTransitioning,
                   }}
                   testID="gameplay-weapon-aim-btn"
                   style={({ pressed }) => [
                     styles.weaponActionButton,
                     weaponHud.isAiming ? styles.weaponActionButtonActive : null,
-                    controlsBlocked || weaponHud.isReloading || isSlotTransitioning
+                    isGameplayInputLocked || weaponHud.isReloading || isSlotTransitioning
                       ? styles.weaponActionButtonDisabled
                       : null,
                     (pressed || activeTouchButtonId === 'weapon:aim') &&
                     !(
-                      controlsBlocked ||
+                      isGameplayInputLocked ||
                       weaponHud.isReloading ||
                       isSlotTransitioning
                     )
@@ -3602,12 +3639,12 @@ export default function GameplayScreen({
                   pointerEvents={touchButtonPointerMode}
                   onLayout={handleWeaponReloadLayout}
                   onPress={handleReloadFlareGun}
-                  disabled={controlsBlocked || !weaponHud.canReload}
+                  disabled={isGameplayInputLocked || !weaponHud.canReload}
                   hitSlop={{ top: 5, bottom: 5, left: 3, right: 3 }}
                   accessibilityRole="button"
                   accessibilityLabel="Reload Flare Gun"
                   accessibilityState={{
-                    disabled: controlsBlocked || !weaponHud.canReload,
+                    disabled: isGameplayInputLocked || !weaponHud.canReload,
                     busy: weaponHud.isReloading,
                   }}
                   testID="gameplay-weapon-reload-btn"
@@ -3618,7 +3655,7 @@ export default function GameplayScreen({
                       ? styles.weaponReloadButtonReady
                       : styles.weaponActionButtonDisabled,
                     (pressed || activeTouchButtonId === 'weapon:reload') &&
-                    !(controlsBlocked || !weaponHud.canReload)
+                    !(isGameplayInputLocked || !weaponHud.canReload)
                       ? styles.weaponButtonPressed
                       : null,
                   ]}
@@ -3642,14 +3679,14 @@ export default function GameplayScreen({
                   onLayout={handleWeaponFireLayout}
                   onPress={handleFireFlareGun}
                   disabled={
-                    controlsBlocked || weaponHud.isReloading || isSlotTransitioning
+                    isGameplayInputLocked || weaponHud.isReloading || isSlotTransitioning
                   }
                   hitSlop={{ top: 5, bottom: 5, left: 3, right: 3 }}
                   accessibilityRole="button"
                   accessibilityLabel="Fire Flare Gun"
                   accessibilityState={{
                     disabled:
-                      controlsBlocked || weaponHud.isReloading || isSlotTransitioning,
+                      isGameplayInputLocked || weaponHud.isReloading || isSlotTransitioning,
                   }}
                   testID="gameplay-weapon-fire-btn"
                   style={({ pressed }) => [
@@ -3657,12 +3694,12 @@ export default function GameplayScreen({
                     weaponHud.canFire
                       ? styles.weaponFireButtonReady
                       : styles.weaponActionButtonDimmed,
-                    controlsBlocked || weaponHud.isReloading || isSlotTransitioning
+                    isGameplayInputLocked || weaponHud.isReloading || isSlotTransitioning
                       ? styles.weaponActionButtonDisabled
                       : null,
                     (pressed || activeTouchButtonId === 'weapon:fire') &&
                     !(
-                      controlsBlocked ||
+                      isGameplayInputLocked ||
                       weaponHud.isReloading ||
                       isSlotTransitioning
                     )
@@ -3686,7 +3723,7 @@ export default function GameplayScreen({
               pointerEvents={touchButtonPointerMode}
               onLayout={handleWeaponToggleLayout}
               onPress={handleToggleFlareGun}
-              disabled={controlsBlocked}
+              disabled={isGameplayInputLocked}
               hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
               accessibilityRole="button"
               accessibilityLabel={
@@ -3694,15 +3731,15 @@ export default function GameplayScreen({
               }
               accessibilityState={{
                 selected: isFlareEquipped,
-                disabled: controlsBlocked,
+                disabled: isGameplayInputLocked,
               }}
               testID="gameplay-weapon-toggle-btn"
               style={({ pressed }) => [
                 styles.weaponEquipButton,
                 isFlareEquipped ? styles.weaponEquipButtonActive : null,
-                controlsBlocked ? styles.weaponActionButtonDisabled : null,
+                isGameplayInputLocked ? styles.weaponActionButtonDisabled : null,
                 (pressed || activeTouchButtonId === 'weapon:toggle') &&
-                !controlsBlocked
+                !isGameplayInputLocked
                   ? styles.weaponButtonPressed
                   : null,
               ]}
@@ -3746,7 +3783,7 @@ export default function GameplayScreen({
           showKeyHints={!isTouchHudVisible}
           inventory={sessionProgress?.inventory}
           activeEffects={sessionProgress?.activeEffects}
-          controlsBlocked={controlsBlocked}
+          controlsBlocked={isGameplayInputLocked}
           wayfinderEnabled={wayfinderEnabled}
           wayfinderHintsRemaining={wayfinderHintsRemaining}
           keyBindings={abilityKeyBindings}
@@ -3844,7 +3881,7 @@ export default function GameplayScreen({
             enemies={sessionProgress?.enemies ?? null}
             objectivesEnabled={Boolean(sessionProgress?.objectivesEnabled)}
             isExitLocked={Boolean(sessionProgress?.isExitLocked)}
-            controlsEnabled={!controlsBlocked && !isGameOver && !hasWon}
+            controlsEnabled={!isGameplayInputLocked && !isGameOver && !hasWon}
             wayfinderEnabled={wayfinderEnabled}
             maxAllowedHeight={availableMinimapHeight}
           />

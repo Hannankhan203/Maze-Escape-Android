@@ -1613,12 +1613,14 @@ function buildVerticalShaftNode({
   hubGeo.rotateZ(Math.PI * 0.5);
 
   const sheaveOffsets = [-0.18, 0.18];
+  const sheaveWheels = [];
   for (let i = 0; i < sheaveOffsets.length; i += 1) {
     const sx = sheaveOffsets[i];
     const upperWheel = new THREE.Mesh(sheaveGeo, sheaveMat);
     upperWheel.name = `${shaftGroup.name}-upper-sheave-${i}`;
     upperWheel.position.set(sx, sheaveY, 0);
     sheaveGroup.add(upperWheel);
+    sheaveWheels.push(upperWheel);
 
     const upperHub = new THREE.Mesh(hubGeo, cableMat);
     upperHub.position.set(sx, sheaveY, 0);
@@ -1690,9 +1692,16 @@ function buildVerticalShaftNode({
   crownMesh.position.y = topY + 0.14;
   shaftGroup.add(crownMesh);
 
+  let cwSheaveWheel = null;
+  if (counterweightGroup) {
+    cwSheaveWheel = sheaveGroup.getObjectByName('exit-shaft-counterweight-sheave') || null;
+  }
+
   shaftGroup.userData = {
     detailMesh,
     sheaveY,
+    sheaveWheels,
+    cwSheaveWheel,
     hoistCables,
     counterweightGroup,
     counterweightCables,
@@ -2445,6 +2454,205 @@ export function syncElevatorLandingDustConfig(sceneryState, config = {}) {
 }
 
 /**
+ * Synchronizes Starting Lift cabin vertical position and vibration from active
+ * spawn-sequence output using CPU elevation attenuation (zero allocations).
+ */
+export function setStartElevatorSequenceState(sceneryState, state = {}) {
+  const ud = resolveSceneryUserData(sceneryState);
+  if (!ud || ud.isDisposed) return false;
+
+  const seq = ud.startSequenceState;
+  if (!seq) return false;
+
+  const stage = typeof state?.stage === 'string' ? state.stage : 'idle';
+  const elevatorY = Number.isFinite(state?.elevatorY) ? Math.max(0, state.elevatorY) : 0;
+  const vibrationY =
+    !state?.reducedMotion && Number.isFinite(state?.vibrationY) ? state.vibrationY : 0;
+
+  seq.stage = stage;
+  seq.elevatorY = stage === 'idle' || stage === 'completed' ? 0 : elevatorY;
+  seq.vibrationY = stage === 'idle' || stage === 'completed' ? 0 : vibrationY;
+  seq.reducedMotion = Boolean(state?.reducedMotion);
+
+  const combinedY = seq.elevatorY + seq.vibrationY;
+  return syncElevatorCabinElevation(ud, 'start', combinedY);
+}
+
+export function getStartElevatorOffsetY(sceneryState) {
+  const ud = resolveSceneryUserData(sceneryState);
+  const seq = ud?.startSequenceState;
+  if (!seq) return 0;
+  return (seq.elevatorY || 0) + (seq.vibrationY || 0);
+}
+
+export function updateStartElevatorScenery(sceneryState, dt = 0, _elapsedSec = 0) {
+  const ud = resolveSceneryUserData(sceneryState);
+  if (!ud || ud.isDisposed) return false;
+  const seq = ud.startSequenceState;
+  const startEntry = ud.elevatorsByKind?.start;
+  if (!seq || !startEntry) return false;
+
+  const currentY = startEntry.cabinY || 0;
+  const deltaY = currentY - (seq.lastElevatorY || 0);
+  seq.lastElevatorY = currentY;
+
+  if (Math.abs(deltaY) > 1e-5) {
+    const wheels = startEntry.shaftGroup?.userData?.sheaveWheels;
+    if (Array.isArray(wheels)) {
+      const rotDelta = -deltaY / 0.24;
+      for (let i = 0; i < wheels.length; i += 1) {
+        wheels[i].rotation.x += rotDelta;
+      }
+    }
+  }
+  return Boolean(dt >= 0);
+}
+
+/**
+ * Synchronizes Extraction Lift cabin elevation, telescoping doors, security lock
+ * bar engagement, and departure tremor from active extraction-sequence state.
+ */
+export function setExtractionElevatorSequenceState(sceneryState, state = {}) {
+  const ud = resolveSceneryUserData(sceneryState);
+  if (!ud || ud.isDisposed) return false;
+
+  const seq = ud.extractionSequenceState;
+  if (!seq) return false;
+
+  const stage = typeof state?.stage === 'string' ? state.stage : 'idle';
+  const doorCloseProgress = Number.isFinite(state?.doorCloseProgress)
+    ? clamp(state.doorCloseProgress, 0, 1)
+    : 0;
+  const departureProgress = Number.isFinite(state?.departureProgress)
+    ? clamp(state.departureProgress, 0, 1)
+    : 0;
+  const elevatorY = Number.isFinite(state?.elevatorY) ? Math.max(0, state.elevatorY) : 0;
+  const reducedMotion = Boolean(state?.reducedMotion);
+  const elapsedSec = Number.isFinite(state?.elapsedSec)
+    ? state.elapsedSec
+    : seq.elapsedSec || 0;
+
+  seq.stage = stage;
+  seq.doorCloseProgress = doorCloseProgress;
+  seq.departureProgress = departureProgress;
+  seq.elevatorY = stage === 'idle' ? 0 : elevatorY;
+  seq.reducedMotion = reducedMotion;
+  seq.elapsedSec = elapsedSec;
+
+  if (stage === 'idle') {
+    seq.deckOffsetY = 0;
+    const isLocked = Boolean(ud.isExitLocked);
+    if (ud.lockBarGroup) {
+      ud.lockBarGroup.visible = isLocked;
+      ud.lockBarGroup.scale.set(isLocked ? 1 : 0.001, 1, 1);
+    }
+    applyDoorProgressToUserData(ud, isLocked ? 0 : 1);
+    return syncElevatorCabinElevation(ud, 'exit', 0);
+  }
+
+  let doorOpenProgress = 1;
+  let showLockBar = Boolean(ud.isExitLocked);
+  let lockBarScaleX = showLockBar ? 1 : 0.001;
+
+  if (stage === 'doors_closing') {
+    doorOpenProgress = 1 - doorCloseProgress;
+    if (doorCloseProgress >= 0.82) {
+      showLockBar = true;
+      const barU = clamp((doorCloseProgress - 0.82) / 0.18, 0, 1);
+      lockBarScaleX = Math.max(0.05, barU);
+    }
+  } else if (
+    stage === 'departure_pause' ||
+    stage === 'departing' ||
+    stage === 'completed'
+  ) {
+    doorOpenProgress = 0;
+    showLockBar = true;
+    lockBarScaleX = 1;
+  }
+
+  applyDoorProgressToUserData(ud, doorOpenProgress);
+  if (ud.lockBarGroup) {
+    ud.lockBarGroup.visible = showLockBar;
+    ud.lockBarGroup.scale.set(lockBarScaleX, 1, 1);
+  }
+
+  seq.deckOffsetY =
+    stage === 'departing' && !reducedMotion
+      ? Math.sin(elapsedSec * 38) * 0.003 * Math.sin(departureProgress * Math.PI)
+      : 0;
+
+  return syncElevatorCabinElevation(ud, 'exit', seq.elevatorY + seq.deckOffsetY);
+}
+
+export function getExtractionDeckOffsetY(sceneryState) {
+  const ud = resolveSceneryUserData(sceneryState);
+  return ud?.extractionSequenceState?.deckOffsetY || 0;
+}
+
+export function updateExtractionElevatorScenery(
+  sceneryState,
+  dt = 0,
+  elapsedSec = 0
+) {
+  const ud = resolveSceneryUserData(sceneryState);
+  if (!ud || ud.isDisposed) return false;
+  const seq = ud.extractionSequenceState;
+  const exitEntry = ud.elevatorsByKind?.exit;
+  if (!seq || !exitEntry) return false;
+
+  if (Number.isFinite(elapsedSec)) {
+    seq.elapsedSec = elapsedSec;
+  }
+
+  if (seq.stage === 'departing') {
+    seq.deckOffsetY = seq.reducedMotion
+      ? 0
+      : Math.sin((seq.elapsedSec || 0) * 38) *
+        0.003 *
+        Math.sin((seq.departureProgress || 0) * Math.PI);
+    syncElevatorCabinElevation(ud, 'exit', (seq.elevatorY || 0) + seq.deckOffsetY);
+  } else if (seq.deckOffsetY !== 0) {
+    seq.deckOffsetY = 0;
+  }
+
+  const currentY = exitEntry.cabinY || 0;
+  const deltaY = currentY - (seq.lastElevatorY || 0);
+  seq.lastElevatorY = currentY;
+
+  if (Math.abs(deltaY) > 1e-5) {
+    const rotDelta = -deltaY / 0.24;
+    const shaftUd = exitEntry.shaftGroup?.userData;
+    const wheels = shaftUd?.sheaveWheels;
+    if (Array.isArray(wheels)) {
+      for (let i = 0; i < wheels.length; i += 1) {
+        wheels[i].rotation.x += rotDelta;
+      }
+    }
+    if (shaftUd?.cwSheaveWheel) {
+      shaftUd.cwSheaveWheel.rotation.x -= rotDelta;
+    }
+  }
+
+  if (
+    ud.exitGlowAccentMat?.color &&
+    !ud.isExitLocked &&
+    !seq.reducedMotion &&
+    (seq.stage === 'departure_pause' || seq.stage === 'departing')
+  ) {
+    const pulse = 0.72 + 0.28 * Math.sin((seq.elapsedSec || 0) * 9.0);
+    // Emerald unlocked accent (0x34d399 -> ~0.20, 0.83, 0.60) gently pulsed without extra PointLights
+    ud.exitGlowAccentMat.color.setRGB(
+      0.204 * pulse,
+      0.827 * pulse,
+      0.6 * pulse
+    );
+  }
+
+  return Boolean(dt >= 0);
+}
+
+/**
  * Builds articulated start/exit elevator groups, movable `0.06m` cabins,
  * open-side threshold ramps, telescoping extraction doors, lock bar, guide
  * sheaves, hoist cables, counterweight, and optional preallocated dust pool.
@@ -2745,6 +2953,23 @@ export function buildElevatorScenery(
     exitDoorLeaves,
     lockBarGroup,
     landingDustPool,
+    startSequenceState: {
+      stage: 'idle',
+      elevatorY: 0,
+      vibrationY: 0,
+      reducedMotion: Boolean(reducedMotion),
+      lastElevatorY: 0,
+    },
+    extractionSequenceState: {
+      stage: 'idle',
+      doorCloseProgress: 0,
+      departureProgress: 0,
+      elevatorY: 0,
+      deckOffsetY: 0,
+      reducedMotion: Boolean(reducedMotion),
+      elapsedSec: 0,
+      lastElevatorY: 0,
+    },
     detailMeshes,
     startSteelMat,
     exitSteelMat,
@@ -2763,6 +2988,12 @@ export function buildElevatorScenery(
     crownMat,
     syncExtractionDoorPositions(progress) {
       return syncExtractionDoorPositions(root, progress);
+    },
+    setStartElevatorSequenceState(state) {
+      return setStartElevatorSequenceState(root, state);
+    },
+    setExtractionElevatorSequenceState(state) {
+      return setExtractionElevatorSequenceState(root, state);
     },
   };
 

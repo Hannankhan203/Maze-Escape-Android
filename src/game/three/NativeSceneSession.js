@@ -64,6 +64,7 @@ import {
   DEFAULT_PLAYER_MODEL_CONFIG,
   FP_EMBODIED_BODY_REAR_OFFSET,
   PLAYER_PRESENTATION_MODES,
+  resolvePlayerStartOrientation,
 } from './buildPlayer';
 import { COLLECTIBLE_TYPES } from '../mechanics/collectiblesConfig';
 import {
@@ -86,6 +87,12 @@ import {
   shouldPublishStaminaHudSnapshot,
 } from './staminaHudUtils';
 import { worldToGrid } from '../world/worldCoords';
+import {
+  EXTRACTION_SEQUENCE_STAGES,
+  SPAWN_SEQUENCE_STAGES,
+} from '../engine/spawnSequenceStages';
+import { ElevatorExitSequence } from '../sequences/ElevatorExitSequence';
+import { ElevatorExtractionSequence } from '../sequences/ElevatorExtractionSequence';
 
 const TWO_PI = Math.PI * 2;
 
@@ -223,10 +230,39 @@ export class NativeSceneSession {
       typeof options.onPlayerCellChange === 'function'
         ? options.onPlayerCellChange
         : null;
+    this._onSpawnSequenceChange =
+      typeof options.onSpawnSequenceChange === 'function'
+        ? options.onSpawnSequenceChange
+        : null;
+    this._onExtractionSequenceChange =
+      typeof options.onExtractionSequenceChange === 'function'
+        ? options.onExtractionSequenceChange
+        : null;
+    this._onExtractionComplete =
+      typeof options.onExtractionComplete === 'function'
+        ? options.onExtractionComplete
+        : null;
     this._onContextLost =
       typeof options.onContextLost === 'function' ? options.onContextLost : null;
     this._onError =
       typeof options.onError === 'function' ? options.onError : null;
+
+    this._skipSpawnSequence = Boolean(options.skipSpawnSequence);
+    this._skipExtractionSequence = Boolean(options.skipExtractionSequence);
+    this._elevatorExitSequence = new ElevatorExitSequence(
+      options.spawnSequenceConfig || undefined
+    );
+    this._elevatorExtractionSequence = new ElevatorExtractionSequence(
+      options.extractionSequenceConfig || undefined
+    );
+    this._hasCompletedExtractionThisRun = false;
+    this._extractionCompleteEmitted = false;
+    this._pendingExtractionCell = null;
+    this._lastEmittedSpawnSeqKey = null;
+    this._lastEmittedExtractionSeqKey = null;
+    this._shaftDarknessApplied = false;
+    this._isSwappingMaze = false;
+    this._activeSeqYaw = null;
 
     this.isDisposed = false;
     this._initialized = false;
@@ -802,6 +838,24 @@ export class NativeSceneSession {
       this.mazeController.setExitLockedState?.(this._gameplayState.isExitLocked);
     }
 
+    const hasRestoredSnapshot = Boolean(
+      this._initialSnapshot &&
+        typeof this._initialSnapshot === 'object' &&
+        this._initialSnapshot.player
+    );
+    if (
+      !this._skipSpawnSequence &&
+      !hasRestoredSnapshot &&
+      !this._isGameOver &&
+      !this._hasWon &&
+      maze?.start
+    ) {
+      this.startSpawnSequence({ resetCamera: true, forceNotify: true });
+    } else {
+      this._emitSpawnSequenceChange(true);
+    }
+    this._emitExtractionSequenceChange(true);
+
     this._publishStaminaHud(true);
     this._publishFlashlightHud(true, 'init');
     this._publishWeaponHud(true);
@@ -972,6 +1026,9 @@ export class NativeSceneSession {
       return false;
     }
     if (this.cameraRig.isTransitioning()) {
+      return false;
+    }
+    if (this.isSpawnSequenceActive() || this.isExtractionSequenceActive()) {
       return false;
     }
     if (
@@ -1174,8 +1231,10 @@ export class NativeSceneSession {
 
   _isMovementLocked() {
     return Boolean(
-      (this._hidingInteraction?.active &&
-        this._hidingInteraction.lockMovement) ||
+      this.isSpawnSequenceActive() ||
+        this.isExtractionSequenceActive() ||
+        (this._hidingInteraction?.active &&
+          this._hidingInteraction.lockMovement) ||
         (this._hazardInteraction?.active &&
           this._hazardInteraction.lockMovement) ||
         (this._arrivalInteraction?.active &&
@@ -1186,6 +1245,364 @@ export class NativeSceneSession {
   _syncMovementLockToController() {
     if (this.playerController && !this.playerController.isDisposed) {
       this.playerController.setMovementLocked(this._isMovementLocked());
+    }
+  }
+
+  // =========================================================================
+  // Scripted Elevator Sequences (Starting Lift & Extraction Lift) + Shaft
+  // =========================================================================
+
+  isSpawnSequenceActive() {
+    return Boolean(!this.isDisposed && this._elevatorExitSequence?.isActive?.());
+  }
+
+  getSpawnSequenceState() {
+    if (!this._elevatorExitSequence) {
+      return {
+        active: false,
+        stage: SPAWN_SEQUENCE_STAGES.IDLE,
+        elapsed: 0,
+        duration: 0,
+        progress: 0,
+        stageProgress: 0,
+        elevatorY: 0,
+      };
+    }
+    return this._elevatorExitSequence.getState();
+  }
+
+  _emitSpawnSequenceChange(force = false) {
+    if (this.isDisposed || !this._onSpawnSequenceChange) return;
+    const state = this.getSpawnSequenceState();
+    const key = `${state.active ? 1 : 0}:${state.stage}:${Math.round((state.progress || 0) * 50)}`;
+    if (!force && key === this._lastEmittedSpawnSeqKey) return;
+    this._lastEmittedSpawnSeqKey = key;
+    try {
+      this._onSpawnSequenceChange(state);
+    } catch {
+      // Isolate UI listener errors from simulation loop.
+    }
+  }
+
+  startSpawnSequence(options = {}) {
+    if (
+      this.isDisposed ||
+      !this.mazeSceneData?.maze?.start ||
+      !this._elevatorExitSequence
+    ) {
+      return false;
+    }
+
+    if (this.isExtractionSequenceActive()) {
+      this.cancelExtractionSequence({ silent: true });
+    }
+
+    const maze = this.mazeSceneData.maze;
+    const orientation =
+      this.mazeController?.playerOrientation ||
+      resolvePlayerStartOrientation(maze, maze.start);
+    const exitYaw = Number.isFinite(options?.exitYaw)
+      ? options.exitYaw
+      : orientation?.yaw;
+
+    const started = this._elevatorExitSequence.start(maze, {
+      exitYaw,
+      preferredForward: orientation?.forward || null,
+      sceneryState: this.mazeController?.elevatorSceneryGroup || null,
+      walkSpeed: this.playerController?.config?.walkSpeed,
+      startElevationY: options?.startElevationY,
+      descentDuration: options?.descentDuration,
+      impactDuration: options?.impactDuration,
+      settleDurationPreExit: options?.settleDurationPreExit,
+    });
+
+    if (!started) {
+      this._elevatorExitSequence.cancel?.();
+      return false;
+    }
+
+    const seqState = this._elevatorExitSequence.getState();
+    this._activeSeqYaw = seqState.yaw;
+
+    this.resetMovementInput();
+    this.playerController?.setIgnorePropColliders?.(false);
+    this._syncMovementLockToController();
+    this._enforceWeaponRestrictions(FLARE_FEEDBACK_TYPES.BLOCKED_HAZARD);
+
+    if (this.playerController && !this.playerController.isDisposed) {
+      this.playerController.setPosition(seqState.x, seqState.y, seqState.z);
+      this.playerController.setYaw(seqState.yaw);
+    }
+    this._fpBodyYaw = seqState.yaw;
+    this._fpBodyCatchupActive = false;
+
+    this.mazeController?.setStartElevatorSequenceState?.({
+      stage: seqState.stage,
+      elevatorY: seqState.elevatorY,
+      vibrationY: seqState.vibrationY || 0,
+      reducedMotion: this._renderConfig.reducedMotion,
+    });
+
+    if (this.cameraRig && !this.cameraRig.isDisposed) {
+      this.cameraRig.clearArrivalCameraPose?.();
+      this.cameraRig.setShakePitch?.(0);
+      this.cameraRig.setShakeRoll?.(0);
+      this.cameraRig.setPlayerAnchor(seqState.x, seqState.y, seqState.z, seqState.yaw);
+      if (options?.resetCamera !== false) {
+        this.cameraRig.setLookDirection(seqState.yaw, 0);
+      } else {
+        this.cameraRig.setCharacterYaw(seqState.yaw);
+      }
+      this.cameraRig.snap?.();
+    }
+
+    this._applyPresentationAndWeaponSync(0, null);
+    this._publishWeaponHud(true);
+    this._publishSpecialCameraState(true);
+    this._emitSpawnSequenceChange(Boolean(options?.forceNotify));
+    return true;
+  }
+
+  cancelSpawnSequence(options = {}) {
+    if (!this._elevatorExitSequence) return false;
+    const wasActive = this._elevatorExitSequence.cancel();
+    this._activeSeqYaw = null;
+    if (this.cameraRig && !this.cameraRig.isDisposed) {
+      this.cameraRig.setShakePitch?.(0);
+      this.cameraRig.setShakeRoll?.(0);
+    }
+    this.mazeController?.setStartElevatorSequenceState?.({
+      stage: SPAWN_SEQUENCE_STAGES.IDLE,
+      elevatorY: 0,
+      vibrationY: 0,
+      reducedMotion: this._renderConfig.reducedMotion,
+    });
+    if (wasActive && !this.isDisposed) {
+      this._syncMovementLockToController();
+      this._flushQueuedCameraMode();
+      this._publishWeaponHud(true);
+      this._publishSpecialCameraState(true);
+      if (!options?.silent) {
+        this._emitSpawnSequenceChange(true);
+      }
+    }
+    return wasActive;
+  }
+
+  isExtractionSequenceActive() {
+    return Boolean(
+      !this.isDisposed && this._elevatorExtractionSequence?.isActive?.()
+    );
+  }
+
+  getExtractionSequenceState() {
+    if (!this._elevatorExtractionSequence) {
+      return {
+        active: false,
+        stage: EXTRACTION_SEQUENCE_STAGES.IDLE,
+        elapsed: 0,
+        duration: 0,
+        progress: 0,
+        stageProgress: 0,
+        doorCloseProgress: 0,
+        departureProgress: 0,
+        elevatorY: 0,
+      };
+    }
+    return this._elevatorExtractionSequence.getState();
+  }
+
+  _emitExtractionSequenceChange(force = false) {
+    if (this.isDisposed || !this._onExtractionSequenceChange) return;
+    const state = this.getExtractionSequenceState();
+    const key = `${state.active ? 1 : 0}:${state.stage}:${Math.round((state.progress || 0) * 50)}`;
+    if (!force && key === this._lastEmittedExtractionSeqKey) return;
+    this._lastEmittedExtractionSeqKey = key;
+    try {
+      this._onExtractionSequenceChange(state);
+    } catch {
+      // Isolate UI listener errors from simulation loop.
+    }
+  }
+
+  startExtractionSequence(options = {}) {
+    if (
+      this.isDisposed ||
+      !this._initialized ||
+      !this.mazeSceneData?.maze?.exit ||
+      !this._elevatorExtractionSequence
+    ) {
+      return false;
+    }
+
+    if (
+      this.isExtractionSequenceActive() ||
+      this._hasCompletedExtractionThisRun ||
+      this._isGameOver ||
+      this._hasWon
+    ) {
+      return false;
+    }
+
+    if (this.isSpawnSequenceActive()) {
+      this.cancelSpawnSequence({ silent: true });
+    }
+    if (this._hidingInteraction?.active) {
+      this.clearHidingState();
+    }
+    if (this._hazardInteraction?.active) {
+      this.clearHazardInteractionState();
+    }
+
+    const maze = this.mazeSceneData.maze;
+    const currentPos = this.playerController?.getPosition?.(
+      this._currPlayerPosScratch
+    ) || { x: 0, y: 0, z: 0 };
+    const initialYaw = this.playerController?.yaw ?? 0;
+
+    const started = this._elevatorExtractionSequence.start(maze, currentPos, {
+      initialYaw,
+      sceneryState: this.mazeController?.elevatorSceneryGroup || null,
+      doorsCloseDuration: options?.doorsCloseDuration,
+      departurePauseDuration: options?.departurePauseDuration,
+      departDuration: options?.departDuration,
+      departureHeight: options?.departureHeight,
+      cabinTargetLocalZ: options?.cabinTargetLocalZ,
+    });
+
+    if (!started) {
+      this._elevatorExtractionSequence.cancel?.();
+      this.playerController?.setIgnorePropColliders?.(false);
+      return false;
+    }
+
+    this._pendingExtractionCell = options?.triggerCell || null;
+    this._extractionCompleteEmitted = false;
+    const extState = this._elevatorExtractionSequence.getState();
+    this._activeSeqYaw = extState.yaw;
+
+    this.resetMovementInput();
+    this.setWeaponAiming(false);
+    this._enforceWeaponRestrictions(FLARE_FEEDBACK_TYPES.BLOCKED_HAZARD);
+    this._syncMovementLockToController();
+    this.playerController?.setIgnorePropColliders?.(
+      this._elevatorExtractionSequence.isBoardingPropColliderBypassActive()
+    );
+
+    if (this.cameraRig && !this.cameraRig.isDisposed) {
+      this.cameraRig.clearArrivalCameraPose?.();
+      this.cameraRig.setShakePitch?.(0);
+      this.cameraRig.setShakeRoll?.(0);
+    }
+
+    this.mazeController?.setExtractionElevatorSequenceState?.({
+      stage: extState.stage,
+      doorCloseProgress: extState.doorCloseProgress,
+      departureProgress: extState.departureProgress,
+      elevatorY: extState.elevatorY,
+      elapsedSec: this._elapsedSec,
+      reducedMotion: this._renderConfig.reducedMotion,
+    });
+
+    this._publishWeaponHud(true);
+    this._publishSpecialCameraState(true);
+    this._emitExtractionSequenceChange(true);
+    return true;
+  }
+
+  cancelExtractionSequence(options = {}) {
+    if (!this._elevatorExtractionSequence) return false;
+    const wasActive = this._elevatorExtractionSequence.cancel();
+    this._activeSeqYaw = null;
+    this._pendingExtractionCell = null;
+    this.playerController?.setIgnorePropColliders?.(false);
+    if (this.cameraRig && !this.cameraRig.isDisposed) {
+      this.cameraRig.setShakePitch?.(0);
+      this.cameraRig.setShakeRoll?.(0);
+    }
+    this._restoreBaselineShaftLighting();
+    this.mazeController?.setExtractionElevatorSequenceState?.({
+      stage: EXTRACTION_SEQUENCE_STAGES.IDLE,
+      doorCloseProgress: 0,
+      departureProgress: 0,
+      elevatorY: 0,
+      elapsedSec: this._elapsedSec,
+      reducedMotion: this._renderConfig.reducedMotion,
+    });
+    if (wasActive && !this.isDisposed) {
+      this._syncMovementLockToController();
+      this._flushQueuedCameraMode();
+      this._publishWeaponHud(true);
+      this._publishSpecialCameraState(true);
+      if (!options?.silent) {
+        this._emitExtractionSequenceChange(true);
+      }
+    }
+    return wasActive;
+  }
+
+  _restoreBaselineShaftLighting() {
+    if (!this._shaftDarknessApplied) return;
+    this._shaftDarknessApplied = false;
+    const envRoot = this.mazeController?.environmentGroup;
+    const ud = envRoot?.userData;
+    if (!ud?.lights || !ud.baseLightIntensities) return;
+
+    const base = ud.baseLightIntensities;
+    if (ud.lights.ambientLight) ud.lights.ambientLight.intensity = base.ambient;
+    if (ud.lights.hemiLight) ud.lights.hemiLight.intensity = base.hemi;
+    if (ud.lights.keyLight) ud.lights.keyLight.intensity = base.key;
+    if (ud.lights.fillLight) {
+      ud.lights.fillLight.intensity = ud.useFillLight ? base.fill : 0;
+    }
+    if (ud.fogEnabled && this.scene?.fog?.isFogExp2) {
+      this.scene.fog.density = ud.baseFogDensity;
+    }
+  }
+
+  _syncExtractionShaftDarkness(departureProgress = 0, elevatorY = 0) {
+    const envRoot = this.mazeController?.environmentGroup;
+    const ud = envRoot?.userData;
+    if (!ud?.lights || !ud.baseLightIntensities) return;
+
+    const maxH = Math.max(
+      2.0,
+      this._elevatorExtractionSequence?._departureHeight || 12.2
+    );
+    const heightFrac = clamp(elevatorY / maxH, 0, 1);
+    const darkness = clamp(
+      heightFrac * 0.92 + clamp(departureProgress, 0, 1) * 0.08,
+      0,
+      0.96
+    );
+    if (darkness <= 1e-4) {
+      if (this._shaftDarknessApplied) {
+        this._restoreBaselineShaftLighting();
+      }
+      return;
+    }
+
+    this._shaftDarknessApplied = true;
+    const base = ud.baseLightIntensities;
+    const ambientScale = 1 - darkness * 0.88;
+    const hemiScale = 1 - darkness * 0.9;
+    const keyScale = 1 - darkness * 0.94;
+    const fillScale = 1 - darkness * 0.94;
+
+    if (ud.lights.ambientLight) {
+      ud.lights.ambientLight.intensity = base.ambient * ambientScale;
+    }
+    if (ud.lights.hemiLight) {
+      ud.lights.hemiLight.intensity = base.hemi * hemiScale;
+    }
+    if (ud.lights.keyLight) {
+      ud.lights.keyLight.intensity = base.key * keyScale;
+    }
+    if (ud.lights.fillLight && ud.useFillLight) {
+      ud.lights.fillLight.intensity = base.fill * fillScale;
+    }
+    if (ud.fogEnabled && this.scene?.fog?.isFogExp2) {
+      this.scene.fog.density = ud.baseFogDensity * (1 + darkness * 1.65);
     }
   }
 
@@ -1805,6 +2222,9 @@ export class NativeSceneSession {
   // =========================================================================
 
   _getWeaponBlockReason() {
+    if (this.isSpawnSequenceActive() || this.isExtractionSequenceActive()) {
+      return FLARE_FEEDBACK_TYPES.BLOCKED_HAZARD;
+    }
     if (
       this._hidingInteraction?.active &&
       this._hidingInteraction.disallowWeapon
@@ -2564,6 +2984,19 @@ export class NativeSceneSession {
 
     this.playerController.setRotationMode(PLAYER_ROTATION_MODES.NONE);
 
+    const sequenceLockedYaw =
+      (this.isSpawnSequenceActive() || this.isExtractionSequenceActive()) &&
+      Number.isFinite(this._activeSeqYaw)
+        ? this._activeSeqYaw
+        : null;
+
+    if (sequenceLockedYaw !== null) {
+      this._fpBodyCatchupActive = false;
+      this._fpBodyYaw = sequenceLockedYaw;
+      this.playerController.setYaw(sequenceLockedYaw);
+      return;
+    }
+
     // Hold spot/hazard orientation during hiding or stationary hazard repairs
     const lockedBodyYaw =
       this._hidingInteraction?.active &&
@@ -3123,6 +3556,15 @@ export class NativeSceneSession {
     );
 
     this.mazeController.updatePlayerAnimation(dt, animMotion);
+    if (this.isSpawnSequenceActive()) {
+      this._elevatorExitSequence.applyPoseAdjustments(
+        this.mazeController.playerGroup
+      );
+    } else if (this.isExtractionSequenceActive()) {
+      this._elevatorExtractionSequence.applyPoseAdjustments(
+        this.mazeController.playerGroup
+      );
+    }
     this._stepFirstPersonHazardClearance(dt, flags);
     this._applyPlayerPresentationState(flags);
     const vis = this._syncWeaponPresentationVisibility(flags);
@@ -3730,6 +4172,9 @@ export class NativeSceneSession {
     if ((this._isGameOver || this._hasWon) && this._flashlightActive) {
       this._flashlightActive = false;
     }
+    if (this._isGameOver || this._hasWon) {
+      this.playerController?.setIgnorePropColliders?.(false);
+    }
     if (this._initialized) {
       this._applySpotlightLightState(this._elapsedSec);
       this._updateFlashlightShadowCache();
@@ -4047,8 +4492,17 @@ export class NativeSceneSession {
       moveResult?.position ||
       this.playerController?.getPosition?.(this._currPlayerPosScratch) ||
       null;
+    const sequenceProtected = Boolean(
+      this.isSpawnSequenceActive() ||
+        this.isExtractionSequenceActive() ||
+        this._arrivalInteraction?.active
+    );
     const canEvaluateGameplay = Boolean(
-      !this._paused && !this._isGameOver && !this._hasWon && currPos
+      !this._paused &&
+        !this._isGameOver &&
+        !this._hasWon &&
+        !sequenceProtected &&
+        currPos
     );
 
     if (currPos && this._rejectedProximityById.size > 0) {
@@ -4146,11 +4600,19 @@ export class NativeSceneSession {
       }
     } else {
       this._inLockedExitZone = false;
-      if (this._onExitReached) {
-        try {
-          this._onExitReached({ row: cell.row, col: cell.col });
-        } catch {
-          // Isolate listener errors.
+      if (!this._hasCompletedExtractionThisRun) {
+        if (this._skipExtractionSequence) {
+          if (this._onExitReached) {
+            try {
+              this._onExitReached({ row: cell.row, col: cell.col });
+            } catch {
+              // Isolate listener errors.
+            }
+          }
+        } else if (!this.isExtractionSequenceActive()) {
+          this.startExtractionSequence({
+            triggerCell: { row: cell.row, col: cell.col },
+          });
         }
       }
     }
@@ -4298,22 +4760,204 @@ export class NativeSceneSession {
     this._stepFlashlightAndBattery(dt);
     this._stepHidingExposure(dt);
 
-    // 2. Capture pre-move player position and step movement
+    // 2. Capture pre-move player position and step either scripted sequence or player controller
     if (this.playerController) {
       this.playerController.getPosition(this._prevPlayerPosScratch);
     }
-    const input = this._readEffectiveMovementInput();
-    const basis = this.cameraRig.getMovementBasis(this._movementBasisScratch);
-    this._playerUpdateOptionsScratch.movementLocked = this._isMovementLocked();
-    const moveResult = this.playerController.update(
-      dt,
-      input,
-      basis,
-      this._playerUpdateOptionsScratch
-    );
 
-    // 3. Synchronize player anchor, embodied presentation, hazard clearance, & camera rig
-    this._syncPlayerAnchorToCameraRig();
+    let moveResult = null;
+    let spawnActive = this.isSpawnSequenceActive();
+    let extractionActive = this.isExtractionSequenceActive();
+    let extractionCompletedNow = false;
+    let completedExtState = null;
+    let extractionAltitudeY = 0;
+    let extractionDepartProgress = 0;
+
+    if (spawnActive && !this._isGameOver && !this._hasWon) {
+      const reducedMotion = Boolean(this._renderConfig.reducedMotion);
+      const isFirstPerson = this.cameraRig?.isFirstPerson?.();
+      const seqState = this._elevatorExitSequence.update(dt, { reducedMotion });
+
+      this.mazeController?.setStartElevatorSequenceState?.({
+        stage: seqState.stage,
+        elevatorY: seqState.elevatorY,
+        vibrationY: seqState.vibrationY,
+        reducedMotion,
+      });
+
+      if (seqState.impactTriggered) {
+        this.mazeController?.triggerLandingDust?.(seqState.x, seqState.y, seqState.z);
+      }
+
+      this._activeSeqYaw = seqState.yaw;
+      this.playerController?.setMovementLocked?.(true);
+      this.playerController?.setIgnorePropColliders?.(false);
+      this.playerController?.setPosition?.(seqState.x, seqState.y, seqState.z);
+      this.playerController?.setYaw?.(seqState.yaw);
+
+      const eyeOffsetY = reducedMotion
+        ? 0
+        : isFirstPerson
+          ? seqState.fpEyeOffsetY
+          : seqState.fpEyeOffsetY * 0.25;
+
+      if (this.cameraRig && !this.cameraRig.isDisposed) {
+        this.cameraRig.setPlayerAnchor(
+          seqState.x,
+          seqState.y + eyeOffsetY,
+          seqState.z,
+          seqState.yaw
+        );
+        if (this.cameraRig.isFreeLookActive()) {
+          this.cameraRig.setCharacterYaw(seqState.yaw);
+        } else {
+          this.cameraRig.setLookDirection(seqState.yaw, 0);
+        }
+        if (!reducedMotion) {
+          this.cameraRig.setShakePitch?.(isFirstPerson ? seqState.fpCameraPitch || 0 : 0);
+          this.cameraRig.setShakeRoll?.(
+            isFirstPerson
+              ? seqState.fpCameraRoll || 0
+              : (seqState.fpCameraRoll || 0) * 0.35
+          );
+        } else {
+          this.cameraRig.setShakePitch?.(0);
+          this.cameraRig.setShakeRoll?.(0);
+        }
+      }
+
+      this._currPlayerPosScratch.x = seqState.x;
+      this._currPlayerPosScratch.y = seqState.y;
+      this._currPlayerPosScratch.z = seqState.z;
+      moveResult = {
+        moved: seqState.moved,
+        actualSpeed: seqState.actualSpeed,
+        isSprinting: false,
+        position: this._currPlayerPosScratch,
+      };
+
+      if (seqState.completed) {
+        spawnActive = false;
+        this._activeSeqYaw = null;
+        if (this.cameraRig && !this.cameraRig.isDisposed) {
+          this.cameraRig.setShakePitch?.(0);
+          this.cameraRig.setShakeRoll?.(0);
+          this.cameraRig.setPlayerAnchor(
+            seqState.x,
+            seqState.y,
+            seqState.z,
+            seqState.yaw
+          );
+        }
+        this._syncMovementLockToController();
+        this._flushQueuedCameraMode();
+        this._publishWeaponHud(true);
+        this._publishSpecialCameraState(true);
+        this._emitSpawnSequenceChange(true);
+      } else {
+        this._emitSpawnSequenceChange(false);
+      }
+    } else if (extractionActive && !this._isGameOver && !this._hasWon) {
+      const reducedMotion = Boolean(this._renderConfig.reducedMotion);
+      const isFirstPerson = this.cameraRig?.isFirstPerson?.();
+      const deckOffsetY = this.mazeController?.getExtractionDeckOffsetY?.() || 0;
+      const extState = this._elevatorExtractionSequence.update(dt, {
+        reducedMotion,
+        deckOffsetY,
+      });
+
+      this.playerController?.setMovementLocked?.(true);
+      this.playerController?.setIgnorePropColliders?.(
+        this._elevatorExtractionSequence.isBoardingPropColliderBypassActive()
+      );
+      this._activeSeqYaw = extState.yaw;
+      this.playerController?.setPosition?.(extState.x, extState.y, extState.z);
+      this.playerController?.setYaw?.(extState.yaw);
+
+      if (this.cameraRig && !this.cameraRig.isDisposed) {
+        this.cameraRig.setPlayerAnchor(
+          extState.x,
+          extState.y + extState.fpEyeOffsetY,
+          extState.z,
+          extState.yaw
+        );
+        if (this.cameraRig.isFreeLookActive()) {
+          this.cameraRig.setCharacterYaw(extState.yaw);
+        } else if (Math.abs(extState.deltaYaw) > 1e-6) {
+          const curYaw = this.cameraRig.getCameraLookYaw();
+          const curPitch = this.cameraRig.getCameraLookPitch();
+          this.cameraRig.setLookDirection(curYaw + extState.deltaYaw, curPitch);
+        }
+        if (
+          extState.stage === EXTRACTION_SEQUENCE_STAGES.DEPARTING &&
+          !reducedMotion
+        ) {
+          const sustainVib =
+            0.045 *
+            Math.sin(extState.departureProgress * Math.PI) *
+            (0.6 + 0.4 * Math.sin(this._elapsedSec * 29));
+          this.cameraRig.setShakeRoll?.(
+            (isFirstPerson ? 0.08 : 0.04) *
+              sustainVib *
+              Math.sin(this._elapsedSec * 37)
+          );
+        } else {
+          this.cameraRig.setShakeRoll?.(0);
+        }
+      }
+
+      this.mazeController?.setExtractionElevatorSequenceState?.({
+        stage: extState.stage,
+        doorCloseProgress: extState.doorCloseProgress,
+        departureProgress: extState.departureProgress,
+        elevatorY: extState.elevatorY,
+        elapsedSec: this._elapsedSec,
+        reducedMotion,
+      });
+
+      extractionAltitudeY = extState.elevatorY || 0;
+      extractionDepartProgress = extState.departureProgress || 0;
+
+      this._currPlayerPosScratch.x = extState.x;
+      this._currPlayerPosScratch.y = extState.y;
+      this._currPlayerPosScratch.z = extState.z;
+      moveResult = {
+        moved: extState.moved,
+        actualSpeed: extState.actualSpeed,
+        isSprinting: false,
+        position: this._currPlayerPosScratch,
+      };
+
+      if (extState.completed) {
+        extractionActive = false;
+        this._activeSeqYaw = null;
+        this._hasCompletedExtractionThisRun = true;
+        this.playerController?.setIgnorePropColliders?.(false);
+        this.cameraRig?.setShakePitch?.(0);
+        this.cameraRig?.setShakeRoll?.(0);
+        this._syncMovementLockToController();
+        this._publishSpecialCameraState(true);
+        this._emitExtractionSequenceChange(true);
+        extractionCompletedNow = true;
+        completedExtState = this.getExtractionSequenceState();
+      } else {
+        this._emitExtractionSequenceChange(false);
+      }
+    } else {
+      const input = this._readEffectiveMovementInput();
+      const basis = this.cameraRig.getMovementBasis(this._movementBasisScratch);
+      this._playerUpdateOptionsScratch.movementLocked = this._isMovementLocked();
+      this.playerController?.setIgnorePropColliders?.(false);
+      moveResult = this.playerController.update(
+        dt,
+        input,
+        basis,
+        this._playerUpdateOptionsScratch
+      );
+      this._syncPlayerAnchorToCameraRig();
+    }
+
+    // 3. Synchronize embodied presentation, hazard clearance, & camera rig
     const flags = this._applyPresentationAndWeaponSync(
       dt,
       moveResult,
@@ -4329,7 +4973,8 @@ export class NativeSceneSession {
 
     // 5. Step environment, Spirit Lantern lighting, flare projectiles & swept collectibles
     const spiritLanternActive =
-      (this._gameplayState.activeEffects?.spiritLanternRemainingMs || 0) > 0;
+      (this._gameplayState.activeEffects?.spiritLanternRemainingMs || 0) > 0 &&
+      extractionAltitudeY <= 2.2;
     const mazeUpdateOpts = this._mazeUpdateOptionsScratch;
     mazeUpdateOpts.paused = false;
     mazeUpdateOpts.reducedMotion = this._renderConfig.reducedMotion;
@@ -4340,6 +4985,14 @@ export class NativeSceneSession {
     mazeUpdateOpts.spiritLanternActive = spiritLanternActive;
     mazeUpdateOpts.collectiblesSteppedExternally = true;
     this.mazeController.update(dt, this._elapsedSec, mazeUpdateOpts);
+
+    if (extractionAltitudeY > 0 || this._shaftDarknessApplied) {
+      this._syncExtractionShaftDarkness(
+        extractionDepartProgress,
+        extractionAltitudeY
+      );
+    }
+
     this._evaluateCollectiblesAndExit(dt, moveResult);
 
     // 6. Publish throttled HUD, special camera state, and ~18 Hz minimap telemetry
@@ -4348,6 +5001,30 @@ export class NativeSceneSession {
     this._publishWeaponHud(false);
     this._publishSpecialCameraState(false);
     this._publishMinimapFrame(false);
+
+    // 7. Emit extraction victory/advance completion once after frame telemetry
+    if (extractionCompletedNow && !this._extractionCompleteEmitted) {
+      this._extractionCompleteEmitted = true;
+      if (this._onExtractionComplete) {
+        try {
+          this._onExtractionComplete(completedExtState);
+        } catch {
+          // Isolate listener errors from simulation loop.
+        }
+      } else if (this._onExitReached) {
+        const mazeExit = this.mazeSceneData?.maze?.exit;
+        const exitCell = this._pendingExtractionCell ||
+          (mazeExit ? { row: mazeExit.row, col: mazeExit.col } : null);
+        this._pendingExtractionCell = null;
+        if (exitCell) {
+          try {
+            this._onExitReached(exitCell);
+          } catch {
+            // Isolate listener errors.
+          }
+        }
+      }
+    }
   }
 
   _renderFrame(renderOptions = null) {
@@ -4453,8 +5130,318 @@ export class NativeSceneSession {
     if (this._hazardInteraction?.active) {
       this.clearHazardInteractionState();
     }
+    this.playerController?.setIgnorePropColliders?.(false);
     this.setWeaponAiming(false);
     this.resetMovementInput();
+  }
+
+  /**
+   * Non-destructive persistent-session level/maze replacement (`setMaze`).
+   * Reuses the existing GL context, Three.js renderer, scene, camera, cameraRig,
+   * and shared texture pool ownership without unmounting GLView.
+   */
+  setMaze(nextMazeSceneData, options = {}) {
+    if (
+      this.isDisposed ||
+      !this._initialized ||
+      !this.scene ||
+      !this.renderer ||
+      !nextMazeSceneData ||
+      !nextMazeSceneData.maze
+    ) {
+      return false;
+    }
+
+    if (this._isSwappingMaze) {
+      return false;
+    }
+    this._isSwappingMaze = true;
+
+    try {
+      this._clearLiveConfigDebounce();
+      if (this._applyingVisualConfig) {
+        this._configGeneration += 1;
+        this._applyingVisualConfig = false;
+      }
+
+      // 1. Cancel any active sequences, interactions, and shaft darkness cleanly
+      this.cancelSpawnSequence({ silent: true });
+      this.cancelExtractionSequence({ silent: true });
+      this._restoreBaselineShaftLighting();
+
+      this._hidingInteraction = null;
+      this._resetHidingExposureState();
+      this._hazardInteraction = null;
+      this._arrivalInteraction = null;
+      this._stealthState = null;
+      this._queuedCameraMode = null;
+      this._fpHazardClearance.eyeOffsetY = 0;
+      this._fpHazardClearance.rearCompZ = 0;
+      this._cameraVisibilityHandoff.active = false;
+      this._cameraVisibilityHandoff.direction = null;
+      this._cameraVisibilityHandoff.postElapsed = 0;
+
+      this.setWeaponAiming(false);
+      if (this._isReloading) {
+        this._isReloading = false;
+        this._reloadElapsed = 0;
+        this._reloadCommitted = false;
+        if (this._weaponState === WEAPON_STATES.RELOADING) {
+          this._weaponState =
+            this._equippedSlot === WEAPON_SLOTS.FLARE_GUN
+              ? WEAPON_STATES.READY
+              : WEAPON_STATES.EMPTY_HANDS;
+        }
+      }
+      this.resetMovementInput();
+
+      // 2. Reset per-run tracking & update terminal flags
+      this._pendingItemPickups.clear();
+      this._pendingKeycardPickups.clear();
+      this._lastRejectedNotifyById.clear();
+      this._rejectedProximityById.clear();
+      this._inLockedExitZone = false;
+      this._lastLockedExitAttemptMs = 0;
+      this._hasCompletedExtractionThisRun = false;
+      this._extractionCompleteEmitted = false;
+      this._pendingExtractionCell = null;
+      this._lastEmittedSpawnSeqKey = null;
+      this._lastEmittedExtractionSeqKey = null;
+      this._isGameOver = Boolean(options?.isGameOver);
+      this._hasWon = Boolean(options?.hasWon);
+
+      if (typeof options?.skipSpawnSequence === 'boolean') {
+        this._skipSpawnSequence = options.skipSpawnSequence;
+      }
+      if (typeof options?.skipExtractionSequence === 'boolean') {
+        this._skipExtractionSequence = options.skipExtractionSequence;
+      }
+
+      // 3. Detach camera-mounted weapon/flashlight children before disposing old mazeController
+      if (this.camera) {
+        const oldFpWeapon = this.mazeController?.fpWeaponRig;
+        if (oldFpWeapon?.root && oldFpWeapon.root.parent === this.camera) {
+          this.camera.remove(oldFpWeapon.root);
+        }
+        const oldSpot = this.mazeController?.spotlight;
+        if (oldSpot && oldSpot.parent === this.camera) {
+          this.camera.remove(oldSpot);
+        }
+        const oldTarget = this.mazeController?.spotlightTarget;
+        if (oldTarget && oldTarget.parent === this.camera) {
+          this.camera.remove(oldTarget);
+        }
+      }
+
+      // 4. Dispose ONLY the previous mazeController + playerController (EGL/renderer/scene/camera stay intact)
+      try {
+        this.playerController?.setIgnorePropColliders?.(false);
+        this.playerController?.dispose?.();
+      } catch {
+        // Ignore teardown errors during swap.
+      }
+      this.playerController = null;
+
+      try {
+        this.mazeController?.dispose?.();
+      } catch {
+        // Ignore teardown errors during swap.
+      }
+      this.mazeController = null;
+
+      this._lastAppliedPresentationRig = null;
+      this._playerPresentationMode = null;
+      this._lastAppliedSeparatedHead = null;
+      this._flashlightParentMode = null;
+      this._tpWeaponSocketVisible = null;
+      this._fpWorldArmsHidden = false;
+
+      // 5. Build replacement maze subsystems inside the persistent scene
+      this.mazeSceneData = nextMazeSceneData;
+      const maze = nextMazeSceneData.maze;
+      const builtConfig = this._renderConfig;
+      const nextController = buildMazeScene(
+        this.scene,
+        builtConfig,
+        nextMazeSceneData,
+        { renderer: this.renderer }
+      );
+      this.mazeController = nextController;
+
+      this.playerController = new PlayerController({
+        playerGroup: nextController.playerGroup || null,
+        maze,
+        sceneryState: nextController.elevatorSceneryGroup || null,
+        propColliders: nextController.propColliders || null,
+        rotationMode:
+          this._renderConfig.cameraRig.thirdPersonMode ===
+          THIRD_PERSON_CAMERA_MODES.FREE_LOOK
+            ? PLAYER_ROTATION_MODES.FREE_LOOK
+            : PLAYER_ROTATION_MODES.FOLLOW,
+      });
+
+      const pose = nextController.cameraPose || null;
+      const initialOrientation = nextController.playerOrientation || null;
+      const startYaw = Number.isFinite(initialOrientation?.yaw)
+        ? initialOrientation.yaw
+        : this.playerController.yaw;
+      this._fpBodyYaw = startYaw;
+      this._fpBodyCatchupActive = false;
+
+      // 6. Rebind persistent CameraRig to the new maze & spawn pose
+      if (this.cameraRig && !this.cameraRig.isDisposed) {
+        this.cameraRig.setMaze(maze);
+        this.cameraRig.clearHidingState?.();
+        this.cameraRig.clearArrivalCameraPose?.();
+        this.cameraRig.setShakePitch?.(0);
+        this.cameraRig.setShakeRoll?.(0);
+        const anchor =
+          pose?.playerAnchor ||
+          nextController.playerGroup?.position || { x: 0, y: 0, z: 0 };
+        this.cameraRig.setPlayerAnchor(anchor.x, anchor.y, anchor.z, startYaw);
+        if (pose?.position && pose?.lookAt) {
+          this.cameraRig.setInitialOrbitFromPose(pose.position, pose.lookAt, {
+            usePoseDistance: false,
+            immediate: true,
+          });
+        } else {
+          this.cameraRig.setLookDirection(startYaw, 0);
+          this.cameraRig.snap();
+        }
+      }
+
+      // 7. Re-mount new FP weapon rig onto the persistent camera
+      const fpWeaponRig = nextController.fpWeaponRig;
+      if (fpWeaponRig && !fpWeaponRig.isDisposed && fpWeaponRig.root) {
+        this.camera.add(fpWeaponRig.root);
+        fpWeaponRig.setVisible(false);
+      }
+
+      // 8. Reset gameplay/carryover/snapshot state
+      const nextGp = options?.gameplayState;
+      const initialLocked = Boolean(
+        maze.objectivesEnabled !== false &&
+          Array.isArray(maze.keycards) &&
+          maze.keycards.length > 0
+      );
+      this._gameplayState = {
+        health: Number.isFinite(nextGp?.health)
+          ? nextGp.health
+          : this._gameplayState.health ?? 100,
+        maxHealth: Number.isFinite(nextGp?.maxHealth)
+          ? nextGp.maxHealth
+          : this._gameplayState.maxHealth ?? 100,
+        objectivesEnabled:
+          typeof nextGp?.objectivesEnabled === 'boolean'
+            ? nextGp.objectivesEnabled
+            : maze?.objectivesEnabled !== false,
+        isExitLocked:
+          typeof nextGp?.isExitLocked === 'boolean'
+            ? nextGp.isExitLocked
+            : initialLocked,
+        activeEffects: nextGp?.activeEffects ?? null,
+      };
+
+      if (nextGp && typeof nextGp === 'object') {
+        if (Number.isFinite(nextGp.maxBattery)) {
+          this._maxBattery = resolveMaxBattery(nextGp.maxBattery);
+        }
+        if (Number.isFinite(nextGp.battery)) {
+          this._battery = clampBattery(nextGp.battery, this._maxBattery);
+        }
+        if (typeof nextGp.flashlightActive === 'boolean') {
+          this._flashlightActive = nextGp.flashlightActive && this._battery > 0;
+        }
+        this.syncGameplayState(
+          {
+            ...this._gameplayState,
+            items: nextGp.items !== undefined ? nextGp.items : maze.collectibles?.items || [],
+            keycards:
+              nextGp.keycards !== undefined
+                ? nextGp.keycards
+                : this._gameplayState.objectivesEnabled
+                  ? maze.keycards || []
+                  : [],
+            echoPath: nextGp.echoPath || [],
+            maze,
+            ...(options?.persistenceSnapshot?.weapon
+              ? {}
+              : {
+                  flareAmmo: nextGp.flareAmmo,
+                  maxFlareAmmo: nextGp.maxFlareAmmo,
+                }),
+          },
+          { spawnBursts: false, isReset: true }
+        );
+      } else {
+        this.mazeController.syncCollectibleState?.({
+          maze,
+          items: maze.collectibles?.items || [],
+          keycards: this._gameplayState.objectivesEnabled ? maze.keycards || [] : [],
+          echoPath: [],
+          isExitLocked: this._gameplayState.isExitLocked,
+          spawnBursts: false,
+          isReset: true,
+        });
+      }
+
+      const snapshot = options?.persistenceSnapshot || null;
+      if (snapshot && typeof snapshot === 'object') {
+        this._restorePersistenceSnapshot(snapshot);
+      }
+
+      // 9. Re-sync presentation, shadows, lighting, FOV, and prewarm shaders
+      this._syncPlayerAnchorToCameraRig();
+      this.cameraRig?.update?.(0, { immediate: true });
+      this._syncFlashlightShadowSettings();
+      this.invalidateFlashlightShadow({ resetFirstRender: true });
+      this._applyPresentationAndWeaponSync(0, null);
+      this._applySpotlightLightState(this._elapsedSec);
+      this._syncCameraFov(true);
+      this._prewarmFlashlightResources({ skipRender: this._paused });
+
+      this._appliedVisualSignature = this._buildVisualConfigSignature(builtConfig);
+      this._appliedPresetId = builtConfig.presetId;
+      this._appliedPixelRatioCap = builtConfig.pixelRatioCap;
+      this._lastCompiledShaderSignature =
+        this._buildShaderCompileSignature(builtConfig);
+
+      const initialCell = this.playerController?.getCurrentCell?.();
+      this._lastEmittedCellRow = initialCell ? initialCell.row : -1;
+      this._lastEmittedCellCol = initialCell ? initialCell.col : -1;
+      this._lastEmittedCellKey = initialCell
+        ? `${initialCell.row},${initialCell.col}`
+        : null;
+      this._minimapDirty = true;
+
+      const hasRestoredPlayer = Boolean(snapshot && snapshot.player);
+      if (
+        !this._skipSpawnSequence &&
+        !options?.skipSpawnSequence &&
+        !hasRestoredPlayer &&
+        !this._isGameOver &&
+        !this._hasWon &&
+        maze?.start
+      ) {
+        this.startSpawnSequence({ resetCamera: true, forceNotify: true });
+      } else {
+        this._emitSpawnSequenceChange(true);
+      }
+      this._emitExtractionSequenceChange(true);
+
+      this._publishStaminaHud(true);
+      this._publishFlashlightHud(true, 'setMaze');
+      this._publishWeaponHud(true);
+      this._publishSpecialCameraState(true);
+      this._publishMinimapFrame(true);
+
+      if (this._paused) {
+        this.renderSingleFrame();
+      }
+      return true;
+    } finally {
+      this._isSwappingMaze = false;
+    }
   }
 
   resume() {
@@ -4845,6 +5832,20 @@ export class NativeSceneSession {
 
     releaseSharedPools(this._sharedPoolOwnerToken);
 
+    try {
+      this._elevatorExitSequence?.dispose?.();
+    } catch {
+      // Ignore teardown errors.
+    }
+    this._elevatorExitSequence = null;
+
+    try {
+      this._elevatorExtractionSequence?.dispose?.();
+    } catch {
+      // Ignore teardown errors.
+    }
+    this._elevatorExtractionSequence = null;
+
     this._movementInputSourceRef = null;
     this._hidingInteraction = null;
     this._resetHidingExposureState();
@@ -4901,6 +5902,10 @@ export class NativeSceneSession {
     this._onExitReached = null;
     this._onLockedExitAttempt = null;
     this._onPlayerCellChange = null;
+    this._onSpawnSequenceChange = null;
+    this._onExtractionSequenceChange = null;
+    this._onExtractionComplete = null;
+    this._pendingExtractionCell = null;
     this._initialGameplayStateToSync = null;
     this._onFirstFrame = null;
     this._onContextLost = null;

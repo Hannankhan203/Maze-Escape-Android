@@ -66,10 +66,13 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     renderConfig: renderConfigInput = null,
     mazeSceneData: mazeSceneDataInput = null,
     initialPersistenceSnapshot = null,
+    runId = 0,
     mazeOptions = null,
     movementInputRef: externalMovementInputRef = null,
     isPaused = false,
     isInteractionDisabled = false,
+    skipSpawnSequence = false,
+    skipExtractionSequence = false,
     externalTouchCoordinator = false,
     onLookRegionLayout = null,
     onStaminaChange = null,
@@ -86,6 +89,9 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     onExitReached = null,
     onLockedExitAttempt = null,
     onPlayerCellChange = null,
+    onSpawnSequenceChange = null,
+    onExtractionSequenceChange = null,
+    onExtractionComplete = null,
     onReady = null,
     onMovementBridgeReady = null,
     onContextLost = null,
@@ -137,6 +143,15 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   const layoutSizeRef = useRef({ width: 0, height: 0 });
   const configRef = useRef(resolvedConfig);
   const mazeSceneDataRef = useRef(activeMazeSceneData);
+  const runIdRef = useRef(runId);
+  const initialPersistenceSnapshotRef = useRef(initialPersistenceSnapshot);
+  const builtSceneIdentityRef = useRef({
+    session: null,
+    runId,
+    mazeSceneData: activeMazeSceneData,
+  });
+  const skipSpawnSequenceRef = useRef(Boolean(skipSpawnSequence));
+  const skipExtractionSequenceRef = useRef(Boolean(skipExtractionSequence));
   const effectivePausedRef = useRef(Boolean(isPaused || !isAppActive));
   const interactionBlockedRef = useRef(
     Boolean(isPaused || !isAppActive || isInteractionDisabled)
@@ -163,6 +178,9 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   const onExitReachedRef = useRef(onExitReached);
   const onLockedExitAttemptRef = useRef(onLockedExitAttempt);
   const onPlayerCellChangeRef = useRef(onPlayerCellChange);
+  const onSpawnSequenceChangeRef = useRef(onSpawnSequenceChange);
+  const onExtractionSequenceChangeRef = useRef(onExtractionSequenceChange);
+  const onExtractionCompleteRef = useRef(onExtractionComplete);
   const lookRegionBoundsRef = useRef(null);
   const gestureRef = useRef({
     activeTouchId: null,
@@ -175,6 +193,10 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
 
   configRef.current = resolvedConfig;
   mazeSceneDataRef.current = activeMazeSceneData;
+  runIdRef.current = runId;
+  initialPersistenceSnapshotRef.current = initialPersistenceSnapshot;
+  skipSpawnSequenceRef.current = Boolean(skipSpawnSequence);
+  skipExtractionSequenceRef.current = Boolean(skipExtractionSequence);
   onReadyRef.current = onReady;
   onErrorRef.current = onError;
   onContextLostRef.current = onContextLost;
@@ -194,6 +216,9 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   onExitReachedRef.current = onExitReached;
   onLockedExitAttemptRef.current = onLockedExitAttempt;
   onPlayerCellChangeRef.current = onPlayerCellChange;
+  onSpawnSequenceChangeRef.current = onSpawnSequenceChange;
+  onExtractionSequenceChangeRef.current = onExtractionSequenceChange;
+  onExtractionCompleteRef.current = onExtractionComplete;
 
   const effectivePaused = Boolean(isPaused || !isAppActive);
   const interactionBlocked = Boolean(effectivePaused || isInteractionDisabled);
@@ -618,6 +643,54 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     []
   );
 
+  const isSpawnSequenceActive = useCallback(() => {
+    const activeSession = sessionRef.current;
+    return Boolean(
+      activeSession && !activeSession.isDisposed && activeSession.isSpawnSequenceActive?.()
+    );
+  }, []);
+
+  const isExtractionSequenceActive = useCallback(() => {
+    const activeSession = sessionRef.current;
+    return Boolean(
+      activeSession &&
+        !activeSession.isDisposed &&
+        activeSession.isExtractionSequenceActive?.()
+    );
+  }, []);
+
+  const startSpawnSequence = useCallback((options = {}) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.startSpawnSequence?.(options) ?? false;
+    }
+    return false;
+  }, []);
+
+  const cancelSpawnSequence = useCallback((options = {}) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.cancelSpawnSequence?.(options) ?? false;
+    }
+    return false;
+  }, []);
+
+  const startExtractionSequence = useCallback((options = {}) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.startExtractionSequence?.(options) ?? false;
+    }
+    return false;
+  }, []);
+
+  const cancelExtractionSequence = useCallback((options = {}) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.cancelExtractionSequence?.(options) ?? false;
+    }
+    return false;
+  }, []);
+
   const movementBridge = useMemo(
     () => ({
       setMovementInput,
@@ -660,6 +733,12 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       syncGameplayState,
       syncFlareAmmo,
       triggerEchoPulse,
+      isSpawnSequenceActive,
+      isExtractionSequenceActive,
+      startSpawnSequence,
+      cancelSpawnSequence,
+      startExtractionSequence,
+      cancelExtractionSequence,
       movementInputRef: activeMovementInputRef,
     }),
     [
@@ -702,6 +781,12 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       syncGameplayState,
       syncFlareAmmo,
       triggerEchoPulse,
+      isSpawnSequenceActive,
+      isExtractionSequenceActive,
+      startSpawnSequence,
+      cancelSpawnSequence,
+      startExtractionSequence,
+      cancelExtractionSequence,
       activeMovementInputRef,
     ]
   );
@@ -1013,13 +1098,17 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
         const { width, height } = layoutSizeRef.current;
         const currentConfig = configRef.current;
 
+        const initialRunId = runIdRef.current;
+        const initialSceneData = mazeSceneDataRef.current;
         const session = new NativeSceneSession({
           gl,
-          mazeSceneData: mazeSceneDataRef.current,
+          mazeSceneData: initialSceneData,
           deferSceneBuild: true,
           initialPaused: effectivePausedRef.current,
           initialSnapshot: persistedStateRef.current,
           movementInputRef: movementInputRefHandle.current,
+          skipSpawnSequence: skipSpawnSequenceRef.current,
+          skipExtractionSequence: skipExtractionSequenceRef.current,
           renderConfig: {
             qualityPreset: currentConfig.presetId,
             antialias: currentConfig.renderer.antialias,
@@ -1141,6 +1230,30 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
               onPlayerCellChangeRef.current(cell);
             }
           },
+          onSpawnSequenceChange: (sequenceState) => {
+            if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
+              return;
+            }
+            if (typeof onSpawnSequenceChangeRef.current === 'function') {
+              onSpawnSequenceChangeRef.current(sequenceState);
+            }
+          },
+          onExtractionSequenceChange: (sequenceState) => {
+            if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
+              return;
+            }
+            if (typeof onExtractionSequenceChangeRef.current === 'function') {
+              onExtractionSequenceChangeRef.current(sequenceState);
+            }
+          },
+          onExtractionComplete: (completionState) => {
+            if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
+              return;
+            }
+            if (typeof onExtractionCompleteRef.current === 'function') {
+              onExtractionCompleteRef.current(completionState);
+            }
+          },
           onFirstFrame: () => {
             if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
               return;
@@ -1173,6 +1286,11 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
 
         sessionRef.current = session;
         sessionSyncedGameplayRef.current = null;
+        builtSceneIdentityRef.current = {
+          session,
+          runId: initialRunId,
+          mazeSceneData: initialSceneData,
+        };
 
         const isCancelled = () =>
           !isMountedRef.current ||
@@ -1186,7 +1304,30 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
             if (!initialized || isCancelled()) {
               return;
             }
+            const latestRunId = runIdRef.current;
+            const latestSceneData = mazeSceneDataRef.current;
             if (
+              latestSceneData &&
+              (latestRunId !== builtSceneIdentityRef.current.runId ||
+                latestSceneData !== builtSceneIdentityRef.current.mazeSceneData)
+            ) {
+              const swapped = session.setMaze(latestSceneData, {
+                persistenceSnapshot: initialPersistenceSnapshotRef.current,
+                gameplayState: initialGameplayStateRef.current,
+                skipSpawnSequence: skipSpawnSequenceRef.current,
+                skipExtractionSequence: skipExtractionSequenceRef.current,
+              });
+              if (swapped) {
+                builtSceneIdentityRef.current = {
+                  session,
+                  runId: latestRunId,
+                  mazeSceneData: latestSceneData,
+                };
+                persistedStateRef.current =
+                  initialPersistenceSnapshotRef.current || null;
+                sessionSyncedGameplayRef.current = session;
+              }
+            } else if (
               sessionSyncedGameplayRef.current !== session &&
               initialGameplayStateRef.current &&
               typeof initialGameplayStateRef.current === 'object'
@@ -1227,6 +1368,55 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     },
     [disposeActiveSession, handleContextLost, reportViewportFailure]
   );
+
+  // Swap maze/level non-destructively inside the existing persistent EGL/Three.js session
+  // whenever activeMazeSceneData or runId advances after initial scene build.
+  useEffect(() => {
+    const session = sessionRef.current;
+    if (!session || session.isDisposed || !activeMazeSceneData?.maze) {
+      return;
+    }
+    if (!session.isInitialized?.()) {
+      return;
+    }
+    const lastBuilt = builtSceneIdentityRef.current;
+    if (
+      lastBuilt.session === session &&
+      lastBuilt.runId === runId &&
+      lastBuilt.mazeSceneData === activeMazeSceneData
+    ) {
+      return;
+    }
+
+    resetCameraGesture();
+    resetMovementInput();
+
+    const swapped = session.setMaze(activeMazeSceneData, {
+      persistenceSnapshot: initialPersistenceSnapshotRef.current,
+      gameplayState: initialGameplayStateRef.current,
+      skipSpawnSequence: skipSpawnSequenceRef.current,
+      skipExtractionSequence: skipExtractionSequenceRef.current,
+    });
+
+    if (swapped) {
+      builtSceneIdentityRef.current = {
+        session,
+        runId,
+        mazeSceneData: activeMazeSceneData,
+      };
+      persistedStateRef.current =
+        initialPersistenceSnapshotRef.current || null;
+      sessionSyncedGameplayRef.current = session;
+      setViewportError(null);
+      setIsViewportFrameReady(true);
+      if (effectivePausedRef.current) {
+        session.pause();
+        session.renderSingleFrame?.();
+      } else {
+        session.resume();
+      }
+    }
+  }, [activeMazeSceneData, resetCameraGesture, resetMovementInput, runId]);
 
   const syncViewportLayout = useCallback((width, height) => {
     if (!Number.isFinite(width) || !Number.isFinite(height)) return;
