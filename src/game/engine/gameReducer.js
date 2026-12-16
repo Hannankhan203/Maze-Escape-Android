@@ -39,7 +39,13 @@ import {
   normalizeBaseSeed,
   normalizeLevel,
 } from '../mechanics/levelProgression';
-import { GAME_MODES } from '../../services/cloudSaveService';
+import {
+  GAME_MODES,
+  generateFreshSandboxBaseSeed,
+  isSandboxSession,
+  normalizeSandboxSession,
+  resolveSandboxGenerationContext,
+} from '../sandbox/sandboxSession';
 
 export const INITIAL_SEED = INITIAL_BASE_SEED;
 const MAX_VISUAL_EFFECTS = 8;
@@ -55,17 +61,6 @@ export const LEVEL_TRANSITION_ACTIONS = Object.freeze({
   START_SANDBOX: 'START_SANDBOX',
   RESTORE_CLOUD_SAVE: 'RESTORE_CLOUD_SAVE',
 });
-
-function buildSandboxRuntimePayload(rawConfig = null) {
-  const safeConfig =
-    rawConfig && typeof rawConfig === 'object' ? { ...rawConfig } : {};
-  return {
-    isSandbox: true,
-    gameMode: GAME_MODES.SANDBOX,
-    config: safeConfig,
-    objectivesEnabled: safeConfig.objectivesEnabled !== false,
-  };
-}
 
 export function getNextSeed(currentSeed) {
   return (((currentSeed * 1664525 + 1013904223) >>> 0) % 900000) + 100000;
@@ -83,37 +78,7 @@ function deriveDeterministicNextBaseSeed(previousSeed) {
  * Generates a fresh positive integer base seed outside the reducer bounded in [100000, 999999].
  */
 export function generateFreshBaseSeed(previousBaseSeed = null) {
-  const hasPrev =
-    previousBaseSeed !== null &&
-    previousBaseSeed !== undefined &&
-    previousBaseSeed !== '';
-  const prevNorm = hasPrev ? normalizeBaseSeed(previousBaseSeed) : null;
-
-  const getCryptoRandomInt = (min, max) => {
-    const range = max - min + 1;
-    if (
-      typeof globalThis !== 'undefined' &&
-      globalThis.crypto &&
-      typeof globalThis.crypto.getRandomValues === 'function'
-    ) {
-      try {
-        const buf = new Uint32Array(1);
-        globalThis.crypto.getRandomValues(buf);
-        return min + (buf[0] % range);
-      } catch {
-        // Fallback below
-      }
-    }
-    return min + Math.floor(Math.random() * range);
-  };
-
-  let candidate = getCryptoRandomInt(100000, 999999);
-  if (prevNorm !== null && candidate === prevNorm) {
-    candidate =
-      ((candidate - 100000 + 1 + getCryptoRandomInt(0, 899998)) % 900000) +
-      100000;
-  }
-  return candidate;
+  return generateFreshSandboxBaseSeed(previousBaseSeed);
 }
 
 function synchronizeMazeMetadata(maze, levelConfig, seed, baseSeed) {
@@ -235,6 +200,12 @@ export function createReplayLevelAction(state, options = {}) {
       : {}),
     ...(options?.seed !== undefined ? { seed: options.seed } : {}),
     ...(options?.baseSeed !== undefined ? { baseSeed: options.baseSeed } : {}),
+    ...(options?.sandboxConfig !== undefined
+      ? { sandboxConfig: options.sandboxConfig }
+      : {}),
+    ...(options?.sandboxPayload !== undefined
+      ? { sandboxPayload: options.sandboxPayload }
+      : {}),
     ...(options?.objectivesEnabled !== undefined
       ? { objectivesEnabled: options.objectivesEnabled !== false }
       : {}),
@@ -344,44 +315,35 @@ export function createSetLevelAction(state, level, options = {}) {
 }
 
 export function createStartSandboxAction(sandboxConfig, options = {}) {
-  const payload = buildSandboxRuntimePayload(sandboxConfig);
-  const hasExplicitBaseSeed =
-    options?.baseSeed !== undefined &&
-    options?.baseSeed !== null &&
-    options?.baseSeed !== '';
-  const baseSeed = hasExplicitBaseSeed
-    ? normalizeBaseSeed(options.baseSeed)
-    : payload.config.seed
-      ? normalizeBaseSeed(payload.config.seed)
-      : generateFreshBaseSeed(options?.previousBaseSeed);
-
-  const level = DEFAULT_INITIAL_LEVEL;
-  const levelConfig = getLevelConfig(level, baseSeed, options?.progressionConfig);
-  const objectivesEnabled =
-    options?.objectivesEnabled !== undefined
-      ? options.objectivesEnabled !== false
-      : payload.objectivesEnabled;
-
-  const maze = generateMaze({
-    seed: levelConfig.seed,
-    baseSeed: levelConfig.baseSeed,
-    level,
-    objectivesEnabled,
-    progressionConfig: options?.progressionConfig,
-  });
+  const context = resolveSandboxGenerationContext(sandboxConfig, options);
+  const generatedMaze = generateMaze(context.mazeOptions);
+  const maze = synchronizeMazeMetadata(
+    {
+      ...generatedMaze,
+      isSandbox: true,
+      gameMode: GAME_MODES.SANDBOX,
+      sandboxConfig: context.sandboxConfig,
+    },
+    context.levelConfig,
+    context.seed,
+    context.baseSeed
+  );
 
   return {
     type: LEVEL_TRANSITION_ACTIONS.START_SANDBOX,
-    level,
-    baseSeed: levelConfig.baseSeed,
-    seed: levelConfig.seed,
-    levelConfig,
+    level: context.level,
+    baseSeed: context.baseSeed,
+    seed: context.seed,
+    levelConfig: context.levelConfig,
     maze,
-    objectivesEnabled,
+    objectivesEnabled: context.objectivesEnabled,
+    ...(options?.progressionConfig
+      ? { progressionConfig: options.progressionConfig }
+      : {}),
     isSandbox: true,
     gameMode: GAME_MODES.SANDBOX,
-    sandboxConfig: payload.config,
-    sandboxPayload: payload,
+    sandboxConfig: context.sandboxConfig,
+    sandboxPayload: context.payload,
     maxHealth: Number.isFinite(options?.maxHealth) ? options.maxHealth : 100,
     maxBattery: Number.isFinite(options?.maxBattery) ? options.maxBattery : 100,
   };
@@ -489,26 +451,27 @@ function buildStateFromMaze(maze, seed, eventCounter = 0, config = {}) {
       ? { ...config.completedLevelScores }
       : {};
 
-  const isSandbox = Boolean(
-    config?.isSandbox ||
-      config?.gameMode === GAME_MODES.SANDBOX ||
-      maze?.isSandbox ||
-      maze?.gameMode === GAME_MODES.SANDBOX
-  );
-  const sandboxConfig = isSandbox
-    ? (config?.sandboxConfig ?? maze?.sandboxConfig ?? null)
-    : null;
-  const sandboxPayload = isSandbox
-    ? (config?.sandboxPayload?.isSandbox
-        ? config.sandboxPayload
-        : buildSandboxRuntimePayload(sandboxConfig))
-    : null;
+  const explicitStandard =
+    config?.isSandbox === false || config?.gameMode === GAME_MODES.STANDARD;
+  const isSandbox =
+    !explicitStandard && Boolean(isSandboxSession(config) || isSandboxSession(maze));
+  const sandboxSession = isSandbox
+    ? normalizeSandboxSession(
+        {
+          isSandbox: true,
+          gameMode: GAME_MODES.SANDBOX,
+          sandboxConfig: config?.sandboxConfig ?? maze?.sandboxConfig ?? null,
+          sandboxPayload: config?.sandboxPayload ?? null,
+        },
+        config?.sandboxConfig ?? maze?.sandboxConfig ?? null
+      )
+    : normalizeSandboxSession(null);
 
   return {
-    gameMode: isSandbox ? GAME_MODES.SANDBOX : GAME_MODES.STANDARD,
-    isSandbox,
-    sandboxConfig,
-    sandboxPayload,
+    gameMode: sandboxSession.gameMode,
+    isSandbox: sandboxSession.isSandbox,
+    sandboxConfig: sandboxSession.sandboxConfig,
+    sandboxPayload: sandboxSession.sandboxPayload,
     currentLevel,
     completedLevel: null,
     completedRunId: null,
@@ -674,9 +637,33 @@ export function createInitialGameState(param1, param2 = {}, param3 = {}) {
       DEFAULT_INITIAL_LEVEL
   );
 
+  const isSandbox = Boolean(
+    isSandboxSession(config) || (hasProvidedMaze && isSandboxSession(config.maze))
+  );
+  const sandboxSession = isSandbox
+    ? normalizeSandboxSession(
+        {
+          isSandbox: true,
+          gameMode: GAME_MODES.SANDBOX,
+          sandboxConfig:
+            config.sandboxConfig ??
+            (hasProvidedMaze ? config.maze.sandboxConfig : null),
+          sandboxPayload: config.sandboxPayload ?? null,
+        },
+        config.sandboxConfig ??
+          (hasProvidedMaze ? config.maze.sandboxConfig : null)
+      )
+    : normalizeSandboxSession(null);
+
   const hasExplicitBaseSeed =
     config.baseSeed !== undefined ||
     (hasProvidedMaze && config.maze.baseSeed !== undefined);
+
+  const hasSandboxFixedSeed = Boolean(
+    isSandbox &&
+      sandboxSession.sandboxConfig?.seed !== null &&
+      sandboxSession.sandboxConfig?.seed !== undefined
+  );
 
   const baseSeed = hasExplicitBaseSeed
     ? config.baseSeed !== undefined
@@ -686,7 +673,9 @@ export function createInitialGameState(param1, param2 = {}, param3 = {}) {
       ? typeof seed === 'number' && Number.isFinite(seed)
         ? seed
         : normalizeBaseSeed(seed ?? INITIAL_BASE_SEED)
-      : generateFreshBaseSeed();
+      : hasSandboxFixedSeed
+        ? normalizeBaseSeed(sandboxSession.sandboxConfig.seed)
+        : generateFreshBaseSeed();
 
   let resolvedSeed = hasExplicitSeed ? seed : baseSeed;
   if (config.seed !== undefined) {
@@ -700,6 +689,13 @@ export function createInitialGameState(param1, param2 = {}, param3 = {}) {
     resolvedSeed = getLevelSeed(currentLevel, baseSeed);
   }
 
+  const resolvedObjectivesEnabled =
+    config.objectivesEnabled !== undefined
+      ? config.objectivesEnabled !== false
+      : isSandbox
+        ? sandboxSession.sandboxPayload.objectivesEnabled
+        : true;
+
   const maze = hasProvidedMaze
     ? config.maze
     : generateMaze({
@@ -707,6 +703,10 @@ export function createInitialGameState(param1, param2 = {}, param3 = {}) {
         seed: resolvedSeed,
         baseSeed,
         level: currentLevel,
+        objectivesEnabled: resolvedObjectivesEnabled,
+        ...(isSandbox
+          ? { sandboxConfig: sandboxSession.sandboxConfig }
+          : {}),
         ...(legacyDifficulty ? { difficulty: legacyDifficulty } : {}),
       });
 
@@ -714,6 +714,11 @@ export function createInitialGameState(param1, param2 = {}, param3 = {}) {
     ...config,
     currentLevel,
     baseSeed,
+    objectivesEnabled: resolvedObjectivesEnabled,
+    isSandbox: sandboxSession.isSandbox,
+    gameMode: sandboxSession.gameMode,
+    sandboxConfig: sandboxSession.sandboxConfig,
+    sandboxPayload: sandboxSession.sandboxPayload,
   });
 }
 
@@ -808,8 +813,35 @@ function applyReplayLevelTransition(state, action = {}, options = {}) {
           ? state.baseSeed
           : nextSeed;
 
+  const isSandbox = isSandboxSession(state);
+  const sandboxSession = isSandbox
+    ? normalizeSandboxSession(
+        {
+          isSandbox: true,
+          gameMode: GAME_MODES.SANDBOX,
+          sandboxConfig:
+            action?.sandboxConfig ??
+            state.sandboxConfig ??
+            nextMaze?.sandboxConfig ??
+            null,
+          sandboxPayload: action?.sandboxPayload ?? state.sandboxPayload ?? null,
+        },
+        state.sandboxConfig ?? nextMaze?.sandboxConfig ?? null
+      )
+    : normalizeSandboxSession(null);
+
+  const normalizedNextMaze =
+    isSandbox && nextMaze && !isSandboxSession(nextMaze)
+      ? {
+          ...nextMaze,
+          isSandbox: true,
+          gameMode: GAME_MODES.SANDBOX,
+          sandboxConfig: sandboxSession.sandboxConfig,
+        }
+      : nextMaze;
+
   return buildStateFromMaze(
-    nextMaze,
+    normalizedNextMaze,
     nextSeed,
     (state.eventCounter || 0) + 1,
     {
@@ -833,18 +865,16 @@ function applyReplayLevelTransition(state, action = {}, options = {}) {
       cumulativeScore: levelBaseCumulativeScore,
       completedLevelScores: nextCompletedScores,
       runId: (state.runId || 1) + 1,
-      isSandbox: Boolean(state.isSandbox),
-      gameMode: state.isSandbox ? GAME_MODES.SANDBOX : GAME_MODES.STANDARD,
-      sandboxConfig: state.isSandbox
-        ? (state.sandboxConfig ?? nextMaze?.sandboxConfig ?? null)
-        : null,
-      sandboxPayload: state.isSandbox ? (state.sandboxPayload ?? null) : null,
+      isSandbox: sandboxSession.isSandbox,
+      gameMode: sandboxSession.gameMode,
+      sandboxConfig: sandboxSession.sandboxConfig,
+      sandboxPayload: sandboxSession.sandboxPayload,
     }
   );
 }
 
 function applyAdvanceLevelTransition(state, action = {}) {
-  if (state?.isSandbox) {
+  if (isSandboxSession(state)) {
     return state;
   }
   if (action?.requireVictory && !state?.hasWon) {
@@ -924,7 +954,7 @@ function applyAdvanceLevelTransition(state, action = {}) {
 }
 
 function applySetLevelTransition(state, action = {}) {
-  if (state?.isSandbox) {
+  if (isSandboxSession(state)) {
     return state;
   }
   const targetLevel = normalizeLevel(action?.level ?? state?.currentLevel);
@@ -1060,63 +1090,54 @@ function applyNewGameTransition(state, action = {}) {
 }
 
 function applyStartSandboxTransition(state, action = {}) {
-  const payload = action?.sandboxPayload?.isSandbox
+  const rawSource = action?.sandboxPayload?.isSandbox
     ? action.sandboxPayload
-    : buildSandboxRuntimePayload(
-        action?.sandboxConfig ?? action?.maze?.sandboxConfig
-      );
-  const targetLevel = DEFAULT_INITIAL_LEVEL;
-  const hasExplicitBaseSeed =
-    action?.baseSeed !== undefined &&
-    action?.baseSeed !== null &&
-    action?.baseSeed !== '';
-  const baseSeed = hasExplicitBaseSeed
-    ? normalizeBaseSeed(action.baseSeed)
-    : payload.config.seed
-      ? normalizeBaseSeed(payload.config.seed)
-      : generateFreshBaseSeed(state?.baseSeed ?? state?.seed);
+    : (action?.sandboxConfig ?? action?.maze?.sandboxConfig ?? null);
+  const context = resolveSandboxGenerationContext(rawSource, {
+    baseSeed: action?.baseSeed,
+    seed: action?.seed,
+    previousBaseSeed: state?.baseSeed ?? state?.seed,
+    objectivesEnabled: action?.objectivesEnabled,
+    progressionConfig: action?.progressionConfig,
+  });
 
-  const levelConfig = getLevelConfig(
-    targetLevel,
-    baseSeed,
-    action?.progressionConfig
+  const canReuseActionMaze =
+    isMatchingPrebuiltMaze(action?.maze, context.levelConfig, context.seed) &&
+    isSandboxSession(action?.maze);
+  const rawMaze = canReuseActionMaze
+    ? action.maze
+    : generateMaze(context.mazeOptions);
+  const synchronized = synchronizeMazeMetadata(
+    rawMaze,
+    context.levelConfig,
+    context.seed,
+    context.baseSeed
   );
-  const levelSeed = levelConfig.seed;
-  const objectivesEnabled =
-    action?.objectivesEnabled !== undefined
-      ? action.objectivesEnabled !== false
-      : payload.objectivesEnabled;
-
   const maze =
-    isMatchingPrebuiltMaze(action?.maze, levelConfig, levelSeed) &&
-    action?.maze?.isSandbox
-      ? synchronizeMazeMetadata(action.maze, levelConfig, levelSeed, baseSeed)
-      : synchronizeMazeMetadata(
-          generateMaze({
-            seed: levelSeed,
-            baseSeed,
-            level: targetLevel,
-            objectivesEnabled,
-            progressionConfig: action?.progressionConfig,
-          }),
-          levelConfig,
-          levelSeed,
-          baseSeed
-        );
+    synchronized.isSandbox === true &&
+    synchronized.gameMode === GAME_MODES.SANDBOX &&
+    synchronized.sandboxConfig
+      ? synchronized
+      : {
+          ...synchronized,
+          isSandbox: true,
+          gameMode: GAME_MODES.SANDBOX,
+          sandboxConfig: context.sandboxConfig,
+        };
 
   const { flareAmmo, maxFlareAmmo, chamberLoaded } =
     resolveInitialFlareState(action);
 
-  return buildStateFromMaze(maze, levelSeed, (state?.eventCounter || 0) + 1, {
-    currentLevel: targetLevel,
+  return buildStateFromMaze(maze, context.seed, (state?.eventCounter || 0) + 1, {
+    currentLevel: context.level,
     levelsCompleted: 0,
-    highestLevelReached: targetLevel,
-    baseSeed,
-    objectivesEnabled,
+    highestLevelReached: context.level,
+    baseSeed: context.baseSeed,
+    objectivesEnabled: context.objectivesEnabled,
     isSandbox: true,
     gameMode: GAME_MODES.SANDBOX,
-    sandboxConfig: payload.config,
-    sandboxPayload: payload,
+    sandboxConfig: context.sandboxConfig,
+    sandboxPayload: context.payload,
     maxHealth: action?.maxHealth ?? 100,
     maxBattery: action?.maxBattery ?? 100,
     flareAmmo,
