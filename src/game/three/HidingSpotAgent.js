@@ -21,14 +21,11 @@ import {
 /**
  * Shared runtime instance wrapper for an individual hiding spot in THE ABYSS Android.
  *
- * P02 Foundation Scope:
- * - Wraps the canonical `createHidingSpotRecord` data model (static archetype
- *   metadata, spawn record, spatial bounds/anchors, collision metadata, and
- *   mutable runtime lifecycle state) for all 8 hiding-spot archetypes.
- * - Intentionally constructs zero 3D geometry or placeholder meshes (`mesh = null`
- *   unless explicitly supplied in P04+ via `meshFactory` / `attachSceneObject`).
- * - Tracks instance-owned resources strictly separated from shared pools via
- *   `isSharedResource` so disposal never corrupts shared pooled textures/materials.
+ * Wraps the canonical `createHidingSpotRecord` data model (static archetype
+ * metadata, spawn record, spatial bounds/anchors, collision metadata, and
+ * mutable runtime lifecycle state) for all 8 hiding-spot archetypes, exposes P07
+ * door/latch/curtain/cutaway hooks, and tracks instance-owned resources strictly
+ * separated from shared pools via `isSharedResource`.
  */
 export class HidingSpotAgent {
   constructor(spec = {}, maze = null, options = {}) {
@@ -350,6 +347,32 @@ export class HidingSpotAgent {
     };
   }
 
+  _buildVisualPayload(reducedMotion = false) {
+    return {
+      openProgress: this._openProgress,
+      latchProgress: this._latchProgress,
+      occupied: this.isOccupied,
+      warning: this.warning,
+      compromised: this.compromised,
+      swayPhase: this._swayPhase,
+      swayAmp: this._swayAmp,
+      flywheelAngle: this._flywheelAngle,
+      reducedMotion: Boolean(reducedMotion),
+      doorCutawayOpacity: this._doorCutawayOpacity,
+      curtainSweepRight: this._externalCurtainState?.sweepRight ?? null,
+      curtainSweepLeft: this._externalCurtainState?.sweepLeft ?? null,
+      curtainForwardPush: this._externalCurtainState?.forwardPush ?? null,
+      curtainPendulum: this._externalCurtainState?.pendulum ?? 0,
+      curtainCutawayOpacity: this._curtainCutawayOpacity,
+    };
+  }
+
+  _pushVisualState(reducedMotion = false) {
+    if (this._visualUpdater && this.mesh) {
+      this._visualUpdater(this.mesh, this._buildVisualPayload(reducedMotion));
+    }
+  }
+
   setExternalDoorOpenProgress(progress) {
     if (this.isDisposed) return this._openProgress;
     if (progress === null || progress === undefined) {
@@ -386,19 +409,7 @@ export class HidingSpotAgent {
     }
 
     this._syncRuntimeSnapshot();
-    if (this._visualUpdater && this.mesh) {
-      this._visualUpdater(this.mesh, {
-        openProgress: this._openProgress,
-        latchProgress: this._latchProgress,
-        occupied: this.isOccupied,
-        warning: this.warning,
-        compromised: this.compromised,
-        swayPhase: this._swayPhase,
-        swayAmp: this._swayAmp,
-        flywheelAngle: this._flywheelAngle,
-        doorCutawayOpacity: this._doorCutawayOpacity,
-      });
-    }
+    this._pushVisualState();
     return this._openProgress;
   }
 
@@ -410,29 +421,56 @@ export class HidingSpotAgent {
     return this._openProgress;
   }
 
+  setExternalLatchProgress(progress) {
+    if (this.isDisposed || this.type !== HIDING_SPOT_TYPES.MACHINERY_HIDING) {
+      return false;
+    }
+    if (progress === null || progress === undefined) {
+      this._externalLatchOverride = null;
+      this._latchProgress = 0;
+      this._syncRuntimeSnapshot();
+      this._pushVisualState();
+      return true;
+    }
+    const numeric = Number(progress);
+    const clamped = Number.isFinite(numeric)
+      ? Math.max(0, Math.min(1, numeric))
+      : 0;
+    const prev = this._latchProgress;
+    const wasNull = this._externalLatchOverride === null;
+    this._externalLatchOverride = clamped;
+    this._latchProgress = clamped;
+    if ((wasNull || prev < 0.25) && clamped >= 0.25) {
+      this._emitAudioEvent('latch_open', {
+        latchProgress: clamped,
+        soundRange: 2.8,
+      });
+    } else if (prev >= 0.25 && clamped < 0.15) {
+      this._emitAudioEvent('latch_close', {
+        latchProgress: clamped,
+        soundRange: 2.8,
+      });
+    }
+    this._syncRuntimeSnapshot();
+    this._pushVisualState();
+    return true;
+  }
+
+  getLatchProgress() {
+    return this._latchProgress;
+  }
+
   setDoorCutawayOpacity(opacity = 1) {
     if (this.isDisposed) return this._doorCutawayOpacity;
     const clamped = Number.isFinite(opacity)
-      ? Math.max(0.12, Math.min(1, opacity))
+      ? Math.max(0.18, Math.min(1, opacity))
       : 1;
     if (Math.abs(this._doorCutawayOpacity - clamped) < 1e-4) {
       return this._doorCutawayOpacity;
     }
     this._doorCutawayOpacity = clamped;
     this._syncRuntimeSnapshot();
-    if (this._visualUpdater && this.mesh) {
-      this._visualUpdater(this.mesh, {
-        openProgress: this._openProgress,
-        latchProgress: this._latchProgress,
-        occupied: this.isOccupied,
-        warning: this.warning,
-        compromised: this.compromised,
-        swayPhase: this._swayPhase,
-        swayAmp: this._swayAmp,
-        flywheelAngle: this._flywheelAngle,
-        doorCutawayOpacity: this._doorCutawayOpacity,
-      });
-    }
+    this._pushVisualState();
     return this._doorCutawayOpacity;
   }
 
@@ -440,33 +478,84 @@ export class HidingSpotAgent {
     return this._doorCutawayOpacity;
   }
 
+  setExternalCurtainState(state = null) {
+    if (
+      this.isDisposed ||
+      (this.type !== HIDING_SPOT_TYPES.PIPE_CRAWLSPACE &&
+        this.type !== HIDING_SPOT_TYPES.HEAVY_INDUSTRIAL_CURTAINS)
+    ) {
+      return false;
+    }
+    if (!state) {
+      this._externalCurtainState = null;
+      this._doorPulseTimer = 0;
+      this._swayAmp = 0;
+      this._openProgress = 0;
+      this._syncRuntimeSnapshot();
+      this._pushVisualState();
+      return true;
+    }
+    this._externalCurtainState = {
+      sweepRight: Number.isFinite(state.sweepRight) ? state.sweepRight : 0,
+      sweepLeft: Number.isFinite(state.sweepLeft) ? state.sweepLeft : 0,
+      forwardPush: Number.isFinite(state.forwardPush) ? state.forwardPush : 0,
+      pendulum: Number.isFinite(state.pendulum) ? state.pendulum : 0,
+    };
+    const maxPush = Math.max(
+      0,
+      this._externalCurtainState.forwardPush,
+      Math.abs(this._externalCurtainState.sweepRight) * 0.7,
+      Math.abs(this._externalCurtainState.sweepLeft) * 0.7
+    );
+    this._openProgress = Math.max(0, Math.min(1, maxPush));
+    this._doorPulseTimer = 0;
+    this._syncRuntimeSnapshot();
+    this._pushVisualState();
+    return true;
+  }
+
+  setCurtainCutawayOpacity(opacity = 1) {
+    if (
+      this.isDisposed ||
+      (this.type !== HIDING_SPOT_TYPES.PIPE_CRAWLSPACE &&
+        this.type !== HIDING_SPOT_TYPES.HEAVY_INDUSTRIAL_CURTAINS)
+    ) {
+      return false;
+    }
+    const clamped = Number.isFinite(opacity)
+      ? Math.max(0.18, Math.min(1, opacity))
+      : 1;
+    if (Math.abs(this._curtainCutawayOpacity - clamped) < 1e-4) {
+      return true;
+    }
+    this._curtainCutawayOpacity = clamped;
+    this._syncRuntimeSnapshot();
+    this._pushVisualState();
+    return true;
+  }
+
+  getCurtainCutawayOpacity() {
+    return this._curtainCutawayOpacity;
+  }
+
   cancelDoorAnimation({ snapClosed = false } = {}) {
     if (this.isDisposed) return;
     this._externalDoorOpenOverride = null;
     this._externalLatchOverride = null;
+    this._externalCurtainState = null;
     this._doorPulseTimer = 0;
     this._doorCutawayOpacity = 1;
+    this._curtainCutawayOpacity = 1;
     if (snapClosed) {
       this._openProgress = 0;
       this._latchProgress = 0;
+      this._swayAmp = 0;
     }
     if (!this.isOccupied && this._colliderSuppressed) {
       this.setCollidersSuppressed(false);
     }
     this._syncRuntimeSnapshot();
-    if (this._visualUpdater && this.mesh) {
-      this._visualUpdater(this.mesh, {
-        openProgress: this._openProgress,
-        latchProgress: this._latchProgress,
-        occupied: this.isOccupied,
-        warning: this.warning,
-        compromised: this.compromised,
-        swayPhase: this._swayPhase,
-        swayAmp: this._swayAmp,
-        flywheelAngle: this._flywheelAngle,
-        doorCutawayOpacity: this._doorCutawayOpacity,
-      });
-    }
+    this._pushVisualState();
   }
 
   getInteractableDescriptor() {
@@ -633,6 +722,7 @@ export class HidingSpotAgent {
     this._doorPulseTimer = 0.7;
     this._swayAmp = 1.15;
     this._doorCutawayOpacity = 1;
+    this._curtainCutawayOpacity = 1;
     this._colliderSuppressed = false;
     this._colliderVersion += 1;
     this._syncRuntimeSnapshot();
@@ -685,22 +775,7 @@ export class HidingSpotAgent {
     this._swayAmp = 0;
     this._colliderVersion += 1;
     this._syncRuntimeSnapshot();
-
-    if (this._visualUpdater && this.mesh) {
-      this._visualUpdater(this.mesh, {
-        openProgress: 0,
-        latchProgress: 0,
-        occupied: false,
-        warning: false,
-        compromised: false,
-        doorCutawayOpacity: 1,
-        curtainSweepRight: 0,
-        curtainSweepLeft: 0,
-        curtainForwardPush: 0,
-        curtainPendulum: 0,
-        curtainCutawayOpacity: 1,
-      });
-    }
+    this._pushVisualState();
   }
 
   syncQuality(qualityPreset = DEFAULT_RENDER_QUALITY_PRESET) {
@@ -711,19 +786,7 @@ export class HidingSpotAgent {
     let synced = false;
     if (this._qualitySyncer && this.mesh) {
       synced = Boolean(this._qualitySyncer(this.mesh, nextPreset, this));
-      if (this._visualUpdater) {
-        this._visualUpdater(this.mesh, {
-          openProgress: this._openProgress,
-          latchProgress: this._latchProgress,
-          occupied: this.isOccupied,
-          warning: this.warning,
-          compromised: this.compromised,
-          swayPhase: this._swayPhase,
-          swayAmp: this._swayAmp,
-          flywheelAngle: this._flywheelAngle,
-          doorCutawayOpacity: this._doorCutawayOpacity,
-        });
-      }
+      this._pushVisualState();
     }
     return synced;
   }
@@ -754,15 +817,53 @@ export class HidingSpotAgent {
     this._flywheelAngle = (this._flywheelAngle + delta * 3.8) % (Math.PI * 2);
 
     const alpha = 1 - Math.exp(-speedRate * delta);
+
+    if (this.type === HIDING_SPOT_TYPES.MACHINERY_HIDING) {
+      if (Number.isFinite(this._externalLatchOverride)) {
+        this._latchProgress = Math.max(
+          0,
+          Math.min(1, this._externalLatchOverride)
+        );
+      } else {
+        const targetLatch = this._doorPulseTimer > 0 ? 0.85 : 0;
+        this._latchProgress += (targetLatch - this._latchProgress) * alpha;
+        if (targetLatch === 0 && this._latchProgress < 1e-4) {
+          this._latchProgress = 0;
+        }
+      }
+    }
+
     const hasDoorOverride = Number.isFinite(this._externalDoorOpenOverride);
-    const targetOpen = hasDoorOverride
-      ? Math.max(0, Math.min(1, this._externalDoorOpenOverride))
-      : this._doorPulseTimer > 0
-        ? 0.85
-        : 0;
+    const hasCurtainOverride =
+      (this.type === HIDING_SPOT_TYPES.PIPE_CRAWLSPACE ||
+        this.type === HIDING_SPOT_TYPES.HEAVY_INDUSTRIAL_CURTAINS) &&
+      Boolean(this._externalCurtainState);
+
     if (hasDoorOverride) {
-      this._openProgress = targetOpen;
+      this._openProgress = Math.max(
+        0,
+        Math.min(1, this._externalDoorOpenOverride)
+      );
+    } else if (hasCurtainOverride) {
+      this._openProgress = Math.max(
+        0,
+        Math.min(
+          1,
+          Math.max(
+            this._externalCurtainState.forwardPush,
+            Math.abs(this._externalCurtainState.sweepRight) * 0.7,
+            Math.abs(this._externalCurtainState.sweepLeft) * 0.7
+          )
+        )
+      );
     } else {
+      const targetOpen =
+        this._doorPulseTimer > 0
+          ? 0.85
+          : this.isOccupied &&
+              this.type === HIDING_SPOT_TYPES.HEAVY_INDUSTRIAL_CURTAINS
+            ? 0.14
+            : 0;
       this._openProgress += (targetOpen - this._openProgress) * alpha;
       if (targetOpen === 0 && this._openProgress < 1e-4) {
         this._openProgress = 0;
@@ -827,7 +928,7 @@ export class HidingSpotAgent {
 
     this._syncRuntimeSnapshot();
 
-    const playerPos = context?.playerPosition || null;
+    const playerPos = context?.playerPosition || context?.playerWorldPos || null;
     const isFarIdle = Boolean(
       playerPos &&
         Math.hypot(
@@ -837,26 +938,19 @@ export class HidingSpotAgent {
         !this.isOccupied &&
         this._doorPulseTimer <= 0 &&
         Math.abs(this._openProgress) < 1e-3 &&
+        Math.abs(this._latchProgress) < 1e-3 &&
         this._swayAmp <= 1e-4 &&
         this._externalDoorOpenOverride === null &&
+        this._externalLatchOverride === null &&
+        this._externalCurtainState === null &&
         Math.abs(this._doorCutawayOpacity - 1) < 1e-3 &&
+        Math.abs(this._curtainCutawayOpacity - 1) < 1e-3 &&
         !this.warning &&
         !this.compromised
     );
 
-    if (this._visualUpdater && this.mesh && !isFarIdle) {
-      this._visualUpdater(this.mesh, {
-        openProgress: this._openProgress,
-        latchProgress: this._latchProgress,
-        occupied: this.isOccupied,
-        warning: this.warning,
-        compromised: this.compromised,
-        swayPhase: this._swayPhase,
-        swayAmp: this._swayAmp,
-        flywheelAngle: this._flywheelAngle,
-        reducedMotion,
-        doorCutawayOpacity: this._doorCutawayOpacity,
-      });
+    if (!isFarIdle) {
+      this._pushVisualState(reducedMotion);
     }
 
     return { ejectRequired, warningEntered };

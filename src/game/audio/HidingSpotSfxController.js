@@ -5,11 +5,11 @@
  * `expo-audio` (with Web Audio fallback for web preview), following the same
  * zero-external-asset architecture used by `EnvironmentalFurnitureSfxController`.
  *
- * P03/10 Scope:
- * - Procedural mechanical cues for `metal_cupboard` (latch/hinge open, door
- *   shut, forced burst eject, stale-air rattle) and `elevated_platform` (steel
- *   grab-bar mount clank, drop dismount thud, grating groan, grip slip eject),
- *   plus generic `hide_denied` cue and subtitle helpers.
+ * P03–P04 Scope:
+ * - Procedural mechanical cues for `metal_cupboard`, `elevated_platform`,
+ *   `pipe_crawlspace` (vinyl/canvas curtain rustle, track ring clink, pressurized
+ *   steam hiss), and `machinery_hiding` (cam-latch click, armored door swing/slam,
+ *   compressor steam vent & turbine knock), plus `hide_denied` and subtitle helpers.
  */
 
 import { Platform } from 'react-native';
@@ -277,6 +277,209 @@ export const HIDING_CUE_SPECS = Object.freeze({
         deterministicNoise(i, 97) * 0.1) *
       expEnv(t, 0.025, 8.5),
   },
+  crawlspace_enter: {
+    duration: 0.34,
+    gainScale: 0.5,
+    render: (t, i) => {
+      const vinylRustle =
+        deterministicNoise(i, 111) *
+        (0.28 + 0.14 * Math.sin(2 * Math.PI * 18 * t)) *
+        expEnv(t, 0.02, 7.5);
+      const trackRing =
+        (Math.sin(2 * Math.PI * 1240 * t) * 0.12 +
+          Math.sin(2 * Math.PI * 1860 * t) * 0.08) *
+        expEnv(t, 0.002, 26);
+      const padT = t - 0.12;
+      const matDrop =
+        padT > 0
+          ? (Math.sin(2 * Math.PI * (108 - padT * 120) * padT) * 0.38 +
+              deterministicNoise(i, 117) * 0.16) *
+            expEnv(padT, 0.005, 16)
+          : 0;
+      return vinylRustle + trackRing + matDrop;
+    },
+  },
+  crawlspace_exit: {
+    duration: 0.32,
+    gainScale: 0.48,
+    render: (t, i) => {
+      const stripSweep =
+        deterministicNoise(i, 127) *
+        (0.26 + 0.16 * Math.sin(2 * Math.PI * 22 * t)) *
+        expEnv(t, 0.015, 8.2);
+      const ringClink =
+        (Math.sin(2 * Math.PI * 1420 * t) * 0.15 +
+          Math.sin(2 * Math.PI * 2140 * t) * 0.1) *
+        expEnv(t, 0.002, 22);
+      const stepT = t - 0.14;
+      const footStep =
+        stepT > 0
+          ? Math.sin(2 * Math.PI * (125 - stepT * 140) * stepT) *
+            0.34 *
+            expEnv(stepT, 0.003, 18)
+          : 0;
+      return stripSweep + ringClink + footStep;
+    },
+  },
+  crawlspace_forced_exit: {
+    duration: 0.42,
+    gainScale: 0.66,
+    render: (t, i) => {
+      const steamHiss =
+        deterministicNoise(i, 131) * 0.46 * expEnv(t, 0.004, 6.2);
+      const valvePing =
+        (Math.sin(2 * Math.PI * 1680 * t) * 0.24 +
+          Math.sin(2 * Math.PI * 2380 * t) * 0.14) *
+        expEnv(t, 0.002, 18);
+      const pipeThump =
+        Math.sin(2 * Math.PI * (190 - t * 210) * t) *
+        0.5 *
+        expEnv(t, 0.003, 12);
+      return steamHiss + valvePing + pipeThump;
+    },
+  },
+  crawlspace_warning: {
+    duration: 0.3,
+    gainScale: 0.36,
+    render: (t, i) =>
+      (deterministicNoise(i, 139) * 0.26 +
+        Math.sin(2 * Math.PI * 142 * t) * 0.22 +
+        Math.sin(2 * Math.PI * 680 * t) * 0.1) *
+      expEnv(t, 0.025, 8.0),
+  },
+  machinery_latch_open: {
+    duration: 0.18,
+    gainScale: 0.44,
+    render: (t, i) =>
+      (Math.sin(2 * Math.PI * 1040 * t) * 0.3 +
+        Math.sin(2 * Math.PI * 1580 * t) * 0.16 +
+        deterministicNoise(i, 149) * 0.24) *
+      expEnv(t, 0.002, 30),
+  },
+  machinery_latch_close: {
+    duration: 0.16,
+    gainScale: 0.46,
+    render: (t, i) =>
+      (Math.sin(2 * Math.PI * 820 * t) * 0.32 +
+        Math.sin(2 * Math.PI * 1340 * t) * 0.18 +
+        deterministicNoise(i, 151) * 0.24) *
+      expEnv(t, 0.002, 34),
+  },
+  machinery_door_open: {
+    duration: 0.34,
+    gainScale: 0.48,
+    render: (t, i) => {
+      const cam =
+        (Math.sin(2 * Math.PI * 960 * t) * 0.26 +
+          deterministicNoise(i, 157) * 0.2) *
+        expEnv(t, 0.002, 32);
+      const swingT = t - 0.035;
+      const f = 340 + Math.sin(swingT * 14) * 38 - swingT * 90;
+      const hinge =
+        swingT > 0
+          ? (Math.sin(2 * Math.PI * f * swingT) * 0.3 +
+              Math.sin(2 * Math.PI * (f * 1.54) * swingT) * 0.14) *
+            expEnv(swingT, 0.02, 7.8)
+          : 0;
+      return cam + hinge;
+    },
+  },
+  machinery_door_close: {
+    duration: 0.28,
+    gainScale: 0.56,
+    render: (t, i) => {
+      const plateSlam =
+        Math.sin(2 * Math.PI * (135 - t * 155) * t) *
+        0.56 *
+        expEnv(t, 0.003, 17);
+      const shellRing =
+        (Math.sin(2 * Math.PI * 310 * t) * 0.24 +
+          Math.sin(2 * Math.PI * 620 * t) * 0.15) *
+        expEnv(t, 0.002, 15);
+      const latchT = t - 0.045;
+      const latchSnap =
+        latchT > 0
+          ? (Math.sin(2 * Math.PI * 1080 * latchT) * 0.24 +
+              deterministicNoise(i, 163) * 0.2) *
+            expEnv(latchT, 0.001, 38)
+          : 0;
+      return plateSlam + shellRing + latchSnap;
+    },
+  },
+  machinery_enter: {
+    duration: 0.38,
+    gainScale: 0.56,
+    render: (t, i) => {
+      const skidStep =
+        (Math.sin(2 * Math.PI * 175 * t) * 0.26 +
+          deterministicNoise(i, 167) * 0.18) *
+        expEnv(t, 0.006, 14);
+      const shutT = t - 0.11;
+      const doorShut =
+        shutT > 0
+          ? (Math.sin(2 * Math.PI * (142 - shutT * 145) * shutT) * 0.54 +
+              Math.sin(2 * Math.PI * 410 * shutT) * 0.22 +
+              deterministicNoise(i, 173) * 0.2) *
+            expEnv(shutT, 0.003, 14)
+          : 0;
+      const latchT = t - 0.18;
+      const latchLock =
+        latchT > 0
+          ? Math.sin(2 * Math.PI * 1140 * latchT) *
+            0.22 *
+            expEnv(latchT, 0.001, 40)
+          : 0;
+      return skidStep + doorShut + latchLock;
+    },
+  },
+  machinery_exit: {
+    duration: 0.36,
+    gainScale: 0.52,
+    render: (t, i) => {
+      const unlatch =
+        (Math.sin(2 * Math.PI * 990 * t) * 0.26 +
+          deterministicNoise(i, 179) * 0.2) *
+        expEnv(t, 0.002, 28);
+      const hingeT = t - 0.04;
+      const f = 320 + Math.sin(hingeT * 17) * 34;
+      const groan =
+        hingeT > 0
+          ? (Math.sin(2 * Math.PI * f * hingeT) * 0.32 +
+              Math.sin(2 * Math.PI * (f * 1.48) * hingeT) * 0.16) *
+            expEnv(hingeT, 0.02, 8.2)
+          : 0;
+      return unlatch + groan;
+    },
+  },
+  machinery_forced_exit: {
+    duration: 0.44,
+    gainScale: 0.68,
+    render: (t, i) => {
+      const steamBurst =
+        deterministicNoise(i, 181) * 0.48 * expEnv(t, 0.003, 7.2);
+      const doorSlam =
+        (Math.sin(2 * Math.PI * (195 - t * 230) * t) * 0.64 +
+          Math.sin(2 * Math.PI * 420 * t) * 0.26) *
+        expEnv(t, 0.002, 12);
+      const rattleT = t - 0.14;
+      const turbineRattle =
+        rattleT > 0
+          ? (Math.sin(2 * Math.PI * 265 * rattleT) * 0.22 +
+              deterministicNoise(i, 191) * 0.2) *
+            expEnv(rattleT, 0.005, 13)
+          : 0;
+      return steamBurst + doorSlam + turbineRattle;
+    },
+  },
+  machinery_warning: {
+    duration: 0.32,
+    gainScale: 0.38,
+    render: (t, i) =>
+      (Math.sin(2 * Math.PI * 132 * t) * 0.34 +
+        Math.sin(2 * Math.PI * 284 * t) * 0.18 +
+        deterministicNoise(i, 197) * 0.16) *
+      expEnv(t, 0.02, 9.2),
+  },
   hide_denied: {
     duration: 0.2,
     gainScale: 0.46,
@@ -309,6 +512,24 @@ export function resolveHidingCueKey(event = {}) {
     if (action === 'exit') return 'platform_dismount';
     if (action === 'forced_exit') return 'platform_forced_exit';
     if (action === 'warning') return 'platform_warning';
+  }
+
+  if (spotType === HIDING_SPOT_TYPES.PIPE_CRAWLSPACE) {
+    if (action === 'enter') return 'crawlspace_enter';
+    if (action === 'exit') return 'crawlspace_exit';
+    if (action === 'forced_exit') return 'crawlspace_forced_exit';
+    if (action === 'warning') return 'crawlspace_warning';
+  }
+
+  if (spotType === HIDING_SPOT_TYPES.MACHINERY_HIDING) {
+    if (action === 'latch_open') return 'machinery_latch_open';
+    if (action === 'latch_close') return 'machinery_latch_close';
+    if (action === 'door_open') return 'machinery_door_open';
+    if (action === 'door_close') return 'machinery_door_close';
+    if (action === 'enter') return 'machinery_enter';
+    if (action === 'exit') return 'machinery_exit';
+    if (action === 'forced_exit') return 'machinery_forced_exit';
+    if (action === 'warning') return 'machinery_warning';
   }
 
   return null;

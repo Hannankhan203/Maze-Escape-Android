@@ -34,6 +34,8 @@ export const SUPPORTED_HIDING_SPOT_MESH_TYPES = Object.freeze(
   new Set([
     HIDING_SPOT_TYPES.METAL_CUPBOARD,
     HIDING_SPOT_TYPES.ELEVATED_PLATFORM,
+    HIDING_SPOT_TYPES.PIPE_CRAWLSPACE,
+    HIDING_SPOT_TYPES.MACHINERY_HIDING,
   ])
 );
 
@@ -41,6 +43,12 @@ const NO_SHADOW_PART_PREFIXES = [
   'hiding-indicator',
   'pit-floor',
   'crawl-floor-mat',
+  'crawl-flange-',
+  'crawl-pressure-gauge',
+  'crawl-curtain-bracket-',
+  'crawl-curtain-ring-',
+  'crawl-flap-stripe',
+  'crawl-curtain-weight-',
   'locker-interior-liner',
   'locker-louver-top-',
   'locker-stencil-plate',
@@ -60,6 +68,13 @@ const NO_SHADOW_PART_PREFIXES = [
   'platform-wall-flange-',
   'platform-under-rib-',
   'platform-bolt-',
+  'machinery-fin-',
+  'machinery-flywheel-spoke-',
+  'machinery-door-louver-',
+  'machinery-door-hinge-',
+  'machinery-latch-escutcheon',
+  'machinery-panel-latch',
+  'machinery-door-interior-handle',
 ];
 
 function isNonSilhouetteShadowDetail(name) {
@@ -697,9 +712,560 @@ function buildElevatedPlatform(root, userData, qualityPreset) {
   ];
 }
 
+/**
+ * Archetype 3: Pipe Crawlspace (`pipe_crawlspace`)
+ * Heavy overhead industrial conduits supported by steel stanchion frames over a
+ * recessed rubberized crawl mat (`clear width 1.34m`, lowest pipe underside `1.13m`),
+ * fronted by 6 articulated alternating vinyl/canvas strip curtains on a brass-ring
+ * track with per-instance cutaway materials.
+ */
+function buildPipeCrawlspace(root, userData, qualityPreset) {
+  const pipeMat = getPooledHidingMaterial(
+    'metal',
+    HIDING_SPOT_PALETTE.rustedIron,
+    0.74,
+    0.58,
+    { qualityPreset, family: 'rustedIron', bumpScale: 0.016 }
+  );
+  const shroudMat = getPooledHidingMaterial(
+    'metal',
+    HIDING_SPOT_PALETTE.darkSteel,
+    0.7,
+    0.62,
+    { qualityPreset, family: 'structuralIron', bumpScale: 0.014 }
+  );
+  const railMat = getPooledHidingMaterial(
+    'metal',
+    HIDING_SPOT_PALETTE.midSteel,
+    0.64,
+    0.66,
+    { qualityPreset, family: 'paintedSteel', bumpScale: 0.012 }
+  );
+  const brassMat = getPooledHidingMaterial(
+    'metal',
+    HIDING_SPOT_PALETTE.copperBrass,
+    0.48,
+    0.78,
+    { qualityPreset, family: 'copperBrass', bumpScale: 0.011 }
+  );
+  const padMat = getPooledHidingMaterial(
+    'matte',
+    HIDING_SPOT_PALETTE.rubberPad,
+    0.95,
+    0.04,
+    { qualityPreset, family: 'matteLiner', bumpScale: 0.014, envMapIntensity: 0.18 }
+  );
+  const indicatorMat = createEmissiveIndicatorMat(
+    qualityPreset,
+    HIDING_SPOT_PALETTE.indicatorReady,
+    0.85
+  );
+
+  // Dedicated per-instance curtain panel materials so third-person interior cutaway
+  // opacity never mutates pooled materials on other hiding spots.
+  const curtainVinylMat = createHidingSpotInstanceMaterial(
+    {
+      color: HIDING_SPOT_PALETTE.heavyVinyl,
+      roughness: 0.86,
+      metalness: 0.12,
+      envMapIntensity: 0.25,
+      family: 'heavyVinyl',
+      bumpScale: 0.014,
+    },
+    qualityPreset
+  );
+  const curtainCanvasMat = createHidingSpotInstanceMaterial(
+    {
+      color: HIDING_SPOT_PALETTE.canvasTarp,
+      roughness: 0.9,
+      metalness: 0.08,
+      envMapIntensity: 0.22,
+      family: 'canvasTarp',
+      bumpScale: 0.015,
+    },
+    qualityPreset
+  );
+
+  // Left & right support stanchion frames leaving hollow under-pipe crawl bay (clear width 1.34m)
+  addBoxPart(root, 0.14, 1.48, 0.76, -0.74, 0.74, -0.02, shroudMat, {
+    name: 'crawl-frame-left',
+  });
+  addBoxPart(root, 0.14, 1.48, 0.76, 0.74, 0.74, -0.02, shroudMat, {
+    name: 'crawl-frame-right',
+  });
+  addBoxPart(root, 1.62, 0.16, 0.82, 0, 1.42, -0.02, shroudMat, {
+    name: 'crawl-hood-header',
+  });
+  addBoxPart(root, 1.28, 0.016, 0.7, 0, 0.008, 0.0, padMat, {
+    name: 'crawl-floor-mat',
+    castShadow: false,
+  });
+
+  // Clustered overhead industrial conduits + flanges (lowest pipe underside y = 1.13m, flange y = 1.1014m)
+  const pipeOffsets = [
+    { y: 1.56, z: -0.2, r: 0.12 },
+    { y: 1.58, z: 0.08, r: 0.14 },
+    { y: 1.24, z: -0.26, r: 0.11 },
+    { y: 1.82, z: -0.14, r: 0.09 },
+  ];
+  for (let i = 0; i < pipeOffsets.length; i += 1) {
+    const p = pipeOffsets[i];
+    addCylPart(root, p.r, p.r, 1.64, 12, 0, p.y, p.z, pipeMat, {
+      name: `crawl-pipe-${i}`,
+      rz: Math.PI / 2,
+    });
+    addCylPart(
+      root,
+      p.r * 1.26,
+      p.r * 1.26,
+      0.06,
+      12,
+      -0.52,
+      p.y,
+      p.z,
+      shroudMat,
+      {
+        name: `crawl-flange-l-${i}`,
+        rz: Math.PI / 2,
+      }
+    );
+    addCylPart(
+      root,
+      p.r * 1.26,
+      p.r * 1.26,
+      0.06,
+      12,
+      0.52,
+      p.y,
+      p.z,
+      shroudMat,
+      {
+        name: `crawl-flange-r-${i}`,
+        rz: Math.PI / 2,
+      }
+    );
+  }
+
+  // Brass valve wheel & gauge
+  addCylPart(root, 0.09, 0.09, 0.04, 12, -0.45, 1.66, 0.24, brassMat, {
+    name: 'crawl-pressure-gauge',
+    rx: Math.PI / 2,
+  });
+
+  // Overhead steel curtain track rail & mounting brackets bolted to front stanchion corners
+  addBoxPart(root, 0.06, 0.05, 0.08, -0.66, 1.335, 0.365, railMat, {
+    name: 'crawl-curtain-bracket-l',
+  });
+  addBoxPart(root, 0.06, 0.05, 0.08, 0.66, 1.335, 0.365, railMat, {
+    name: 'crawl-curtain-bracket-r',
+  });
+  addCylPart(root, 0.018, 0.018, 1.36, 10, 0, 1.335, 0.375, railMat, {
+    name: 'crawl-curtain-rail',
+    rz: Math.PI / 2,
+  });
+
+  // Full-width, full-drop heavy industrial curtain (y = 1.335m down to y = 0.0325m)
+  // Built as 6 overlapping articulated strip panels under `crawl-flap-pivot`
+  const flapPivot = new THREE.Group();
+  flapPivot.name = 'crawl-flap-pivot';
+  flapPivot.position.set(0, 1.335, 0.375);
+  root.add(flapPivot);
+
+  const stripCenters = [-0.555, -0.335, -0.112, 0.112, 0.335, 0.555];
+  const stripWidth = 0.186;
+  const stripHeight = 1.27;
+  const crawlCurtainStrips = [];
+  const curtainCutawayMeshes = [];
+  const curtainCutawayPanelMeshes = [];
+
+  for (let i = 0; i < stripCenters.length; i += 1) {
+    const sx = stripCenters[i];
+    const zStagger = i % 2 === 0 ? 0.008 : -0.008;
+    const sideSign = i < 3 ? -1 : 1;
+    const distFromCenterIndex = sideSign < 0 ? 2 - i : i - 3;
+    const sweepWeight =
+      distFromCenterIndex === 0 ? 1.0 : distFromCenterIndex === 1 ? 0.78 : 0.48;
+
+    const stripPivot = new THREE.Group();
+    stripPivot.name = `crawl-curtain-strip-${i}`;
+    stripPivot.position.set(sx, 0, zStagger);
+    stripPivot.userData = {
+      baseX: sx,
+      index: i,
+      sideSign,
+      sweepWeight,
+    };
+    flapPivot.add(stripPivot);
+
+    addCylPart(stripPivot, 0.028, 0.028, 0.03, 8, 0, 0, 0, brassMat, {
+      name: `crawl-curtain-ring-${i}`,
+      rz: Math.PI / 2,
+    });
+
+    const panelMesh = addBoxPart(
+      stripPivot,
+      stripWidth,
+      stripHeight,
+      0.022,
+      0,
+      -stripHeight * 0.5 - 0.01,
+      0,
+      i % 2 === 0 ? curtainVinylMat : curtainCanvasMat,
+      { name: `crawl-curtain-panel-${i}` }
+    );
+    curtainCutawayMeshes.push(panelMesh);
+    curtainCutawayPanelMeshes.push(panelMesh);
+
+    const stripeMesh = addBoxPart(
+      stripPivot,
+      stripWidth * 0.94,
+      0.045,
+      0.028,
+      0,
+      -1.225,
+      0,
+      brassMat,
+      { name: i === 2 ? 'crawl-flap-stripe' : `crawl-flap-stripe-${i}` }
+    );
+    curtainCutawayMeshes.push(stripeMesh);
+
+    const weightMesh = addBoxPart(
+      stripPivot,
+      stripWidth * 0.96,
+      0.055,
+      0.03,
+      0,
+      -1.275,
+      0,
+      shroudMat,
+      { name: `crawl-curtain-weight-${i}` }
+    );
+    curtainCutawayMeshes.push(weightMesh);
+
+    crawlCurtainStrips.push(stripPivot);
+  }
+
+  const indicatorMesh = addBoxPart(
+    root,
+    0.07,
+    0.05,
+    0.04,
+    0.62,
+    1.38,
+    0.38,
+    indicatorMat,
+    {
+      name: 'hiding-indicator',
+      castShadow: false,
+    }
+  );
+
+  userData.doorPivot = flapPivot;
+  userData.crawlCurtainStrips = crawlCurtainStrips;
+  userData.curtainCutawayMaterials = [curtainVinylMat, curtainCanvasMat];
+  userData.curtainCutawayMeshes = curtainCutawayMeshes;
+  userData.curtainCutawayPanelMeshes = curtainCutawayPanelMeshes;
+  userData.curtainCutawayOpacity = 1;
+  userData.indicatorMesh = indicatorMesh;
+  userData.indicatorMat = indicatorMat;
+  userData.materials = [
+    pipeMat,
+    shroudMat,
+    railMat,
+    brassMat,
+    padMat,
+    curtainVinylMat,
+    curtainCanvasMat,
+    indicatorMat,
+  ];
+  userData.materialBindings = [
+    { mat: pipeMat, family: 'rustedIron', bumpScale: 0.016 },
+    { mat: shroudMat, family: 'structuralIron', bumpScale: 0.014 },
+    { mat: railMat, family: 'paintedSteel', bumpScale: 0.012 },
+    { mat: brassMat, family: 'copperBrass', bumpScale: 0.011 },
+    { mat: padMat, family: 'matteLiner', bumpScale: 0.014 },
+    { mat: curtainVinylMat, family: 'heavyVinyl', bumpScale: 0.014 },
+    { mat: curtainCanvasMat, family: 'canvasTarp', bumpScale: 0.015 },
+  ];
+}
+
+/**
+ * Archetype 4: Compressor Housing (`machinery_hiding`)
+ * Heavy bolted steel skid (`1.58m x 0.12m x 0.90m`), left compressor turbine
+ * cylinder with cooling fins, overhead hopper & spinning flywheel (`-X`), and
+ * right recessed maintenance bay with armored louver-slotted hinged door,
+ * exterior cam-latch pivot, interior grab D-handle, and per-instance door
+ * cutaway materials.
+ */
+function buildMachineryHiding(root, userData, qualityPreset) {
+  const skidMat = getPooledHidingMaterial(
+    'metal',
+    HIDING_SPOT_PALETTE.darkSteel,
+    0.78,
+    0.65,
+    { qualityPreset, family: 'structuralIron', bumpScale: 0.016 }
+  );
+  const housingMat = getPooledHidingMaterial(
+    'metal',
+    HIDING_SPOT_PALETTE.oliveMetal,
+    0.66,
+    0.45,
+    { qualityPreset, family: 'paintedSteel', bumpScale: 0.014 }
+  );
+  const copperMat = getPooledHidingMaterial(
+    'metal',
+    HIDING_SPOT_PALETTE.copperBrass,
+    0.44,
+    0.8,
+    { qualityPreset, family: 'copperBrass', bumpScale: 0.012 }
+  );
+  const baffleMat = getPooledHidingMaterial(
+    'matte',
+    HIDING_SPOT_PALETTE.acousticDark,
+    0.9,
+    0.14,
+    { qualityPreset, family: 'matteLiner', bumpScale: 0.012, envMapIntensity: 0.2 }
+  );
+  const indicatorMat = createEmissiveIndicatorMat(
+    qualityPreset,
+    HIDING_SPOT_PALETTE.indicatorReady,
+    0.85
+  );
+
+  // Dedicated per-instance non-pooled materials for hinged door + latch + louvers
+  const doorPlateMat = createHidingSpotInstanceMaterial(
+    {
+      color: HIDING_SPOT_PALETTE.oliveMetal,
+      roughness: 0.66,
+      metalness: 0.45,
+      family: 'paintedSteel',
+      bumpScale: 0.014,
+    },
+    qualityPreset
+  );
+  const doorFrameMat = createHidingSpotInstanceMaterial(
+    {
+      color: HIDING_SPOT_PALETTE.darkSteel,
+      roughness: 0.74,
+      metalness: 0.62,
+      family: 'structuralIron',
+      bumpScale: 0.014,
+    },
+    qualityPreset
+  );
+  const doorLatchMat = createHidingSpotInstanceMaterial(
+    {
+      color: HIDING_SPOT_PALETTE.copperBrass,
+      roughness: 0.42,
+      metalness: 0.82,
+      family: 'copperBrass',
+      bumpScale: 0.01,
+    },
+    qualityPreset
+  );
+
+  // Heavy bolted base skid (bay floor surface at y = 0.12m)
+  addBoxPart(root, 1.58, 0.12, 0.9, 0, 0.06, -0.02, skidMat, {
+    name: 'machinery-skid',
+  });
+
+  // Main compressor turbine cylinder cleanly isolated on the left half (X: [-0.71, -0.03])
+  addCylPart(root, 0.33, 0.33, 0.68, 16, -0.37, 0.76, -0.06, housingMat, {
+    name: 'machinery-turbine-core',
+    rz: Math.PI / 2,
+  });
+  // Cooling fin ribs (strictly left of bulkhead x = -0.04)
+  for (let i = 0; i < 4; i += 1) {
+    addBoxPart(
+      root,
+      0.035,
+      0.74,
+      0.72,
+      -0.6 + i * 0.16,
+      0.76,
+      -0.06,
+      skidMat,
+      { name: `machinery-fin-${i}` }
+    );
+  }
+  addBoxPart(root, 0.42, 0.56, 0.5, -0.44, 1.32, -0.14, skidMat, {
+    name: 'machinery-hopper',
+  });
+
+  // Rotating flywheel at left end
+  const flywheelPivot = new THREE.Group();
+  flywheelPivot.name = 'machinery-flywheel-pivot';
+  flywheelPivot.position.set(-0.74, 0.76, -0.06);
+  root.add(flywheelPivot);
+  addCylPart(flywheelPivot, 0.28, 0.28, 0.06, 16, 0, 0, 0, copperMat, {
+    name: 'machinery-flywheel-rim',
+    rz: Math.PI / 2,
+  });
+  addBoxPart(flywheelPivot, 0.08, 0.48, 0.05, 0, 0, 0, skidMat, {
+    name: 'machinery-flywheel-spoke-a',
+  });
+  addBoxPart(flywheelPivot, 0.08, 0.05, 0.48, 0, 0, 0, skidMat, {
+    name: 'machinery-flywheel-spoke-b',
+  });
+
+  // Fully walled & baffled recessed maintenance bay (inner cavity X:[0.02, 0.72], Y:[0.12, 1.72], Z:[-0.40, 0.36])
+  addBoxPart(root, 0.06, 1.64, 0.84, -0.01, 0.94, -0.04, baffleMat, {
+    name: 'machinery-bay-left',
+  });
+  addBoxPart(root, 0.82, 1.66, 0.06, 0.35, 0.94, -0.43, baffleMat, {
+    name: 'machinery-bay-back',
+  });
+  addBoxPart(root, 0.07, 1.66, 0.84, 0.755, 0.94, -0.04, housingMat, {
+    name: 'machinery-bay-side',
+  });
+  addBoxPart(root, 0.86, 0.08, 0.88, 0.35, 1.76, -0.04, skidMat, {
+    name: 'machinery-bay-roof',
+  });
+
+  // Front structural doorframe (lintel, sill, left strike jamb, right hinge jamb)
+  addBoxPart(root, 0.78, 0.14, 0.06, 0.36, 1.65, 0.37, skidMat, {
+    name: 'machinery-door-lintel',
+  });
+  addBoxPart(root, 0.78, 0.04, 0.05, 0.36, 0.14, 0.37, skidMat, {
+    name: 'machinery-door-sill',
+  });
+  addBoxPart(root, 0.05, 1.52, 0.06, 0.025, 0.89, 0.37, skidMat, {
+    name: 'machinery-jamb-left',
+  });
+  addBoxPart(root, 0.04, 1.52, 0.06, 0.71, 0.89, 0.37, skidMat, {
+    name: 'machinery-jamb-right',
+  });
+
+  // Hinged front heavy steel inspection door (pivot on right jamb at x=0.70, y=0.87, z=0.38)
+  const panelPivot = new THREE.Group();
+  panelPivot.name = 'machinery-panel-pivot';
+  panelPivot.position.set(0.7, 0.87, 0.38);
+  root.add(panelPivot);
+
+  const doorCutawayMeshes = [];
+  // Lower main steel door leaf (worldY: 0.15..1.22 -> localY: -0.72..+0.35)
+  doorCutawayMeshes.push(
+    addBoxPart(panelPivot, 0.66, 1.07, 0.04, -0.33, -0.185, 0, doorPlateMat, {
+      name: 'machinery-door-panel',
+    })
+  );
+  // Upper steel header leaf (worldY: 1.31..1.59 -> localY: +0.44..+0.72)
+  doorCutawayMeshes.push(
+    addBoxPart(panelPivot, 0.66, 0.28, 0.04, -0.33, 0.58, 0, doorPlateMat, {
+      name: 'machinery-door-upper-panel',
+    })
+  );
+  // Flanking stiles framing horizontal armored louver viewport (worldY: 1.22..1.31)
+  doorCutawayMeshes.push(
+    addBoxPart(panelPivot, 0.07, 0.09, 0.04, -0.625, 0.395, 0, doorPlateMat, {
+      name: 'machinery-door-stile-left',
+    }),
+    addBoxPart(panelPivot, 0.07, 0.09, 0.04, -0.035, 0.395, 0, doorPlateMat, {
+      name: 'machinery-door-stile-right',
+    })
+  );
+  // Angled louver rim slats framing clear horizontal eye slot at worldY = 1.265m (localY = +0.395)
+  doorCutawayMeshes.push(
+    addBoxPart(panelPivot, 0.52, 0.012, 0.032, -0.33, 0.356, 0, doorFrameMat, {
+      name: 'machinery-door-louver-bottom',
+      rx: -0.28,
+    }),
+    addBoxPart(panelPivot, 0.52, 0.012, 0.032, -0.33, 0.434, 0, doorFrameMat, {
+      name: 'machinery-door-louver-top',
+      rx: -0.28,
+    })
+  );
+  // Hinge knuckles along right edge
+  doorCutawayMeshes.push(
+    addCylPart(panelPivot, 0.016, 0.016, 0.1, 8, 0, 0.46, 0.01, doorFrameMat, {
+      name: 'machinery-door-hinge-top',
+    }),
+    addCylPart(
+      panelPivot,
+      0.016,
+      0.016,
+      0.1,
+      8,
+      0,
+      -0.46,
+      0.01,
+      doorFrameMat,
+      {
+        name: 'machinery-door-hinge-bottom',
+      }
+    )
+  );
+
+  // Exterior cam-latch handle pivot (world when closed: x = +0.12, y = 0.93, z = +0.405)
+  const latchPivot = new THREE.Group();
+  latchPivot.name = 'machinery-latch-pivot';
+  latchPivot.position.set(-0.58, 0.06, 0.025);
+  panelPivot.add(latchPivot);
+  doorCutawayMeshes.push(
+    addBoxPart(latchPivot, 0.045, 0.07, 0.02, 0, 0, -0.005, doorFrameMat, {
+      name: 'machinery-latch-escutcheon',
+    }),
+    addBoxPart(latchPivot, 0.16, 0.032, 0.03, 0.07, 0, 0.015, doorLatchMat, {
+      name: 'machinery-panel-latch',
+    })
+  );
+
+  // Interior emergency grab D-handle on inside face of door
+  doorCutawayMeshes.push(
+    addBoxPart(panelPivot, 0.035, 0.16, 0.03, -0.56, 0.06, -0.032, doorLatchMat, {
+      name: 'machinery-door-interior-handle',
+    })
+  );
+
+  const indicatorMesh = addBoxPart(
+    root,
+    0.06,
+    0.06,
+    0.03,
+    -0.04,
+    1.56,
+    0.39,
+    indicatorMat,
+    {
+      name: 'hiding-indicator',
+      castShadow: false,
+    }
+  );
+
+  userData.flywheelPivot = flywheelPivot;
+  userData.doorPivot = panelPivot;
+  userData.latchPivot = latchPivot;
+  userData.doorCutawayMaterials = [doorPlateMat, doorFrameMat, doorLatchMat];
+  userData.doorCutawayMeshes = doorCutawayMeshes;
+  userData.doorCutawayOpacity = 1;
+  userData.indicatorMesh = indicatorMesh;
+  userData.indicatorMat = indicatorMat;
+  userData.materials = [
+    skidMat,
+    housingMat,
+    copperMat,
+    baffleMat,
+    indicatorMat,
+    doorPlateMat,
+    doorFrameMat,
+    doorLatchMat,
+  ];
+  userData.materialBindings = [
+    { mat: skidMat, family: 'structuralIron', bumpScale: 0.016 },
+    { mat: housingMat, family: 'paintedSteel', bumpScale: 0.014 },
+    { mat: copperMat, family: 'copperBrass', bumpScale: 0.012 },
+    { mat: baffleMat, family: 'matteLiner', bumpScale: 0.012 },
+    { mat: doorPlateMat, family: 'paintedSteel', bumpScale: 0.014 },
+    { mat: doorFrameMat, family: 'structuralIron', bumpScale: 0.014 },
+    { mat: doorLatchMat, family: 'copperBrass', bumpScale: 0.01 },
+  ];
+}
+
 const BUILDERS = {
   [HIDING_SPOT_TYPES.METAL_CUPBOARD]: buildMetalCupboard,
   [HIDING_SPOT_TYPES.ELEVATED_PLATFORM]: buildElevatedPlatform,
+  [HIDING_SPOT_TYPES.PIPE_CRAWLSPACE]: buildPipeCrawlspace,
+  [HIDING_SPOT_TYPES.MACHINERY_HIDING]: buildMachineryHiding,
 };
 
 export function isHidingSpotMeshSupported(type) {
@@ -720,7 +1286,7 @@ function resolveQualityPresetArg(input) {
 
 /**
  * Builds the Three.js scene sub-tree for a supported hiding-spot archetype.
- * Returns `null` cleanly for unimplemented P04–P06 archetypes so P02 metadata
+ * Returns `null` cleanly for unimplemented P05–P06 archetypes so P02 metadata
  * and placement remain intact without creating fake placeholders.
  */
 export function buildHidingSpotMesh(spec, options = {}) {
@@ -751,11 +1317,27 @@ export function buildHidingSpotMesh(spec, options = {}) {
     materials: [],
     materialBindings: [],
     doorPivot: null,
+    latchPivot: null,
+    flywheelPivot: null,
+    crawlCurtainStrips: null,
     doorCutawayMaterials: null,
     doorCutawayMeshes: null,
     doorCutawayOpacity: 1,
+    curtainCutawayMaterials: null,
+    curtainCutawayMeshes: null,
+    curtainCutawayPanelMeshes: null,
+    curtainCutawayOpacity: 1,
     indicatorMesh: null,
     indicatorMat: null,
+    _lastOpenProgress: 0,
+    _lastLatchProgress: 0,
+    _lastFlywheelAngle: 0,
+    _lastSwayPhase: 0,
+    _lastSwayAmp: 0,
+    _lastCurtainSweepRight: null,
+    _lastCurtainSweepLeft: null,
+    _lastCurtainForwardPush: null,
+    _lastCurtainPendulum: 0,
     _qualityPreset: qualityPreset,
     _qualityAllowCast: qualityPreset !== 'performance',
   };
@@ -767,18 +1349,70 @@ export function buildHidingSpotMesh(spec, options = {}) {
   return root;
 }
 
+function applyCutawayMaterialsAndMeshes(materials, meshes, opacity, qualityAllowCast) {
+  const clampedOpacity = Number.isFinite(opacity)
+    ? Math.max(0.18, Math.min(1, opacity))
+    : 1;
+  const nextTransparent = clampedOpacity < 0.995;
+
+  for (let i = 0; i < materials.length; i += 1) {
+    const mat = materials[i];
+    if (!mat) continue;
+    const transparencyChanged = mat.transparent !== nextTransparent;
+    mat.transparent = nextTransparent;
+    mat.opacity = nextTransparent ? clampedOpacity : 1;
+    mat.depthWrite = !nextTransparent;
+    if (transparencyChanged) {
+      mat.needsUpdate = true;
+    }
+    const peer = mat.userData?.tierPeer;
+    if (peer) {
+      const peerChanged = peer.transparent !== nextTransparent;
+      peer.transparent = nextTransparent;
+      peer.opacity = nextTransparent ? clampedOpacity : 1;
+      peer.depthWrite = !nextTransparent;
+      if (peerChanged) {
+        peer.needsUpdate = true;
+      }
+    }
+  }
+
+  if (Array.isArray(meshes)) {
+    for (let i = 0; i < meshes.length; i += 1) {
+      const mesh = meshes[i];
+      if (!mesh) continue;
+      mesh.renderOrder = nextTransparent ? 2 : 0;
+      if (!mesh.userData?.noShadowCaster) {
+        mesh.castShadow = qualityAllowCast && !nextTransparent;
+      }
+    }
+  }
+
+  return clampedOpacity;
+}
+
 /**
- * Animates mechanical doors, cutaway opacity, and indicator LEDs based on
- * runtime hiding state.
+ * Animates mechanical doors, latches, flywheels, articulated curtain strips,
+ * cutaway opacity, and indicator LEDs based on runtime hiding state.
  */
 export function updateHidingSpotVisualState(
   root,
   {
     openProgress = 0,
+    latchProgress = 0,
     occupied = false,
     warning = false,
     compromised = false,
+    swayPhase = 0,
+    swayAmp = 0,
+    flywheelAngle = 0,
+    reducedMotion = false,
     doorCutawayOpacity = 1,
+    curtainSweepRight = null,
+    curtainSweepLeft = null,
+    curtainForwardPush = null,
+    curtainPendulum = 0,
+    curtainCutawayOpacity = 1,
   } = {}
 ) {
   if (!root?.userData) return;
@@ -788,58 +1422,111 @@ export function updateHidingSpotVisualState(
   const safeOpen = Number.isFinite(openProgress)
     ? Math.max(0, Math.min(1, openProgress))
     : 0;
+  const safeLatch = Number.isFinite(latchProgress)
+    ? Math.max(0, Math.min(1, latchProgress))
+    : 0;
+  const safeFlywheel = Number.isFinite(flywheelAngle) ? flywheelAngle : 0;
+  const safeSwayPhase = Number.isFinite(swayPhase) ? swayPhase : 0;
+  const safeSwayAmp = Number.isFinite(swayAmp) ? swayAmp : 0;
+
   ud._lastOpenProgress = safeOpen;
+  ud._lastLatchProgress = safeLatch;
+  ud._lastFlywheelAngle = safeFlywheel;
+  ud._lastSwayPhase = safeSwayPhase;
+  ud._lastSwayAmp = safeSwayAmp;
+  ud._lastCurtainSweepRight = Number.isFinite(curtainSweepRight)
+    ? curtainSweepRight
+    : null;
+  ud._lastCurtainSweepLeft = Number.isFinite(curtainSweepLeft)
+    ? curtainSweepLeft
+    : null;
+  ud._lastCurtainForwardPush = Number.isFinite(curtainForwardPush)
+    ? curtainForwardPush
+    : null;
+  ud._lastCurtainPendulum = Number.isFinite(curtainPendulum)
+    ? curtainPendulum
+    : 0;
   ud._lastOccupied = Boolean(occupied);
   ud._lastWarning = Boolean(warning);
   ud._lastCompromised = Boolean(compromised);
 
-  if (ud.doorPivot && type === HIDING_SPOT_TYPES.METAL_CUPBOARD) {
-    ud.doorPivot.rotation.y = -safeOpen * 1.48;
+  if (ud.doorPivot) {
+    if (type === HIDING_SPOT_TYPES.METAL_CUPBOARD) {
+      ud.doorPivot.rotation.y = -safeOpen * 1.48;
+    } else if (type === HIDING_SPOT_TYPES.PIPE_CRAWLSPACE) {
+      const pendulumAngle = Number.isFinite(curtainPendulum) ? curtainPendulum : 0;
+      const forwardPush = Number.isFinite(curtainForwardPush)
+        ? curtainForwardPush
+        : safeOpen;
+      ud.doorPivot.rotation.x =
+        -Math.max(-0.22, Math.min(0.65, forwardPush * 0.42 + pendulumAngle));
+    } else if (type === HIDING_SPOT_TYPES.MACHINERY_HIDING) {
+      ud.doorPivot.rotation.y = safeOpen * 1.64;
+      if (ud.latchPivot) {
+        ud.latchPivot.rotation.z = -safeLatch * 0.92;
+      }
+    }
   }
 
   if (
-    type === HIDING_SPOT_TYPES.METAL_CUPBOARD &&
+    type === HIDING_SPOT_TYPES.PIPE_CRAWLSPACE &&
+    Array.isArray(ud.crawlCurtainStrips)
+  ) {
+    const scale = reducedMotion ? 0.25 : 1.0;
+    const rightSweep = Number.isFinite(curtainSweepRight)
+      ? Math.max(-0.2, Math.min(1.2, curtainSweepRight))
+      : safeOpen;
+    const leftSweep = Number.isFinite(curtainSweepLeft)
+      ? Math.max(-0.2, Math.min(1.2, curtainSweepLeft))
+      : safeOpen * 0.72;
+    const forwardPush = Number.isFinite(curtainForwardPush)
+      ? Math.max(-0.25, Math.min(1.2, curtainForwardPush))
+      : safeOpen;
+    const pendulumAngle = Number.isFinite(curtainPendulum) ? curtainPendulum : 0;
+
+    for (let i = 0; i < ud.crawlCurtainStrips.length; i += 1) {
+      const strip = ud.crawlCurtainStrips[i];
+      if (!strip) continue;
+      const sideSign = strip.userData?.sideSign || 1;
+      const sweepWeight = strip.userData?.sweepWeight || 0.75;
+      const sideSweep = sideSign > 0 ? rightSweep : leftSweep;
+      const draft =
+        (safeSwayAmp * 0.22 + (occupied ? 0.012 : 0.008)) *
+        scale *
+        Math.sin(safeSwayPhase + i * 0.9);
+      strip.rotation.z =
+        sideSign * sideSweep * sweepWeight * 0.56 + draft * 0.35;
+      strip.rotation.x =
+        -forwardPush * sweepWeight * 0.24 -
+        pendulumAngle * (0.45 + 0.35 * sweepWeight) +
+        draft * (i % 2 === 0 ? 0.4 : -0.3);
+    }
+
+    if (Array.isArray(ud.curtainCutawayMaterials)) {
+      ud.curtainCutawayOpacity = applyCutawayMaterialsAndMeshes(
+        ud.curtainCutawayMaterials,
+        ud.curtainCutawayMeshes,
+        curtainCutawayOpacity,
+        ud._qualityAllowCast !== false
+      );
+    }
+  }
+
+  if (
+    (type === HIDING_SPOT_TYPES.METAL_CUPBOARD ||
+      type === HIDING_SPOT_TYPES.MACHINERY_HIDING) &&
     Array.isArray(ud.doorCutawayMaterials)
   ) {
-    const clampedOpacity = Number.isFinite(doorCutawayOpacity)
-      ? Math.max(0.18, Math.min(1, doorCutawayOpacity))
-      : 1;
-    const nextTransparent = clampedOpacity < 0.995;
-    ud.doorCutawayOpacity = clampedOpacity;
+    ud.doorCutawayOpacity = applyCutawayMaterialsAndMeshes(
+      ud.doorCutawayMaterials,
+      ud.doorCutawayMeshes,
+      doorCutawayOpacity,
+      ud._qualityAllowCast !== false
+    );
+  }
 
-    for (let i = 0; i < ud.doorCutawayMaterials.length; i += 1) {
-      const mat = ud.doorCutawayMaterials[i];
-      if (!mat) continue;
-      const transparencyChanged = mat.transparent !== nextTransparent;
-      mat.transparent = nextTransparent;
-      mat.opacity = nextTransparent ? clampedOpacity : 1;
-      mat.depthWrite = !nextTransparent;
-      if (transparencyChanged) {
-        mat.needsUpdate = true;
-      }
-      const peer = mat.userData?.tierPeer;
-      if (peer) {
-        const peerChanged = peer.transparent !== nextTransparent;
-        peer.transparent = nextTransparent;
-        peer.opacity = nextTransparent ? clampedOpacity : 1;
-        peer.depthWrite = !nextTransparent;
-        if (peerChanged) {
-          peer.needsUpdate = true;
-        }
-      }
-    }
-
-    if (Array.isArray(ud.doorCutawayMeshes)) {
-      const qualityAllowCast = ud._qualityAllowCast !== false;
-      for (let i = 0; i < ud.doorCutawayMeshes.length; i += 1) {
-        const mesh = ud.doorCutawayMeshes[i];
-        if (!mesh) continue;
-        mesh.renderOrder = nextTransparent ? 2 : 0;
-        if (!mesh.userData?.noShadowCaster) {
-          mesh.castShadow = qualityAllowCast && !nextTransparent;
-        }
-      }
-    }
+  if (ud.flywheelPivot) {
+    ud.flywheelPivot.rotation.x = reducedMotion ? 0 : safeFlywheel;
   }
 
   const activeIndicatorMat = ud.indicatorMesh?.material || ud.indicatorMat;
@@ -908,13 +1595,31 @@ export function syncHidingSpotQuality(
     const seen = new Set();
     for (let i = 0; i < ud.doorCutawayMeshes.length; i += 1) {
       const mat = ud.doorCutawayMeshes[i]?.material;
-      if (mat && !seen.has(mat)) {
+      if (mat && !isSharedResource(mat) && !seen.has(mat)) {
         seen.add(mat);
         activeMats.push(mat);
       }
     }
     if (activeMats.length > 0) {
       ud.doorCutawayMaterials = activeMats;
+    }
+  }
+
+  const curtainPanelSource = Array.isArray(ud.curtainCutawayPanelMeshes)
+    ? ud.curtainCutawayPanelMeshes
+    : ud.curtainCutawayMeshes;
+  if (Array.isArray(curtainPanelSource)) {
+    const activeCurtainMats = [];
+    const seenCurtain = new Set();
+    for (let i = 0; i < curtainPanelSource.length; i += 1) {
+      const mat = curtainPanelSource[i]?.material;
+      if (mat && !isSharedResource(mat) && !seenCurtain.has(mat)) {
+        seenCurtain.add(mat);
+        activeCurtainMats.push(mat);
+      }
+    }
+    if (activeCurtainMats.length > 0) {
+      ud.curtainCutawayMaterials = activeCurtainMats;
     }
   }
 
@@ -925,16 +1630,24 @@ export function syncHidingSpotQuality(
 
   const isDoorCutawayTranslucent =
     Number.isFinite(ud.doorCutawayOpacity) && ud.doorCutawayOpacity < 0.995;
+  const isCurtainCutawayTranslucent =
+    Number.isFinite(ud.curtainCutawayOpacity) && ud.curtainCutawayOpacity < 0.995;
   const cutawayMeshes = Array.isArray(ud.doorCutawayMeshes)
     ? ud.doorCutawayMeshes
+    : null;
+  const curtainMeshes = Array.isArray(ud.curtainCutawayMeshes)
+    ? ud.curtainCutawayMeshes
     : null;
 
   root.traverse?.((node) => {
     if (node.isMesh && node.name !== 'hiding-indicator') {
       const suppressedByCutaway =
-        isDoorCutawayTranslucent &&
-        cutawayMeshes &&
-        cutawayMeshes.includes(node);
+        (isDoorCutawayTranslucent &&
+          cutawayMeshes &&
+          cutawayMeshes.includes(node)) ||
+        (isCurtainCutawayTranslucent &&
+          curtainMeshes &&
+          curtainMeshes.includes(node));
       node.castShadow =
         allowCast &&
         !suppressedByCutaway &&
@@ -944,13 +1657,28 @@ export function syncHidingSpotQuality(
     }
   });
 
-  if (isDoorCutawayTranslucent || ud.indicatorMesh || ud.doorPivot) {
+  if (
+    isDoorCutawayTranslucent ||
+    isCurtainCutawayTranslucent ||
+    ud.indicatorMesh ||
+    ud.doorPivot ||
+    ud.flywheelPivot
+  ) {
     updateHidingSpotVisualState(root, {
       openProgress: ud._lastOpenProgress ?? 0,
+      latchProgress: ud._lastLatchProgress ?? 0,
       occupied: Boolean(ud._lastOccupied),
       warning: Boolean(ud._lastWarning),
       compromised: Boolean(ud._lastCompromised),
+      swayPhase: ud._lastSwayPhase ?? 0,
+      swayAmp: ud._lastSwayAmp ?? 0,
+      flywheelAngle: ud._lastFlywheelAngle ?? 0,
       doorCutawayOpacity: ud.doorCutawayOpacity,
+      curtainSweepRight: ud._lastCurtainSweepRight,
+      curtainSweepLeft: ud._lastCurtainSweepLeft,
+      curtainForwardPush: ud._lastCurtainForwardPush,
+      curtainPendulum: ud._lastCurtainPendulum ?? 0,
+      curtainCutawayOpacity: ud.curtainCutawayOpacity,
     });
   }
 

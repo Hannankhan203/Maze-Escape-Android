@@ -22,8 +22,8 @@ import {
 
 /**
  * Pure JavaScript procedural PBR DataTexture and tiered material helpers for
- * THE ABYSS Android Hiding Spots (`metal_cupboard`, `elevated_platform`, and
- * shared industrial surface families).
+ * THE ABYSS Android Hiding Spots (`metal_cupboard`, `elevated_platform`,
+ * `pipe_crawlspace`, `machinery_hiding`, and shared industrial surface families).
  *
  * Strictly mobile-safe for Expo / Hermes / expo-gl:
  * - Zero `CanvasTexture` / DOM 2D canvas dependencies
@@ -59,6 +59,10 @@ const HIDING_TEXTURE_FAMILIES = Object.freeze([
   'paintedSteel',
   'structuralIron',
   'matteLiner',
+  'rustedIron',
+  'copperBrass',
+  'heavyVinyl',
+  'canvasTarp',
 ]);
 
 const hidingTexturePool = new Map();
@@ -282,6 +286,63 @@ function createFamilyBuilder(family, spec) {
             0.92
           );
           writePixel(p, r, g, b, rough, bump);
+        } else if (family === 'rustedIron') {
+          // Heavily oxidized conduit steel with flaking oxide patches and condensation streaks
+          const corrosion = samplePeriodicFbm(u, v, 6, 3, 9103);
+          const flake = samplePeriodicFbm(u, v, 16, 2, 9227);
+          const streak = samplePeriodicFbm(u, v, 10, 2, 9341, 0.35);
+          const rust = smoothstep(0.42, 0.82, corrosion * 0.65 + flake * 0.35);
+          const drip = smoothstep(0.62, 0.88, streak) * 0.14;
+          const base = clamp(0.84 + (flake - 0.5) * 0.14 - drip, 0.44, 0.98);
+          const r = clamp(lerp(base * 0.92, 1.0, rust * 0.55), 0.44, 1.0);
+          const g = clamp(lerp(base * 0.88, 0.74, rust * 0.5), 0.38, 0.96);
+          const b = clamp(lerp(base * 0.85, 0.58, rust * 0.55), 0.34, 0.94);
+          const rough = clamp(0.66 + rust * 0.24 + drip * 0.3, 0.48, 0.96);
+          const bump = clamp(
+            0.52 + (corrosion - 0.5) * 0.24 - smoothstep(0.68, 0.94, flake) * 0.28,
+            0.16,
+            0.92
+          );
+          writePixel(p, r, g, b, rough, bump);
+        } else if (family === 'copperBrass') {
+          // Machined valve/flywheel brass with fine lathe brushing and tarnished patina seams
+          const lathe = samplePeriodicFbm(u, v, 18, 2, 9463, 0.2);
+          const patina = samplePeriodicFbm(u, v, 5, 3, 9587);
+          const tarnish = smoothstep(0.58, 0.88, patina) * 0.24;
+          const sheen = clamp(0.94 + (lathe - 0.5) * 0.12 - tarnish, 0.56, 1.0);
+          const r = clamp(sheen, 0.52, 1.0);
+          const g = clamp(sheen * (1 - tarnish * 0.12), 0.48, 1.0);
+          const b = clamp(sheen * (1 - tarnish * 0.26), 0.42, 0.96);
+          const rough = clamp(0.4 + tarnish * 0.85 + (0.5 - lathe) * 0.1, 0.28, 0.86);
+          const bump = clamp(0.52 + (lathe - 0.5) * 0.16 - tarnish * 0.2, 0.25, 0.82);
+          writePixel(p, r, g, b, rough, bump);
+        } else if (family === 'heavyVinyl') {
+          // Industrial PVC strip curtain with subtle vertical extrusion ribs & lower grime
+          const rib = Math.sin(u * Math.PI * 16) * 0.5 + 0.5;
+          const smudge = samplePeriodicFbm(u, v, 5, 3, 9719);
+          const verticalWear = smoothstep(0.6, 0.98, v) * 0.16;
+          const lum = clamp(
+            0.9 + (rib - 0.5) * 0.08 + (smudge - 0.5) * 0.12 - verticalWear,
+            0.56,
+            1.0
+          );
+          const rough = clamp(0.76 + (smudge - 0.5) * 0.16 + verticalWear * 0.5, 0.54, 0.96);
+          const bump = clamp(0.5 + (rib - 0.5) * 0.2 + (smudge - 0.5) * 0.14, 0.22, 0.84);
+          writePixel(p, lum * 0.98, lum, lum * 1.02, rough, bump);
+        } else if (family === 'canvasTarp') {
+          // Heavy waxed canvas tarp strip with crisp orthogonal thread weave & dust wear
+          const warp = Math.abs(Math.sin(u * Math.PI * 24));
+          const weft = Math.abs(Math.sin(v * Math.PI * 24));
+          const weave = warp * 0.5 + weft * 0.5;
+          const dust = samplePeriodicFbm(u, v, 6, 3, 9851);
+          const lum = clamp(
+            0.86 + (weave - 0.5) * 0.18 + (dust - 0.5) * 0.14,
+            0.52,
+            1.0
+          );
+          const rough = clamp(0.88 + (1 - weave) * 0.06 + (dust - 0.5) * 0.06, 0.72, 0.98);
+          const bump = clamp(0.45 + weave * 0.34 + (dust - 0.5) * 0.1, 0.18, 0.92);
+          writePixel(p, lum, lum * 0.99, lum * 0.96, rough, bump);
         } else {
           // matteLiner: non-slip ribbed rubber deck pad / acoustic interior liner
           const ribU = Math.abs(((u * 12) % 1) - 0.5);

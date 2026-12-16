@@ -41,6 +41,7 @@ export const VISION_BLOCKING_PROP_TYPES = Object.freeze(
     'industrial_barrel',
     'wooden_crate',
     'hiding_metal_cupboard',
+    'hiding_machinery_hiding',
   ])
 );
 
