@@ -553,6 +553,90 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     return true;
   }, []);
 
+  const findNearestInteractableHidingSpot = useCallback(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.findNearestInteractableHidingSpot?.() ?? null;
+    }
+    return null;
+  }, []);
+
+  const getHidingState = useCallback(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.getHidingState?.() ?? null;
+    }
+    return null;
+  }, []);
+
+  const startHidingEntry = useCallback((spotOrId, options = {}) => {
+    if (interactionBlockedRef.current) {
+      return { handled: false, action: null, reason: 'blocked' };
+    }
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return (
+        activeSession.startHidingEntry?.(spotOrId, options) ?? {
+          handled: false,
+          action: null,
+          reason: 'unavailable',
+        }
+      );
+    }
+    return { handled: false, action: null, reason: 'unavailable' };
+  }, []);
+
+  const interactWithNearestHidingSpot = useCallback((options = {}) => {
+    if (interactionBlockedRef.current) {
+      return { handled: false, action: null, reason: 'blocked' };
+    }
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return (
+        activeSession.interactWithNearestHidingSpot?.(options) ?? {
+          handled: false,
+          action: null,
+          reason: 'unavailable',
+        }
+      );
+    }
+    return { handled: false, action: null, reason: 'unavailable' };
+  }, []);
+
+  const exitHidingSpot = useCallback((options = {}) => {
+    if (interactionBlockedRef.current && !options?.forced) {
+      return { handled: false, action: null, reason: 'blocked' };
+    }
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return (
+        activeSession.exitHidingSpot?.(options) ?? {
+          handled: false,
+          action: null,
+          reason: 'unavailable',
+        }
+      );
+    }
+    return { handled: false, action: null, reason: 'unavailable' };
+  }, []);
+
+  const toggleHidingSpot = useCallback((options = {}) => {
+    if (interactionBlockedRef.current) {
+      return { handled: false, action: null, reason: 'blocked' };
+    }
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return (
+        activeSession.toggleHidingSpot?.(options) ?? {
+          handled: false,
+          action: null,
+          reason: 'unavailable',
+        }
+      );
+    }
+    return { handled: false, action: null, reason: 'unavailable' };
+  }, []);
+
   const syncGameplayState = useCallback((nextState, options = {}) => {
     const activeSession = sessionRef.current;
     if (activeSession && !activeSession.isDisposed) {
@@ -772,6 +856,12 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       clearArrivalCameraPose,
       setStealthInteractionState,
       getSpecialCameraState,
+      findNearestInteractableHidingSpot,
+      getHidingState,
+      startHidingEntry,
+      interactWithNearestHidingSpot,
+      exitHidingSpot,
+      toggleHidingSpot,
       equipWeaponSlot,
       toggleFlareGun,
       setWeaponAiming,
@@ -824,6 +914,12 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       clearArrivalCameraPose,
       setStealthInteractionState,
       getSpecialCameraState,
+      findNearestInteractableHidingSpot,
+      getHidingState,
+      startHidingEntry,
+      interactWithNearestHidingSpot,
+      exitHidingSpot,
+      toggleHidingSpot,
       equipWeaponSlot,
       toggleFlareGun,
       setWeaponAiming,

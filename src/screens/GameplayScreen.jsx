@@ -650,6 +650,7 @@ export default function GameplayScreen({
   const camera1pLayoutRef = useRef(null);
   const camera3pLayoutRef = useRef(null);
   const torchBtnLayoutRef = useRef(null);
+  const hidingBtnLayoutRef = useRef(null);
   const weaponHudLayoutRef = useRef(null);
   const weaponActionsLayoutRef = useRef(null);
   const weaponAimLayoutRef = useRef(null);
@@ -858,6 +859,21 @@ export default function GameplayScreen({
           padding: 8,
           disabled: Boolean(cfg.isTorchDisabled),
         });
+      }
+
+      if (cfg.isHidingActionVisible) {
+        const hb = hidingBtnLayoutRef.current;
+        if (hb && hb.width > 0 && hb.height > 0) {
+          nextButtons.push({
+            id: 'hiding:interact',
+            x: hb.x,
+            y: hb.y,
+            width: hb.width,
+            height: hb.height,
+            padding: 8,
+            disabled: Boolean(cfg.isHidingActionDisabled),
+          });
+        }
       }
 
       const wh = weaponHudLayoutRef.current;
@@ -1223,6 +1239,16 @@ export default function GameplayScreen({
       const l = event?.nativeEvent?.layout;
       if (!l) return;
       torchBtnLayoutRef.current = { x: l.x, y: l.y, width: l.width, height: l.height };
+      syncActionButtonsInRouter();
+    },
+    [syncActionButtonsInRouter]
+  );
+
+  const handleHidingBtnLayout = useCallback(
+    (event) => {
+      const l = event?.nativeEvent?.layout;
+      if (!l) return;
+      hidingBtnLayoutRef.current = { x: l.x, y: l.y, width: l.width, height: l.height };
       syncActionButtonsInRouter();
     },
     [syncActionButtonsInRouter]
@@ -3582,6 +3608,77 @@ export default function GameplayScreen({
     viewportBridgeRef.current?.reloadFlareGun?.();
   }, [isGameplayInputLocked]);
 
+  const handleInteractHiding = useCallback(() => {
+    if (isGameplayInputLocked) return null;
+    const bridge = viewportBridgeRef.current;
+    if (!bridge || typeof bridge.interactWithNearestHidingSpot !== 'function') {
+      return null;
+    }
+    const result = bridge.interactWithNearestHidingSpot();
+    if (result?.denied) {
+      triggerRejectedHaptic(touchHapticsEnabled);
+      pushToast(
+        result.message || 'Cannot hide right now',
+        'warning',
+        2400,
+        `hiding_denied:${result.reason || 'threat'}`
+      );
+      return result;
+    }
+    if (result?.handled) {
+      triggerPickupHaptic(touchHapticsEnabled);
+      bridge.setWeaponAiming?.(false);
+    }
+    return result;
+  }, [isGameplayInputLocked, pushToast, touchHapticsEnabled]);
+
+  useEffect(() => {
+    if (
+      Platform.OS !== 'web' ||
+      typeof window === 'undefined' ||
+      isGameplayInputLocked
+    ) {
+      return undefined;
+    }
+
+    const handleHidingKeyDown = (event) => {
+      if (
+        !event ||
+        event.defaultPrevented ||
+        event.repeat ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey
+      ) {
+        return;
+      }
+      const target = event.target;
+      if (target && typeof target.tagName === 'string') {
+        const tag = target.tagName.toUpperCase();
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          target.isContentEditable
+        ) {
+          return;
+        }
+      }
+      const normalizedEventKey =
+        typeof event.key === 'string'
+          ? normalizeBindingKeyToken(event.key)
+          : '';
+      if (normalizedEventKey === 'x' || event.code === 'KeyX') {
+        handleInteractHiding();
+      }
+    };
+
+    window.addEventListener('keydown', handleHidingKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleHidingKeyDown);
+    };
+  }, [handleInteractHiding, isGameplayInputLocked]);
+
   const topInset = Math.max(insets.top, SPACING[3]);
   const bottomInset = Math.max(insets.bottom, SPACING[4]);
   const leftInset = Math.max(insets.left, SPACING[5]);
@@ -3614,6 +3711,56 @@ export default function GameplayScreen({
       specialCameraState?.isHiding &&
       !specialCameraState?.hidingTransitionOnly &&
       specialCameraState?.stealthState?.hidingFlashlightLeak
+  );
+  const isHidingConcealedHudVisible = Boolean(
+    isStaminaHudVisible &&
+      specialCameraState?.isConcealed &&
+      !specialCameraState?.hidingTransitionOnly
+  );
+  const isHidingTransitioning = Boolean(specialCameraState?.hidingTransitionOnly);
+  const canEnterHiding = Boolean(specialCameraState?.canInteractHiding);
+  const canExitHiding = Boolean(specialCameraState?.canExitHiding);
+  const isHidingActionVisible = Boolean(
+    isWeaponHudVisible &&
+      (canEnterHiding || canExitHiding || isHidingTransitioning)
+  );
+  const isHidingActionDisabled = Boolean(
+    isGameplayInputLocked ||
+      isHidingTransitioning ||
+      (!canEnterHiding && !canExitHiding)
+  );
+  const hidingActionLabel = isHidingTransitioning
+    ? specialCameraState?.isExitingHiding
+      ? 'EXITING'
+      : 'HIDING'
+    : canExitHiding
+      ? 'EXIT'
+      : 'HIDE';
+  const hidingActionSubLabel = canExitHiding
+    ? specialCameraState?.hidingSpotLabel || null
+    : specialCameraState?.nearbyHidingSpotLabel || null;
+  const hidingActionAccessibilityLabel = isHidingTransitioning
+    ? specialCameraState?.isExitingHiding
+      ? 'Exiting hiding spot'
+      : 'Entering hiding spot'
+    : canExitHiding
+      ? specialCameraState?.exitHidingPrompt || 'Exit Hiding Spot'
+      : specialCameraState?.nearbyHidingPrompt || 'Hide in Cover';
+  const hidingActionBottomOffset =
+    torchButtonBottomOffset + TORCH_BUTTON_SIZE + 12;
+  const hidingActionRightOffset = rightInset;
+  const hidingExposurePct = Math.round(
+    Math.max(0, Math.min(1, Number(specialCameraState?.hidingExposure) || 0)) * 100
+  );
+  const hidingRemainingSec = Math.max(
+    0,
+    Math.ceil(Number(specialCameraState?.hidingTimeRemainingSec) || 0)
+  );
+  const isHidingStatusWarning = Boolean(
+    specialCameraState?.hidingCompromised ||
+      specialCameraState?.hidingFlashlightLeak ||
+      specialCameraState?.stealthState?.hidingWarning ||
+      hidingExposurePct >= 65
   );
   const isTorchCritical = torchButtonFlags.isCritical;
   const isTorchDisabled = Boolean(
@@ -3805,6 +3952,8 @@ export default function GameplayScreen({
       controlsBlocked: isGameplayInputLocked,
       pauseDisabled: isPauseDisabled,
       isTorchDisabled,
+      isHidingActionVisible,
+      isHidingActionDisabled,
       weaponAimDisabled: isGameplayInputLocked || weaponHud.isReloading || isSlotTransitioning,
       weaponReloadDisabled: isGameplayInputLocked || !weaponHud.canReload,
       weaponFireDisabled: isGameplayInputLocked || weaponHud.isReloading || isSlotTransitioning,
@@ -3824,6 +3973,7 @@ export default function GameplayScreen({
       'camera:1p': () => handleSelectCameraMode(CAMERA_MODES.FIRST_PERSON),
       'camera:3p': () => handleSelectCameraMode(CAMERA_MODES.THIRD_PERSON),
       torch: handleToggleFlashlight,
+      'hiding:interact': handleInteractHiding,
       'weapon:toggle': handleToggleFlareGun,
       'weapon:aim': handleToggleWeaponAim,
       'weapon:reload': handleReloadFlareGun,
@@ -3848,6 +3998,7 @@ export default function GameplayScreen({
     }
     if (!isWeaponHudVisible) {
       torchBtnLayoutRef.current = null;
+      hidingBtnLayoutRef.current = null;
       weaponHudLayoutRef.current = null;
       weaponActionsLayoutRef.current = null;
       weaponAimLayoutRef.current = null;
@@ -3860,6 +4011,9 @@ export default function GameplayScreen({
       weaponReloadLayoutRef.current = null;
       weaponFireLayoutRef.current = null;
     }
+    if (!isHidingActionVisible) {
+      hidingBtnLayoutRef.current = null;
+    }
     if (!isGameplayHudVisible) {
       abilitySlotBoundsRef.current = {};
     }
@@ -3869,6 +4023,7 @@ export default function GameplayScreen({
     isLevelTransitionActive,
     handleActivateAbility,
     handleFireFlareGun,
+    handleInteractHiding,
     handleOpenPause,
     handleReloadFlareGun,
     handleSelectCameraMode,
@@ -3880,6 +4035,8 @@ export default function GameplayScreen({
     isFlareEquipped,
     isGameplayHudVisible,
     isGameOver,
+    isHidingActionDisabled,
+    isHidingActionVisible,
     isPauseDisabled,
     isPauseMenuOpen,
     isPhantomVeilActive,
@@ -4246,6 +4403,54 @@ export default function GameplayScreen({
           </Pressable>
         ) : null}
 
+        {isHidingActionVisible ? (
+          <Pressable
+            pointerEvents={touchButtonPointerMode}
+            onLayout={handleHidingBtnLayout}
+            onPress={handleInteractHiding}
+            disabled={isHidingActionDisabled}
+            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+            accessibilityRole="button"
+            accessibilityLabel={hidingActionAccessibilityLabel}
+            accessibilityState={{
+              selected: canExitHiding,
+              disabled: isHidingActionDisabled,
+              busy: isHidingTransitioning,
+            }}
+            testID="gameplay-hiding-interact-btn"
+            style={({ pressed }) => [
+              styles.hidingActionButton,
+              {
+                bottom: hidingActionBottomOffset,
+                right: hidingActionRightOffset,
+              },
+              canExitHiding
+                ? styles.hidingActionButtonExit
+                : styles.hidingActionButtonEnter,
+              isHidingActionDisabled ? styles.weaponActionButtonDisabled : null,
+              (pressed || activeTouchButtonId === 'hiding:interact') &&
+              !isHidingActionDisabled
+                ? styles.hidingActionButtonPressed
+                : null,
+            ]}
+          >
+            <Text
+              numberOfLines={1}
+              style={[
+                styles.hidingActionLabel,
+                canExitHiding ? styles.hidingActionLabelExit : null,
+              ]}
+            >
+              {hidingActionLabel}
+            </Text>
+            {hidingActionSubLabel ? (
+              <Text numberOfLines={1} style={styles.hidingActionSubLabel}>
+                {hidingActionSubLabel.toUpperCase()}
+              </Text>
+            ) : null}
+          </Pressable>
+        ) : null}
+
         {isWeaponHudVisible ? (
           <View
             pointerEvents={touchWrapperPointerMode}
@@ -4509,7 +4714,7 @@ export default function GameplayScreen({
         onBarLayout={handleVitalsBarLayout}
       />
 
-      {isHidingLeakAlertVisible ? (
+      {isHidingConcealedHudVisible || isHidingLeakAlertVisible ? (
         <View
           pointerEvents="none"
           style={[
@@ -4518,9 +4723,46 @@ export default function GameplayScreen({
           ]}
           testID="gameplay-hiding-leak-alert"
         >
-          <View style={styles.hidingLeakAlertBadge}>
-            <Text style={styles.hidingLeakAlertText}>{HIDING_LEAK_PROMPT}</Text>
-          </View>
+          {isHidingConcealedHudVisible ? (
+            <View
+              style={[
+                styles.hidingCoverHudBadge,
+                isHidingStatusWarning ? styles.hidingCoverHudBadgeWarning : null,
+              ]}
+              testID="gameplay-hiding-cover-hud"
+            >
+              <View style={styles.hidingCoverHudRow}>
+                <Text style={styles.hidingCoverHudLabel}>
+                  {specialCameraState?.hidingSpotLabel
+                    ? `COVER · ${specialCameraState.hidingSpotLabel.toUpperCase()}`
+                    : 'CONCEALED'}
+                </Text>
+                <Text
+                  style={[
+                    styles.hidingCoverHudTimer,
+                    isHidingStatusWarning ? styles.hidingCoverHudTimerWarning : null,
+                  ]}
+                >
+                  {`${hidingRemainingSec}s`}
+                </Text>
+              </View>
+              <View style={styles.hidingCoverBarTrack}>
+                <View
+                  style={[
+                    styles.hidingCoverBarFill,
+                    isHidingStatusWarning ? styles.hidingCoverBarFillWarning : null,
+                    { width: `${Math.max(4, Math.min(100, hidingExposurePct))}%` },
+                  ]}
+                />
+              </View>
+            </View>
+          ) : null}
+
+          {isHidingLeakAlertVisible ? (
+            <View style={styles.hidingLeakAlertBadge}>
+              <Text style={styles.hidingLeakAlertText}>{HIDING_LEAK_PROMPT}</Text>
+            </View>
+          ) : null}
         </View>
       ) : null}
 
@@ -4716,6 +4958,60 @@ const styles = StyleSheet.create({
     zIndex: 22,
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 4,
+  },
+  hidingCoverHudBadge: {
+    minWidth: 164,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: RADII.xs,
+    backgroundColor: 'rgba(8, 22, 28, 0.86)',
+    borderWidth: 1,
+    borderColor: COLORS.infoBorder,
+    gap: 4,
+  },
+  hidingCoverHudBadgeWarning: {
+    backgroundColor: 'rgba(28, 12, 18, 0.9)',
+    borderColor: COLORS.warningBorder,
+  },
+  hidingCoverHudRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  hidingCoverHudLabel: {
+    fontFamily: FONT_FAMILIES.mono.bold,
+    fontWeight: FONT_WEIGHTS.bold,
+    fontSize: 9.5,
+    letterSpacing: 0.8,
+    color: COLORS.infoText,
+    includeFontPadding: false,
+  },
+  hidingCoverHudTimer: {
+    fontFamily: FONT_FAMILIES.mono.bold,
+    fontWeight: FONT_WEIGHTS.bold,
+    fontSize: 10,
+    letterSpacing: 0.6,
+    color: COLORS.textPrimary,
+    includeFontPadding: false,
+  },
+  hidingCoverHudTimerWarning: {
+    color: '#fbbf24',
+  },
+  hidingCoverBarTrack: {
+    width: '100%',
+    height: 3,
+    borderRadius: 1.5,
+    backgroundColor: 'rgba(241, 245, 249, 0.14)',
+    overflow: 'hidden',
+  },
+  hidingCoverBarFill: {
+    height: '100%',
+    backgroundColor: COLORS.cyan,
+  },
+  hidingCoverBarFillWarning: {
+    backgroundColor: '#f59e0b',
   },
   hidingLeakAlertBadge: {
     paddingHorizontal: 10,
@@ -4731,6 +5027,50 @@ const styles = StyleSheet.create({
     fontSize: 10,
     letterSpacing: 0.7,
     color: '#fbbf24',
+    includeFontPadding: false,
+  },
+  hidingActionButton: {
+    position: 'absolute',
+    zIndex: 21,
+    minWidth: 74,
+    maxWidth: 112,
+    minHeight: 40,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: RADII.xs,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+    borderWidth: 1.5,
+  },
+  hidingActionButtonEnter: {
+    backgroundColor: 'rgba(8, 28, 36, 0.86)',
+    borderColor: COLORS.cyan,
+  },
+  hidingActionButtonExit: {
+    backgroundColor: 'rgba(32, 20, 10, 0.88)',
+    borderColor: COLORS.player,
+  },
+  hidingActionButtonPressed: {
+    backgroundColor: 'rgba(26, 35, 50, 0.95)',
+  },
+  hidingActionLabel: {
+    fontFamily: FONT_FAMILIES.mono.bold,
+    fontWeight: FONT_WEIGHTS.bold,
+    fontSize: 11,
+    letterSpacing: 1.1,
+    color: COLORS.infoText,
+    includeFontPadding: false,
+  },
+  hidingActionLabelExit: {
+    color: COLORS.playerGlow,
+  },
+  hidingActionSubLabel: {
+    fontFamily: FONT_FAMILIES.mono.semiBold,
+    fontWeight: FONT_WEIGHTS.semiBold,
+    fontSize: 8.5,
+    letterSpacing: 0.7,
+    color: COLORS.textSecondary,
     includeFontPadding: false,
   },
   torchButton: {

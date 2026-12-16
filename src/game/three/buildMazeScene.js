@@ -1429,6 +1429,18 @@ function createMazeSceneController({
       }
       parts.hidingSpotManager.resetStates();
     },
+    syncHidingSpotColliders() {
+      if (
+        disposed ||
+        !parts.hidingSpotManager ||
+        parts.hidingSpotManager.isDisposed ||
+        !propCollisionIndex
+      ) {
+        return false;
+      }
+      const res = parts.hidingSpotManager.syncCollidersToIndex(propCollisionIndex);
+      return Boolean(res?.changed);
+    },
     update(deltaSec, elapsedSec, frameOptions = {}) {
       if (disposed || frameOptions.paused) return;
 
@@ -1512,7 +1524,11 @@ function createMazeSceneController({
         environmentalFurnitureController.update(dt, furnitureStepOptions);
       }
 
-      if (parts.hidingSpotManager && !parts.hidingSpotManager.isDisposed) {
+      if (
+        parts.hidingSpotManager &&
+        !parts.hidingSpotManager.isDisposed &&
+        !frameOptions.hidingSpotsSteppedExternally
+      ) {
         hidingSpotStepOptions.playerPosition = frameOptions.playerPosition || null;
         hidingSpotStepOptions.flashlightActive = Boolean(frameOptions.flashlightActive);
         hidingSpotStepOptions.reducedMotion = reducedMotion;

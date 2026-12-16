@@ -783,6 +783,30 @@ export class CameraRig {
       : this._followPitch;
   }
 
+  getLookDirection() {
+    if (this._mode === CAMERA_MODES.FIRST_PERSON) {
+      return {
+        yaw: this._fpYaw,
+        pitch: this._fpPitch,
+      };
+    }
+    return {
+      yaw: this._followYaw,
+      pitch: this._followPitch,
+    };
+  }
+
+  getCharacterDirection() {
+    return this.getLookDirection();
+  }
+
+  getCameraLookDirection() {
+    return {
+      yaw: this.getCameraLookYaw(),
+      pitch: this.getCameraLookPitch(),
+    };
+  }
+
   /**
    * Populates or returns horizontal camera-relative forward vector on the XZ plane
    * (`+X East, +Z South; yaw 0 -> { x: 0, z: -1 }`). Zero allocations when
@@ -1188,10 +1212,6 @@ export class CameraRig {
         this._getFreeLookMinPitch(),
         this._getFreeLookMaxPitch()
       );
-    }
-    if (!this._hidingState.transitionOnly && Number.isFinite(this._hidingState.centerYaw)) {
-      this._fpYaw = normalizeAngle(this._hidingState.centerYaw);
-      this._followYaw = normalizeAngle(this._hidingState.centerYaw);
     }
     this._clampHidingAngles();
     return this.getHidingState();

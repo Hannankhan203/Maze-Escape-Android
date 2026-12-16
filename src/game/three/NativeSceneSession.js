@@ -29,8 +29,11 @@ import {
 } from '../mechanics/flareGunConfig';
 import {
   HIDING_SPOT_CONFIG,
+  HIDING_SPOT_TYPES,
   resolveHidingCameraPose,
 } from '../mechanics/hidingConfig';
+import { HidingControllerEngineBridge } from './hiding/HidingControllerEngineBridge';
+import { HidingInteractionCoordinator } from './hiding/HidingInteractionCoordinator';
 import {
   DEFAULT_MAX_BATTERY,
   FLASHLIGHT_DRAIN_RATE_PER_SEC,
@@ -550,6 +553,9 @@ export class NativeSceneSession {
 
     // Special hiding / hazard / arrival / stealth camera & interaction states
     this._hidingInteraction = null;
+    this._nearbyHidingSpot = null;
+    this._hidingDenialFeedback = null;
+    this._lastHidingInteractMs = -Infinity;
     this._hidingExposureState = {
       active: false,
       timeHiddenSec: 0,
@@ -562,6 +568,15 @@ export class NativeSceneSession {
       flashlightLeak: false,
       compromised: false,
     };
+    this._hidingBridge = new HidingControllerEngineBridge(this);
+    this._hidingCoordinator = new HidingInteractionCoordinator(this._hidingBridge);
+    this._hidingSpotStepScratch = {
+      flashlightActive: false,
+      reducedMotion: false,
+      playerWorldPos: null,
+      propColliders: null,
+    };
+    this._hidingFindOptionsScratch = { propColliders: null };
     this._hazardInteraction = null;
     this._arrivalInteraction = null;
     this._stealthState = null;
@@ -664,6 +679,7 @@ export class NativeSceneSession {
       spiritLanternActive: false,
       flashlightActive: false,
       collectiblesSteppedExternally: true,
+      hidingSpotsSteppedExternally: true,
     };
     this._collectibleUpdateOptionsScratch = {
       prevPlayerWorldPos: this._prevPlayerPosScratch,
@@ -680,6 +696,11 @@ export class NativeSceneSession {
       isSprinting: false,
       walkSpeed: 5.5,
       sprintSpeed: 9.0,
+      isFirstPerson: false,
+      isFirstPersonEmbodied: false,
+      isFirstPersonConnectedBody: false,
+      isHidingTransition: false,
+      isHidingConcealed: false,
       fpEmbodiedActive: false,
       fpLeanScale: 0.35,
       fpLookYawTwistFactor: 0.3,
@@ -695,6 +716,14 @@ export class NativeSceneSession {
       chamberLoaded: true,
       weaponReloading: false,
       weaponReloadProgress: 0,
+      metalCupboard: null,
+      elevatedPlatform: null,
+      pipeCrawlspace: null,
+      machinery: null,
+      wallAlcove: null,
+      heavyCurtains: null,
+      floorHatch: null,
+      storageShelves: null,
     };
 
     try {
@@ -740,7 +769,7 @@ export class NativeSceneSession {
             renderer: this.renderer,
             onFurnitureCue: (cuePayload) => this._emitFurnitureCue(cuePayload),
             onHidingAudioEvent: (audioPayload) =>
-              this._emitHidingAudioEvent(audioPayload),
+              this._dispatchSpotManagerAudioEvent(audioPayload),
           }
         );
         this._completeSceneSetup(controller, builtConfig);
@@ -1069,7 +1098,7 @@ export class NativeSceneSession {
             deferInactiveShadowCast: initialShadowDeferral,
             onFurnitureCue: (cuePayload) => this._emitFurnitureCue(cuePayload),
             onHidingAudioEvent: (audioPayload) =>
-              this._emitHidingAudioEvent(audioPayload),
+              this._dispatchSpotManagerAudioEvent(audioPayload),
             shouldCancel: () =>
               checkCancelled() || this._pendingInitVersion !== initVersion,
           }
@@ -1433,6 +1462,9 @@ export class NativeSceneSession {
 
     this._renderConfigInput.cameraMode = activeMode;
     this._minimapDirty = true;
+    this._hidingCoordinator?.syncCameraModeState?.({
+      immediate: Boolean(options?.immediate),
+    });
     this._applyPresentationAndWeaponSync(0, null);
     this._syncCameraFov(true);
 
@@ -1543,6 +1575,7 @@ export class NativeSceneSession {
   _isMovementLocked() {
     return Boolean(
       this.isSequenceProtected() ||
+        this._hidingCoordinator?.isBlockingMovement?.() ||
         (this._hidingInteraction?.active &&
           this._hidingInteraction.lockMovement) ||
         (this._hazardInteraction?.active &&
@@ -1578,6 +1611,15 @@ export class NativeSceneSession {
     } catch {
       // Isolate furniture cue listener errors from simulation loop.
     }
+  }
+
+  _dispatchSpotManagerAudioEvent(payload) {
+    if (this.isDisposed || !payload) return;
+    if (this._hidingBridge && !this._hidingBridge.isDisposed) {
+      this._hidingBridge.emitHidingAudioEvent(payload);
+      return;
+    }
+    this._emitHidingAudioEvent(payload);
   }
 
   _emitHidingAudioEvent(payload) {
@@ -1699,6 +1741,15 @@ export class NativeSceneSession {
     }
 
     if (nextActive) {
+      if (this._hidingCoordinator?.isActive?.()) {
+        this._hidingCoordinator.cancel({
+          immediate: true,
+          reason: 'level_transition',
+          placeAtEntry: false,
+        });
+      }
+      this._nearbyHidingSpot = null;
+      this._hidingDenialFeedback = null;
       if (this._hidingInteraction?.active) {
         this.clearHidingState();
       }
@@ -2031,6 +2082,15 @@ export class NativeSceneSession {
     if (this.isSpawnSequenceActive()) {
       this.cancelSpawnSequence({ silent: true });
     }
+    if (this._hidingCoordinator?.isActive?.()) {
+      this._hidingCoordinator.cancel({
+        immediate: true,
+        reason: 'extraction_sequence',
+        placeAtEntry: false,
+      });
+    }
+    this._nearbyHidingSpot = null;
+    this._hidingDenialFeedback = null;
     if (this._hidingInteraction?.active) {
       this.clearHidingState();
     }
@@ -2300,6 +2360,31 @@ export class NativeSceneSession {
       return;
     }
 
+    const mgr = this.hidingSpotManager;
+    if (mgr && !mgr.isDisposed && mgr.isPlayerHiding()) {
+      const status = mgr.getStealthStatus();
+      const activeSpot = mgr.getActiveSpot();
+      const maxDur = Math.max(
+        5,
+        Number.isFinite(activeSpot?.config?.maxDurationSec)
+          ? activeSpot.config.maxDurationSec
+          : exp.maxDurationSec || 22
+      );
+      const timeRemaining = Number.isFinite(status?.hidingTimeRemainingSec)
+        ? Math.max(0, status.hidingTimeRemainingSec)
+        : maxDur;
+      exp.active = true;
+      exp.maxDurationSec = maxDur;
+      exp.timeHiddenSec = Math.max(0, maxDur - timeRemaining);
+      exp.exposure = clamp(status?.hidingExposure ?? 0, 0, 1);
+      exp.warning = Boolean(status?.hidingWarning);
+      exp.flashlightLeak = Boolean(status?.hidingFlashlightLeak);
+      exp.compromised = Boolean(status?.hidingCompromised);
+      exp.flashlightDetectRange =
+        activeSpot?.config?.flashlightDetectRange ?? exp.flashlightDetectRange;
+      return;
+    }
+
     if (!exp.active) {
       this._syncHidingExposureConfig(this._hidingInteraction);
     }
@@ -2346,16 +2431,71 @@ export class NativeSceneSession {
     );
   }
 
+  _refreshNearbyHidingSpot(playerPos = null) {
+    if (
+      this.isDisposed ||
+      !this._initialized ||
+      this._isGameOver ||
+      this._hasWon ||
+      this.isSequenceProtected() ||
+      this._hazardInteraction?.active ||
+      this._hidingCoordinator?.isActive?.() ||
+      this.hidingSpotManager?.isPlayerHiding?.()
+    ) {
+      this._nearbyHidingSpot = null;
+      return null;
+    }
+
+    const mgr = this.hidingSpotManager;
+    const maze = this.mazeSceneData?.maze ?? null;
+    if (!mgr || mgr.isDisposed) {
+      this._nearbyHidingSpot = null;
+      return null;
+    }
+
+    const pos =
+      playerPos ||
+      this.playerController?.getPosition?.(this._currPlayerPosScratch) ||
+      null;
+    if (!pos) {
+      this._nearbyHidingSpot = null;
+      return null;
+    }
+
+    const cell = maze
+      ? worldToGrid(pos.x, pos.z, maze, this._currCellScratch)
+      : null;
+    this._hidingFindOptionsScratch.propColliders =
+      this.mazeController?.propColliders || null;
+    this._nearbyHidingSpot =
+      mgr.findNearestInteractable(pos, cell, this._hidingFindOptionsScratch) ||
+      null;
+    return this._nearbyHidingSpot;
+  }
+
+  _getActiveHidingDenial() {
+    const denial = this._hidingDenialFeedback;
+    if (!denial) return null;
+    if (nowMilliseconds() >= denial.expiresAtMs) {
+      this._hidingDenialFeedback = null;
+      return null;
+    }
+    return denial;
+  }
+
   _buildResolvedStealthState() {
     const manual =
       this._stealthState && typeof this._stealthState === 'object'
         ? this._stealthState
         : null;
+    const coordSnap = this._hidingCoordinator?.getSnapshot?.() || null;
+    const isCoordActive = Boolean(coordSnap?.active);
     const isHiding = Boolean(
       manual && typeof manual.isHiding === 'boolean'
         ? manual.isHiding
-        : this._hidingInteraction?.active &&
-            !this._hidingInteraction.transitionOnly
+        : isCoordActive ||
+            (this._hidingInteraction?.active &&
+              !this._hidingInteraction.transitionOnly)
     );
     const isHazardActive = Boolean(
       manual && typeof manual.isHazardActive === 'boolean'
@@ -2365,17 +2505,34 @@ export class NativeSceneSession {
             (this._arrivalInteraction?.active &&
               this._arrivalInteraction.disallowWeapon)
     );
+    const activeSpot =
+      this._hidingCoordinator?.getActiveSpot?.() ||
+      this.hidingSpotManager?.getActiveSpot?.() ||
+      null;
+    const nearbySpot = !isCoordActive ? this._nearbyHidingSpot : null;
+    const activeDenial = this._getActiveHidingDenial();
     const hidingSpotType =
-      manual?.hidingSpotType ?? this._hidingInteraction?.spotType ?? null;
+      manual?.hidingSpotType ??
+      coordSnap?.spotType ??
+      this._hidingInteraction?.spotType ??
+      null;
+    const isTransitioning = Boolean(coordSnap?.isTransitioning);
+    const isConcealed = Boolean(
+      coordSnap?.isConcealed ||
+        (!isCoordActive &&
+          this._hidingInteraction?.active &&
+          this._hidingInteraction.isConcealed)
+    );
     const exp = this._hidingExposureState;
     const flashlightExposed = Boolean(
       isHiding &&
+        !isTransitioning &&
         (exp.active ? exp.flashlightLeak : this._isFlashlightLit())
     );
     const hidingWarning = Boolean(
       manual && typeof manual.hidingWarning === 'boolean'
         ? manual.hidingWarning
-        : isHiding && (exp.warning || flashlightExposed)
+        : isHiding && !isTransitioning && (exp.warning || flashlightExposed)
     );
     const hidingFlashlightLeak = Boolean(
       manual && typeof manual.hidingFlashlightLeak === 'boolean'
@@ -2385,7 +2542,7 @@ export class NativeSceneSession {
     const hidingCompromised = Boolean(
       manual && typeof manual.hidingCompromised === 'boolean'
         ? manual.hidingCompromised
-        : isHiding && exp.compromised
+        : isHiding && !isTransitioning && exp.compromised
     );
     const hidingExposure = isHiding
       ? clamp(
@@ -2396,21 +2553,58 @@ export class NativeSceneSession {
           1
         )
       : 0;
-    const flashlightDetectRange = isHiding
-      ? exp.flashlightDetectRange
-      : 0;
-    const hidingTimeRemainingSec = isHiding
-      ? Math.max(0, (exp.maxDurationSec || 22) - exp.timeHiddenSec)
-      : 0;
+    const flashlightDetectRange = isHiding ? exp.flashlightDetectRange : 0;
+    const hidingTimeRemainingSec =
+      isHiding && !isTransitioning
+        ? Math.max(0, (exp.maxDurationSec || 22) - exp.timeHiddenSec)
+        : 0;
 
-    if (!manual && !isHiding && !isHazardActive && !hidingSpotType) {
+    const hidingSpotLabel =
+      activeSpot?.config?.shortLabel ||
+      activeSpot?.config?.label ||
+      (hidingSpotType ? HIDING_SPOT_CONFIG[hidingSpotType]?.shortLabel : null) ||
+      null;
+    const nearbyHidingPrompt = nearbySpot?.prompt || null;
+    const exitHidingPrompt =
+      isConcealed && !isTransitioning
+        ? activeSpot?.config?.exitPrompt ||
+          (hidingSpotType ? HIDING_SPOT_CONFIG[hidingSpotType]?.exitPrompt : null) ||
+          'Exit Hiding'
+        : null;
+    const interactionState = activeDenial
+      ? 'denied'
+      : coordSnap?.isEntering
+        ? 'entering'
+        : coordSnap?.isExiting
+          ? 'exiting'
+          : isConcealed
+            ? 'concealed'
+            : nearbySpot
+              ? 'available'
+              : 'idle';
+    const interactionPrompt =
+      activeDenial?.message ||
+      exitHidingPrompt ||
+      nearbyHidingPrompt ||
+      null;
+
+    if (
+      !manual &&
+      !isHiding &&
+      !isHazardActive &&
+      !hidingSpotType &&
+      !nearbySpot &&
+      !activeDenial
+    ) {
       return null;
     }
     return {
       ...(manual || {}),
       isHiding,
       isHazardActive,
+      hidingSpotId: activeSpot?.id || nearbySpot?.id || null,
       hidingSpotType,
+      hidingSpotLabel,
       hidingExposure,
       hidingWarning,
       hidingFlashlightLeak,
@@ -2419,22 +2613,66 @@ export class NativeSceneSession {
       flashlightDetectRange,
       hidingTimeRemainingSec,
       hidingLeakPrompt: hidingFlashlightLeak ? HIDING_LEAK_PROMPT : null,
+      nearbyHidingSpotId: nearbySpot?.id || null,
+      nearbyHidingSpotType: nearbySpot?.type || null,
+      nearbyHidingSpotLabel:
+        nearbySpot?.shortLabel || nearbySpot?.label || null,
+      nearbyHidingPrompt,
+      exitHidingPrompt,
+      interactionState,
+      interactionPrompt,
+      hidingDenialReason: activeDenial?.reason || null,
     };
   }
 
   getSpecialCameraState() {
     const stealthState = this._buildResolvedStealthState();
+    const coordSnap = this._hidingCoordinator?.getSnapshot?.() || null;
+    const isHiding = Boolean(
+      coordSnap?.active || this._hidingInteraction?.active
+    );
+    const isTransitioning = Boolean(coordSnap?.isTransitioning);
+    const isConcealed = Boolean(
+      coordSnap?.isConcealed ||
+        (!coordSnap?.active &&
+          this._hidingInteraction?.active &&
+          this._hidingInteraction.isConcealed)
+    );
+    const blockedInteractive = Boolean(
+      this.isDisposed ||
+        this._paused ||
+        this._isGameOver ||
+        this._hasWon ||
+        this.isSequenceProtected() ||
+        this._hazardInteraction?.active
+    );
     return {
-      isHiding: Boolean(this._hidingInteraction?.active),
-      hidingSpotType: this._hidingInteraction?.spotType ?? null,
-      hidingTransitionOnly: Boolean(this._hidingInteraction?.transitionOnly),
-      isConcealed: Boolean(
-        this._hidingInteraction?.active && this._hidingInteraction.isConcealed
+      isHiding,
+      hidingSpotId: stealthState?.hidingSpotId ?? null,
+      hidingSpotType:
+        coordSnap?.spotType ?? this._hidingInteraction?.spotType ?? null,
+      hidingSpotLabel: stealthState?.hidingSpotLabel ?? null,
+      hidingPhase: coordSnap?.state || (isConcealed ? 'concealed' : 'idle'),
+      hidingTransitionOnly: Boolean(
+        isTransitioning || this._hidingInteraction?.transitionOnly
       ),
+      isEnteringHiding: Boolean(coordSnap?.isEntering),
+      isExitingHiding: Boolean(coordSnap?.isExiting),
+      isConcealed,
       hidePlayerMesh: Boolean(
         this._hidingInteraction?.active &&
           this._hidingInteraction.hidePlayerMesh
       ),
+      nearbyHidingSpotId: stealthState?.nearbyHidingSpotId ?? null,
+      nearbyHidingSpotType: stealthState?.nearbyHidingSpotType ?? null,
+      nearbyHidingSpotLabel: stealthState?.nearbyHidingSpotLabel ?? null,
+      nearbyHidingPrompt: stealthState?.nearbyHidingPrompt ?? null,
+      exitHidingPrompt: stealthState?.exitHidingPrompt ?? null,
+      interactionPrompt: stealthState?.interactionPrompt ?? null,
+      canInteractHiding: Boolean(
+        !blockedInteractive && !isHiding && stealthState?.nearbyHidingSpotId
+      ),
+      canExitHiding: Boolean(!blockedInteractive && isConcealed && !isTransitioning),
       isHazardActive: Boolean(this._hazardInteraction?.active),
       hazardKind: this._hazardInteraction?.kind ?? null,
       isArrivalActive: Boolean(
@@ -2451,6 +2689,7 @@ export class NativeSceneSession {
       hidingFlashlightLeak: Boolean(stealthState?.hidingFlashlightLeak),
       hidingCompromised: Boolean(stealthState?.hidingCompromised),
       hidingExposure: stealthState?.hidingExposure ?? 0,
+      hidingTimeRemainingSec: stealthState?.hidingTimeRemainingSec ?? 0,
       stealthState,
     };
   }
@@ -2460,13 +2699,16 @@ export class NativeSceneSession {
     const prev = this._lastPublishedSpecialState;
 
     // Zero-allocation fast path for steady-state frames when no special camera/stealth
-    // interaction is active (normal corridor exploration).
+    // interaction or nearby hiding target is active.
     if (
       !force &&
       prev &&
       !prev.stealthState &&
       !prev._stealthKey &&
       !this._stealthState &&
+      !this._nearbyHidingSpot &&
+      !this._hidingDenialFeedback &&
+      !this._hidingCoordinator?.isActive?.() &&
       !this._hidingInteraction?.active &&
       !this._hazardInteraction?.active &&
       !this._arrivalInteraction?.active &&
@@ -2483,6 +2725,9 @@ export class NativeSceneSession {
         prev.hidingTransitionOnly === false &&
         prev.isConcealed === false &&
         prev.hidePlayerMesh === false &&
+        prev.nearbyHidingSpotId === null &&
+        prev.canInteractHiding === false &&
+        prev.canExitHiding === false &&
         prev.isHazardActive === false &&
         prev.hazardKind === null &&
         prev.isArrivalActive === false &&
@@ -2501,7 +2746,7 @@ export class NativeSceneSession {
 
     const next = this.getSpecialCameraState();
     const stealthKey = next.stealthState
-      ? `${next.stealthState.isHiding ? 1 : 0}:${next.stealthState.isHazardActive ? 1 : 0}:${next.stealthState.hidingSpotType || ''}:${next.stealthState.interactionPrompt || ''}:${next.stealthState.interactionState || ''}:${next.stealthState.hidingFlashlightLeak ? 1 : 0}:${next.stealthState.hidingWarning ? 1 : 0}:${next.stealthState.hidingCompromised ? 1 : 0}`
+      ? `${next.stealthState.isHiding ? 1 : 0}:${next.stealthState.isHazardActive ? 1 : 0}:${next.stealthState.hidingSpotType || ''}:${next.stealthState.nearbyHidingSpotId || ''}:${next.stealthState.interactionPrompt || ''}:${next.stealthState.interactionState || ''}:${next.stealthState.hidingFlashlightLeak ? 1 : 0}:${next.stealthState.hidingWarning ? 1 : 0}:${next.stealthState.hidingCompromised ? 1 : 0}:${Math.round(next.stealthState.hidingTimeRemainingSec || 0)}`
       : '';
     const prevStealthKey = prev?._stealthKey || '';
 
@@ -2509,10 +2754,15 @@ export class NativeSceneSession {
       force ||
       !prev ||
       prev.isHiding !== next.isHiding ||
+      prev.hidingSpotId !== next.hidingSpotId ||
       prev.hidingSpotType !== next.hidingSpotType ||
+      prev.hidingPhase !== next.hidingPhase ||
       prev.hidingTransitionOnly !== next.hidingTransitionOnly ||
       prev.isConcealed !== next.isConcealed ||
       prev.hidePlayerMesh !== next.hidePlayerMesh ||
+      prev.nearbyHidingSpotId !== next.nearbyHidingSpotId ||
+      prev.canInteractHiding !== next.canInteractHiding ||
+      prev.canExitHiding !== next.canExitHiding ||
       prev.isHazardActive !== next.isHazardActive ||
       prev.hazardKind !== next.hazardKind ||
       prev.isArrivalActive !== next.isArrivalActive ||
@@ -2535,6 +2785,145 @@ export class NativeSceneSession {
     }
   }
 
+  findNearestInteractableHidingSpot() {
+    return this._refreshNearbyHidingSpot();
+  }
+
+  getHidingState() {
+    const coordSnap = this._hidingCoordinator?.getSnapshot?.() || null;
+    const nearby = coordSnap?.active ? null : this._nearbyHidingSpot;
+    const special = this.getSpecialCameraState();
+    return {
+      isActive: Boolean(coordSnap?.active || this._hidingInteraction?.active),
+      isEntering: Boolean(coordSnap?.isEntering),
+      isConcealed: special.isConcealed,
+      isExiting: Boolean(coordSnap?.isExiting),
+      isTransitioning: Boolean(coordSnap?.isTransitioning),
+      isBlockingMovement: this._isMovementLocked(),
+      phase: special.hidingPhase,
+      spotId: special.hidingSpotId,
+      spotType: special.hidingSpotType,
+      spotLabel: special.hidingSpotLabel,
+      nearbySpot: nearby ? { ...nearby } : null,
+      prompt: special.interactionPrompt,
+      canInteract: special.canInteractHiding,
+      canExit: special.canExitHiding,
+      exposure: special.hidingExposure,
+      timeRemainingSec: special.hidingTimeRemainingSec,
+      flashlightLeak: special.hidingFlashlightLeak,
+      compromised: special.hidingCompromised,
+    };
+  }
+
+  startHidingEntry(spotOrId, options = {}) {
+    if (
+      this.isDisposed ||
+      !this._initialized ||
+      this._paused ||
+      this._isGameOver ||
+      this._hasWon ||
+      this.isSequenceProtected() ||
+      this._hazardInteraction?.active
+    ) {
+      return { handled: false, action: null, reason: 'blocked' };
+    }
+    if (!this._hidingCoordinator) {
+      return { handled: false, action: null, reason: 'unavailable' };
+    }
+    const nowMs = nowMilliseconds();
+    if (nowMs - this._lastHidingInteractMs < 180) {
+      return { handled: false, action: null, reason: 'debounced' };
+    }
+    if (this._hidingCoordinator.isTransitioning()) {
+      return { handled: false, action: null, reason: 'transition_in_progress' };
+    }
+    if (this._hidingCoordinator.isConcealed()) {
+      return { handled: false, action: null, reason: 'already_concealed' };
+    }
+
+    const res = this._hidingCoordinator.startEntry(spotOrId, options);
+    this._lastHidingInteractMs = nowMs;
+    if (res?.denied) {
+      this._hidingDenialFeedback = {
+        reason: res.reason || 'threat',
+        message: res.message || 'Cannot hide right now',
+        expiresAtMs: nowMs + 1800,
+      };
+      this._publishSpecialCameraState(true);
+      return res;
+    }
+    if (res?.handled) {
+      this._hidingDenialFeedback = null;
+      this._nearbyHidingSpot = null;
+      this._syncMovementLockToController();
+      this._publishWeaponHud(true);
+      this._publishSpecialCameraState(true);
+    }
+    return res;
+  }
+
+  interactWithNearestHidingSpot(options = {}) {
+    if (
+      this.isDisposed ||
+      !this._initialized ||
+      this._paused ||
+      this._isGameOver ||
+      this._hasWon ||
+      this.isSequenceProtected() ||
+      this._hazardInteraction?.active
+    ) {
+      return { handled: false, action: null, reason: 'blocked' };
+    }
+    if (
+      this._hidingCoordinator?.isConcealed?.() ||
+      this.hidingSpotManager?.isPlayerHiding?.()
+    ) {
+      return this.exitHidingSpot(options);
+    }
+    if (this._hidingCoordinator?.isTransitioning?.()) {
+      return { handled: false, action: null, reason: 'transition_in_progress' };
+    }
+    const nearest = this.findNearestInteractableHidingSpot();
+    if (!nearest) {
+      return { handled: false, action: null, reason: 'no_spot_nearby' };
+    }
+    return this.startHidingEntry(nearest, options);
+  }
+
+  exitHidingSpot(options = {}) {
+    if (
+      this.isDisposed ||
+      !this._initialized ||
+      this._paused ||
+      this._isGameOver ||
+      this._hasWon ||
+      this.isSequenceProtected()
+    ) {
+      return { handled: false, action: null, reason: 'blocked' };
+    }
+    if (!this._hidingCoordinator) {
+      return { handled: false, action: null, reason: 'unavailable' };
+    }
+    const forced = Boolean(options?.forced);
+    const nowMs = nowMilliseconds();
+    if (!forced && nowMs - this._lastHidingInteractMs < 180) {
+      return { handled: false, action: null, reason: 'debounced' };
+    }
+    const res = this._hidingCoordinator.startExit(options);
+    if (res?.handled) {
+      this._lastHidingInteractMs = nowMs;
+      this._hidingDenialFeedback = null;
+      this._syncMovementLockToController();
+      this._publishWeaponHud(true);
+      this._publishSpecialCameraState(true);
+    }
+    return res;
+  }
+
+  toggleHidingSpot(options = {}) {
+    return this.interactWithNearestHidingSpot(options);
+  }
+
   setHidingState(poseOrConfig = null, overrides = null) {
     if (this.isDisposed) return null;
     const resolved = resolveHidingCameraPose(poseOrConfig, overrides);
@@ -2547,13 +2936,14 @@ export class NativeSceneSession {
 
     if (this.playerController && !this.playerController.isDisposed) {
       const elevatedMount = Boolean(
-        resolved.spotType === 'elevated_platform' ||
-          resolved.spotType === 'machinery_hiding' ||
+        resolved.spotType === HIDING_SPOT_TYPES.ELEVATED_PLATFORM ||
+          resolved.spotType === HIDING_SPOT_TYPES.MACHINERY_HIDING ||
+          resolved.spotType === HIDING_SPOT_TYPES.FLOOR_HATCH ||
           resolved.suppressVerticalGrounding ||
           (Number.isFinite(resolved.playerOffsetY) &&
-            resolved.playerOffsetY > 0.05) ||
+            Math.abs(resolved.playerOffsetY) > 0.05) ||
           (Number.isFinite(resolved.playerPosition?.y) &&
-            resolved.playerPosition.y > 0.05)
+            Math.abs(resolved.playerPosition.y) > 0.05)
       );
       this.playerController.setVerticalGroundingSuppressed?.(elevatedMount, {
         syncFloorHeight: !elevatedMount,
@@ -3493,7 +3883,7 @@ export class NativeSceneSession {
 
   _stepCameraVisibilityHandoff(dt) {
     const handoff = this._cameraVisibilityHandoff;
-    if (!handoff.active || !this.cameraRig || !this.camera) return;
+    if (!handoff?.active || !this.cameraRig || !this.camera) return;
 
     const eyePos = this.cameraRig.getEyeWorldPosition(this._eyePosScratch);
     const camDistToEye = eyePos
@@ -3545,12 +3935,56 @@ export class NativeSceneSession {
     const effectiveTp = !isFpMode || showingFullDuringFpHandoff;
     const isSettledFp =
       !effectiveTp && !this.cameraRig?.isTransitioning();
+
+    const coord = this._hidingCoordinator;
+    const isHidingTransition = Boolean(coord?.isTransitioning?.());
+    const isCoordActive = Boolean(coord?.isActive?.());
+    const activeSpot = this.hidingSpotManager?.isPlayerHiding?.()
+      ? this.hidingSpotManager.getActiveSpot()
+      : null;
+
+    const isMachineryVisibleTP =
+      effectiveTp &&
+      Boolean(
+        coord?.machineryController?.isConcealed?.() ||
+          coord?.machineryController?.isTransitioning?.()
+      );
+    const isFloorHatchVisibleTP =
+      effectiveTp &&
+      Boolean(
+        coord?.floorHatchController?.isConcealed?.() ||
+          coord?.floorHatchController?.isTransitioning?.()
+      );
+
+    const blockedByActiveSpotCover = Boolean(
+      activeSpot?.config?.hidePlayerMesh &&
+        !isMachineryVisibleTP &&
+        !isFloorHatchVisibleTP
+    );
+    const manualConcealed = Boolean(
+      !isCoordActive &&
+        this._hidingInteraction?.active &&
+        this._hidingInteraction.isConcealed
+    );
+    const manualHideMesh = Boolean(
+      manualConcealed && this._hidingInteraction.hidePlayerMesh
+    );
+
     const isConcealed = Boolean(
-      this._hidingInteraction?.active && this._hidingInteraction.isConcealed
+      (coord?.isConcealed?.() && !isHidingTransition) || manualConcealed
     );
-    const hidePlayerMesh = Boolean(
-      isConcealed && this._hidingInteraction?.hidePlayerMesh
-    );
+
+    let hidePlayerMesh = false;
+    if (effectiveTp) {
+      hidePlayerMesh = Boolean(blockedByActiveSpotCover || manualHideMesh);
+    } else if (isHidingTransition) {
+      hidePlayerMesh = Boolean(blockedByActiveSpotCover);
+    } else if (isCoordActive || activeSpot) {
+      hidePlayerMesh = true;
+    } else {
+      hidePlayerMesh = Boolean(manualHideMesh);
+    }
+
     const useInteractionArms = Boolean(
       !effectiveTp &&
         !hidePlayerMesh &&
@@ -4150,11 +4584,27 @@ export class NativeSceneSession {
 
     // Update articulated player body animation before measuring world chest/head clearance
     const animMotion = this._animatorMotionScratch;
+    const coordActive = Boolean(this._hidingCoordinator?.isActive?.());
     animMotion.moved = Boolean(moveResult?.moved);
     animMotion.actualSpeed = Number.isFinite(moveResult?.actualSpeed)
       ? moveResult.actualSpeed
       : 0;
     animMotion.isSprinting = Boolean(moveResult?.isSprinting);
+    animMotion.isFirstPerson = flags.isFpMode;
+    animMotion.isFirstPersonEmbodied = Boolean(
+      !flags.effectiveTp &&
+        !coordActive &&
+        !this.hidingSpotManager?.isPlayerHiding?.()
+    );
+    animMotion.isFirstPersonConnectedBody = Boolean(
+      !flags.effectiveTp && !flags.hidePlayerMesh && !flags.hidingDuringTpHandoff
+    );
+    animMotion.isHidingTransition = Boolean(
+      this._hidingCoordinator?.isTransitioning?.()
+    );
+    animMotion.isHidingConcealed = Boolean(
+      this._hidingCoordinator?.isConcealed?.() || flags.isConcealed
+    );
     animMotion.fpEmbodiedActive = !flags.effectiveTp;
     animMotion.fpLeanScale = 0.35;
     animMotion.fpLookYawTwistFactor = 0.3;
@@ -4200,6 +4650,7 @@ export class NativeSceneSession {
     animMotion.skipArms = Boolean(
       !flags.effectiveTp && !flags.useInteractionArms && preliminaryShowFpRig
     );
+    this._hidingCoordinator?.populateAnimatorMotion?.(animMotion);
 
     this.mazeController.updatePlayerAnimation(dt, animMotion);
     if (this.isSpawnSequenceActive()) {
@@ -4876,6 +5327,22 @@ export class NativeSceneSession {
       this._flashlightActive = false;
     }
     if (this._isGameOver || this._hasWon) {
+      if (this._hidingCoordinator?.isActive?.()) {
+        if (this._isGameOver) {
+          this._hidingCoordinator.handleDamage({ lethal: true });
+        } else {
+          this._hidingCoordinator.cancel({
+            immediate: true,
+            reason: 'won',
+            placeAtEntry: false,
+          });
+        }
+      }
+      this._nearbyHidingSpot = null;
+      this._hidingDenialFeedback = null;
+      if (this._hidingInteraction?.active) {
+        this.clearHidingState();
+      }
       this.cancelSpawnSequence({ silent: true });
       this.cancelExtractionSequence({ silent: true });
       if (this._isGameOver) {
@@ -5746,18 +6213,82 @@ export class NativeSceneSession {
         this._syncArrivalCameraPose();
       }
 
-      const input = this._readEffectiveMovementInput();
-      const basis = this.cameraRig.getMovementBasis(this._movementBasisScratch);
-      this._playerUpdateOptionsScratch.movementLocked = this._isMovementLocked();
-      this.playerController?.setIgnorePropColliders?.(false);
-      moveResult = this.playerController.update(
-        dt,
-        input,
-        basis,
-        this._playerUpdateOptionsScratch
+      const hidingMgr = this.hidingSpotManager;
+      if (
+        hidingMgr &&
+        !hidingMgr.isDisposed &&
+        !this._isGameOver &&
+        !this._hasWon &&
+        !this.isSequenceProtected()
+      ) {
+        const stepOpts = this._hidingSpotStepScratch;
+        stepOpts.flashlightActive = Boolean(
+          this._flashlightActive &&
+            this._battery > 0 &&
+            !this._isGameOver &&
+            !this._hasWon
+        );
+        stepOpts.reducedMotion = Boolean(this._renderConfig.reducedMotion);
+        stepOpts.playerWorldPos =
+          this.playerController?.getPosition?.(this._currPlayerPosScratch) ||
+          null;
+        stepOpts.propColliders = this.mazeController?.propColliders || null;
+        const hidingUpdate = hidingMgr.update(dt, stepOpts);
+        if (hidingUpdate?.collidersDirty) {
+          this.mazeController?.syncHidingSpotColliders?.();
+        }
+        if (hidingUpdate?.warningTriggered) {
+          const warnSpot = hidingMgr.getActiveSpot?.();
+          if (warnSpot) {
+            this._hidingBridge?.emitHidingAudioEvent?.({
+              action: 'warning',
+              spotId: warnSpot.id,
+              spotType: warnSpot.type,
+              worldPos: warnSpot.interiorAnchor || warnSpot.worldPos,
+              subtitle: warnSpot.config?.subtitles?.warning || null,
+            });
+          }
+        }
+        if (hidingUpdate?.ejected && this._hidingCoordinator?.isConcealed?.()) {
+          this._hidingCoordinator.startExit({ forced: true });
+        }
+      }
+
+      const hidingControllerActive = Boolean(
+        !this._isGameOver &&
+          !this._hasWon &&
+          !this.isSequenceProtected() &&
+          this._hidingCoordinator?.update?.(dt)
       );
-      this._syncPlayerAnchorToCameraRig();
+
+      if (hidingControllerActive || this._hidingCoordinator?.isActive?.()) {
+        this.playerController?.setMovementLocked?.(true);
+        const curPos =
+          this.playerController?.getPosition?.(this._currPlayerPosScratch) ||
+          this._currPlayerPosScratch;
+        moveResult = {
+          moved: Boolean(this._animatorMotionScratch?.moved),
+          actualSpeed: Number(this._animatorMotionScratch?.actualSpeed) || 0,
+          isSprinting: false,
+          position: curPos,
+        };
+        this._syncPlayerAnchorToCameraRig();
+      } else {
+        const input = this._readEffectiveMovementInput();
+        const basis = this.cameraRig.getMovementBasis(this._movementBasisScratch);
+        this._playerUpdateOptionsScratch.movementLocked = this._isMovementLocked();
+        this.playerController?.setIgnorePropColliders?.(false);
+        moveResult = this.playerController.update(
+          dt,
+          input,
+          basis,
+          this._playerUpdateOptionsScratch
+        );
+        this._syncPlayerAnchorToCameraRig();
+      }
     }
+
+    this._refreshNearbyHidingSpot(moveResult?.position || null);
 
     // 3. Synchronize embodied presentation, hazard clearance, & camera rig
     const flags = this._applyPresentationAndWeaponSync(
@@ -5788,6 +6319,7 @@ export class NativeSceneSession {
     mazeUpdateOpts.spiritLanternActive = spiritLanternActive;
     mazeUpdateOpts.flashlightActive = Boolean(this._isFlashlightLit());
     mazeUpdateOpts.collectiblesSteppedExternally = true;
+    mazeUpdateOpts.hidingSpotsSteppedExternally = true;
     mazeUpdateOpts.suppressOutages = Boolean(
       spawnActive || extractionActive || this._levelTransitionState.active
     );
@@ -5934,6 +6466,14 @@ export class NativeSceneSession {
       cancelAnimationFrame(this._rafId);
       this._rafId = null;
     }
+    if (this._hidingCoordinator?.isTransitioning?.()) {
+      this._hidingCoordinator.cancel({
+        immediate: true,
+        reason: 'pause',
+        placeAtEntry: true,
+      });
+    }
+    this._hidingDenialFeedback = null;
     if (this._hazardInteraction?.active) {
       this.clearHazardInteractionState();
     }
@@ -6000,7 +6540,7 @@ export class NativeSceneSession {
             deferInactiveShadowCast: deferSwapInactiveShadow,
             onFurnitureCue: (cuePayload) => this._emitFurnitureCue(cuePayload),
             onHidingAudioEvent: (audioPayload) =>
-              this._emitHidingAudioEvent(audioPayload),
+              this._dispatchSpotManagerAudioEvent(audioPayload),
           }
         );
         if (!nextController) {
@@ -6066,6 +6606,9 @@ export class NativeSceneSession {
       this.cancelExtractionSequence({ silent: true });
       this._restoreBaselineShaftLighting();
 
+      this._hidingCoordinator?.reset?.();
+      this._nearbyHidingSpot = null;
+      this._hidingDenialFeedback = null;
       this._hidingInteraction = null;
       this._resetHidingExposureState();
       this._hazardInteraction = null;
@@ -6895,7 +7438,25 @@ export class NativeSceneSession {
     }
     this._elevatorExtractionSequence = null;
 
+    try {
+      this._hidingCoordinator?.dispose?.();
+    } catch {
+      // Ignore hiding coordinator teardown errors.
+    }
+    this._hidingCoordinator = null;
+
+    try {
+      this._hidingBridge?.dispose?.();
+    } catch {
+      // Ignore hiding bridge teardown errors.
+    }
+    this._hidingBridge = null;
+
     this._movementInputSourceRef = null;
+    this._nearbyHidingSpot = null;
+    this._hidingDenialFeedback = null;
+    this._hidingSpotStepScratch = null;
+    this._hidingFindOptionsScratch = null;
     this._hidingInteraction = null;
     this._resetHidingExposureState();
     this._hazardInteraction = null;

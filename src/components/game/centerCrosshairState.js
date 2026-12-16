@@ -71,6 +71,29 @@ export function resolveCrosshairFeedbackState(
   const pipesActiveHazardId = stealthState?.pipesActiveHazardId || null;
   const pipesFeedback = stealthState?.pipesFeedback || null;
 
+  const hidingInteractionState = stealthState?.interactionState || 'idle';
+  const hidingDenialReason = stealthState?.hidingDenialReason || null;
+  const nearbyHidingPrompt = stealthState?.nearbyHidingPrompt || null;
+  const exitHidingPrompt = stealthState?.exitHidingPrompt || null;
+  const hidingInteractionPrompt = stealthState?.interactionPrompt || null;
+
+  if (hidingDenialReason) {
+    return {
+      targetState: CROSSHAIR_TARGET_STATES.INVALID_PLACEMENT,
+      rubbleState,
+      targetedPieceId,
+      carriedPieceId,
+      furnitureState,
+      furnitureTargetedHazardId,
+      furnitureActiveHazardId,
+      pipesState,
+      pipesTargetedHazardId,
+      pipesActiveHazardId,
+      hintKey: null,
+      hintText: hidingInteractionPrompt || 'Cannot hide right now',
+    };
+  }
+
   if (feedback || (canPlace && !placementValid)) {
     return {
       targetState: CROSSHAIR_TARGET_STATES.INVALID_PLACEMENT,
@@ -119,6 +142,43 @@ export function resolveCrosshairFeedbackState(
       pipesActiveHazardId,
       hintKey: null,
       hintText: pipesFeedback,
+    };
+  }
+
+  if (hidingInteractionState === 'entering' || hidingInteractionState === 'exiting') {
+    return {
+      targetState: CROSSHAIR_TARGET_STATES.CARRYING,
+      rubbleState,
+      targetedPieceId: null,
+      carriedPieceId: null,
+      furnitureState,
+      furnitureTargetedHazardId,
+      furnitureActiveHazardId,
+      pipesState,
+      pipesTargetedHazardId,
+      pipesActiveHazardId,
+      hintKey: null,
+      hintText:
+        hidingInteractionState === 'entering'
+          ? 'Entering cover...'
+          : 'Exiting cover...',
+    };
+  }
+
+  if (hidingInteractionState === 'concealed' || stealthState?.isHiding) {
+    return {
+      targetState: CROSSHAIR_TARGET_STATES.VALID_TARGET,
+      rubbleState,
+      targetedPieceId: null,
+      carriedPieceId: null,
+      furnitureState,
+      furnitureTargetedHazardId,
+      furnitureActiveHazardId,
+      pipesState,
+      pipesTargetedHazardId,
+      pipesActiveHazardId,
+      hintKey: null,
+      hintText: exitHidingPrompt || 'Exit Hiding',
     };
   }
 
@@ -230,6 +290,15 @@ export function resolveCrosshairFeedbackState(
       };
     }
 
+    if (nearbyHidingPrompt) {
+      return {
+        ...baseWeaponFeedback,
+        targetState: CROSSHAIR_TARGET_STATES.VALID_TARGET,
+        hintKey: null,
+        hintText: nearbyHidingPrompt,
+      };
+    }
+
     return {
       ...baseWeaponFeedback,
       targetState: CROSSHAIR_TARGET_STATES.WEAPON_READY,
@@ -290,6 +359,23 @@ export function resolveCrosshairFeedbackState(
       hintKey: null,
       hintText:
         pipesState === 'gripping' ? 'Picking up pipes' : 'Pick up pipes',
+    };
+  }
+
+  if (nearbyHidingPrompt) {
+    return {
+      targetState: CROSSHAIR_TARGET_STATES.VALID_TARGET,
+      rubbleState,
+      targetedPieceId: null,
+      carriedPieceId: null,
+      furnitureState,
+      furnitureTargetedHazardId: null,
+      furnitureActiveHazardId: null,
+      pipesState,
+      pipesTargetedHazardId: null,
+      pipesActiveHazardId: null,
+      hintKey: null,
+      hintText: nearbyHidingPrompt,
     };
   }
 

@@ -843,6 +843,13 @@ export function resolveHidingCameraPose(spotOrType = null, overrides = null) {
     tpFreeLookMinFloorY: Number.isFinite(merged.tpFreeLookMinFloorY)
       ? merged.tpFreeLookMinFloorY
       : null,
+    playerOffsetY: Number.isFinite(merged.playerOffsetY)
+      ? merged.playerOffsetY
+      : 0,
+    suppressVerticalGrounding: Boolean(merged.suppressVerticalGrounding),
+    tpFreeLookMinOutwardZ: Number.isFinite(merged.tpFreeLookMinOutwardZ)
+      ? merged.tpFreeLookMinOutwardZ
+      : null,
     playerPosition:
       merged.playerPosition && typeof merged.playerPosition === 'object'
         ? {
