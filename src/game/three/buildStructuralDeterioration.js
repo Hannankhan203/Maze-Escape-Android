@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { CELL_TYPES } from '../generation/mazeConfig';
 import { PROP_PLACEMENT_SPECS } from '../generation/environmentalPropPlacement';
+import { resolveFloorHatchCutouts } from '../generation/hidingSpotPlacement';
 import { createRng } from '../../utils/rng';
 import { CELL_SIZE, WALL_HEIGHT, gridToWorld } from '../world/worldCoords';
 import { MAZE_CEILING_CONFIG } from './buildMazeCeiling';
@@ -1752,9 +1753,14 @@ function buildFloorExclusionContext(maze, shaftCutouts) {
     });
   }
 
-  // Elevator shaft cutouts
-  for (let i = 0; i < shaftCutouts.length; i += 1) {
-    const c = shaftCutouts[i];
+  // Elevator shaft cutouts + Floor Hatch pit openings
+  const hatchCutouts =
+    Array.isArray(maze?.floorHatchCutouts) && maze.floorHatchCutouts.length > 0
+      ? maze.floorHatchCutouts
+      : resolveFloorHatchCutouts(maze);
+  const floorCutouts = [...shaftCutouts, ...hatchCutouts];
+  for (let i = 0; i < floorCutouts.length; i += 1) {
+    const c = floorCutouts[i];
     exclusionBoxes.push({
       minX: c.minX - 0.3,
       maxX: c.maxX + 0.3,
@@ -1762,13 +1768,14 @@ function buildFloorExclusionContext(maze, shaftCutouts) {
       maxY: 0.4,
       minZ: c.minZ - 0.3,
       maxZ: c.maxZ + 0.3,
-      kind: 'elevator_shaft',
+      kind: c.kind === 'hiding_spot' ? 'floor_hatch' : 'elevator_shaft',
     });
   }
 
   return {
     exclusionBoxes,
     exclusionHash: buildBoxSpatialHash(exclusionBoxes),
+    floorCutouts,
   };
 }
 
@@ -1798,7 +1805,7 @@ function buildFloorStructuralDeterioration(maze, { worldSeed, densityScale, shaf
       if (
         doesBoxOverlapAny(
           { minX: wp.x - 0.25, maxX: wp.x + 0.25, minZ: wp.z - 0.25, maxZ: wp.z + 0.25 },
-          shaftCutouts,
+          ctx.floorCutouts,
           0.3
         )
       ) {

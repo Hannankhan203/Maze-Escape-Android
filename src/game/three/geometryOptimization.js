@@ -401,11 +401,46 @@ export function buildMergedBoxesWithCulling(
   return geometry;
 }
 
+function subtractCutoutsFromFloorRect(baseRect, cutouts) {
+  let rects = [baseRect];
+  for (let c = 0; c < cutouts.length; c += 1) {
+    const cut = cutouts[c];
+    const next = [];
+    for (let i = 0; i < rects.length; i += 1) {
+      const r = rects[i];
+      const ox0 = Math.max(r.x0, cut.x0);
+      const ox1 = Math.min(r.x1, cut.x1);
+      const oz0 = Math.max(r.z0, cut.z0);
+      const oz1 = Math.min(r.z1, cut.z1);
+      if (ox1 - ox0 <= 1e-4 || oz1 - oz0 <= 1e-4) {
+        next.push(r);
+        continue;
+      }
+      if (ox0 - r.x0 > 1e-4) {
+        next.push({ x0: r.x0, x1: ox0, z0: r.z0, z1: r.z1 });
+      }
+      if (r.x1 - ox1 > 1e-4) {
+        next.push({ x0: ox1, x1: r.x1, z0: r.z0, z1: r.z1 });
+      }
+      if (oz0 - r.z0 > 1e-4) {
+        next.push({ x0: ox0, x1: ox1, z0: r.z0, z1: oz0 });
+      }
+      if (r.z1 - oz1 > 1e-4) {
+        next.push({ x0: ox0, x1: ox1, z0: oz1, z1: r.z1 });
+      }
+    }
+    rects = next;
+    if (rects.length === 0) break;
+  }
+  return rects;
+}
+
 /**
  * Builds an optimized indexed floor slab geometry preserving the `(segX + 1) × (segZ + 1)`
  * subdivided top (+Y) grid required for smooth per-vertex wall-contact AO and macro concrete
- * shading, while collapsing outer perimeter skirts to single quads and omitting hidden
- * underside or interior chunk-seam faces via `skipFaces`.
+ * shading, while collapsing outer perimeter skirts to single quads, omitting hidden
+ * underside or interior chunk-seam faces via `skipFaces`, and slicing around world-space
+ * `cutouts` (such as `floor_hatch` maintenance pit openings).
  */
 export function buildOptimizedFloorGeometry({
   width,
@@ -414,6 +449,9 @@ export function buildOptimizedFloorGeometry({
   segX,
   segZ,
   skipFaces = FACE_BOT,
+  cutouts = null,
+  offsetX = 0,
+  offsetZ = 0,
 }) {
   const hw = width * 0.5;
   const hd = depth * 0.5;
@@ -423,7 +461,125 @@ export function buildOptimizedFloorGeometry({
   const rows = Math.max(1, Math.floor(segZ));
   const rowStride = cols + 1;
   const topVertCount = rowStride * (rows + 1);
-  const topFullCells = cols * rows;
+
+  const localCutouts = [];
+  if (Array.isArray(cutouts) && cutouts.length > 0) {
+    for (let i = 0; i < cutouts.length; i += 1) {
+      const cut = cutouts[i];
+      if (!cut) continue;
+      const x0 = cut.minX - offsetX;
+      const x1 = cut.maxX - offsetX;
+      const z0 = cut.minZ - offsetZ;
+      const z1 = cut.maxZ - offsetZ;
+      if (x1 > -hw + 1e-4 && x0 < hw - 1e-4 && z1 > -hd + 1e-4 && z0 < hd - 1e-4) {
+        localCutouts.push({
+          x0: Math.max(-hw, x0),
+          x1: Math.min(hw, x1),
+          z0: Math.max(-hd, z0),
+          z1: Math.min(hd, z1),
+        });
+      }
+    }
+  }
+
+  let cutCellQuads = null;
+  let topFullCells = cols * rows;
+  let topCutQuads = 0;
+
+  if (localCutouts.length > 0) {
+    cutCellQuads = new Map();
+    topFullCells = 0;
+    for (let iz = 0; iz < rows; iz += 1) {
+      const cz0 = -hd + (iz / rows) * depth;
+      const cz1 = -hd + ((iz + 1) / rows) * depth;
+      for (let ix = 0; ix < cols; ix += 1) {
+        const cx0 = -hw + (ix / cols) * width;
+        const cx1 = -hw + ((ix + 1) / cols) * width;
+        const overlapping = [];
+        for (let c = 0; c < localCutouts.length; c += 1) {
+          const cut = localCutouts[c];
+          if (
+            cut.x1 > cx0 + 1e-4 &&
+            cut.x0 < cx1 - 1e-4 &&
+            cut.z1 > cz0 + 1e-4 &&
+            cut.z0 < cz1 - 1e-4
+          ) {
+            overlapping.push(cut);
+          }
+        }
+        if (overlapping.length === 0) {
+          topFullCells += 1;
+        } else if (overlapping.length === 1) {
+          const cut = overlapping[0];
+          let ox0 = Math.max(cx0, cut.x0);
+          let ox1 = Math.min(cx1, cut.x1);
+          let oz0 = Math.max(cz0, cut.z0);
+          let oz1 = Math.min(cz1, cut.z1);
+          if (ox0 - cx0 <= 1e-4) ox0 = cx0;
+          if (cx1 - ox1 <= 1e-4) ox1 = cx1;
+          if (oz0 - cz0 <= 1e-4) oz0 = cz0;
+          if (cz1 - oz1 <= 1e-4) oz1 = cz1;
+          const quads = [];
+          if (ox1 > ox0 + 1e-4 && oz1 > oz0 + 1e-4) {
+            if (oz0 > cz0) {
+              quads.push([
+                [cx0, cz0],
+                [ox0, oz0],
+                [ox1, oz0],
+                [cx1, cz0],
+              ]);
+            }
+            if (cz1 > oz1) {
+              quads.push([
+                [ox0, oz1],
+                [cx0, cz1],
+                [cx1, cz1],
+                [ox1, oz1],
+              ]);
+            }
+            if (ox0 > cx0) {
+              quads.push([
+                [cx0, cz0],
+                [cx0, cz1],
+                [ox0, oz1],
+                [ox0, oz0],
+              ]);
+            }
+            if (cx1 > ox1) {
+              quads.push([
+                [ox1, oz0],
+                [ox1, oz1],
+                [cx1, cz1],
+                [cx1, cz0],
+              ]);
+            }
+          } else {
+            quads.push([
+              [cx0, cz0],
+              [cx0, cz1],
+              [cx1, cz1],
+              [cx1, cz0],
+            ]);
+          }
+          cutCellQuads.set(iz * cols + ix, quads);
+          topCutQuads += quads.length;
+        } else {
+          const strips = subtractCutoutsFromFloorRect(
+            { x0: cx0, x1: cx1, z0: cz0, z1: cz1 },
+            overlapping
+          );
+          const quads = strips.map((st) => [
+            [st.x0, st.z0],
+            [st.x0, st.z1],
+            [st.x1, st.z1],
+            [st.x1, st.z0],
+          ]);
+          cutCellQuads.set(iz * cols + ix, quads);
+          topCutQuads += quads.length;
+        }
+      }
+    }
+  }
 
   const sideFlags = [
     FACE_BOT,
@@ -439,8 +595,8 @@ export function buildOptimizedFloorGeometry({
     }
   }
 
-  const vertCount = topVertCount + extraQuads * 4;
-  const idxCount = (topFullCells * 2 + extraQuads * 2) * 3;
+  const vertCount = topVertCount + (topCutQuads + extraQuads) * 4;
+  const idxCount = (topFullCells * 2 + (topCutQuads + extraQuads) * 2) * 3;
 
   const positions = new Float32Array(vertCount * 3);
   const normals = new Float32Array(vertCount * 3);
@@ -470,22 +626,6 @@ export function buildOptimizedFloorGeometry({
   }
 
   let iCursor = 0;
-  for (let iz = 0; iz < rows; iz += 1) {
-    for (let ix = 0; ix < cols; ix += 1) {
-      const a = ix + iz * rowStride;
-      const b = a + 1;
-      const c = a + rowStride;
-      const d = b + rowStride;
-      indices[iCursor] = a;
-      indices[iCursor + 1] = c;
-      indices[iCursor + 2] = b;
-      indices[iCursor + 3] = c;
-      indices[iCursor + 4] = d;
-      indices[iCursor + 5] = b;
-      iCursor += 6;
-    }
-  }
-
   const pushQuad = (pts, nx, ny, nz) => {
     const base = vCursor;
     for (let k = 0; k < 4; k += 1) {
@@ -509,6 +649,40 @@ export function buildOptimizedFloorGeometry({
     indices[iCursor + 5] = base + 3;
     iCursor += 6;
   };
+
+  for (let iz = 0; iz < rows; iz += 1) {
+    for (let ix = 0; ix < cols; ix += 1) {
+      const quads = cutCellQuads ? cutCellQuads.get(iz * cols + ix) : null;
+      if (!quads) {
+        const a = ix + iz * rowStride;
+        const b = a + 1;
+        const c = a + rowStride;
+        const d = b + rowStride;
+        indices[iCursor] = a;
+        indices[iCursor + 1] = c;
+        indices[iCursor + 2] = b;
+        indices[iCursor + 3] = c;
+        indices[iCursor + 4] = d;
+        indices[iCursor + 5] = b;
+        iCursor += 6;
+      } else {
+        for (let q = 0; q < quads.length; q += 1) {
+          const pts = quads[q];
+          pushQuad(
+            [
+              [pts[0][0], ht, pts[0][1], (pts[0][0] + hw) / width, 1 - (pts[0][1] + hd) / depth],
+              [pts[1][0], ht, pts[1][1], (pts[1][0] + hw) / width, 1 - (pts[1][1] + hd) / depth],
+              [pts[2][0], ht, pts[2][1], (pts[2][0] + hw) / width, 1 - (pts[2][1] + hd) / depth],
+              [pts[3][0], ht, pts[3][1], (pts[3][0] + hw) / width, 1 - (pts[3][1] + hd) / depth],
+            ],
+            0,
+            1,
+            0
+          );
+        }
+      }
+    }
+  }
 
   if (!(skipFaces & FACE_BOT)) {
     pushQuad(

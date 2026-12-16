@@ -4,12 +4,22 @@ import {
   HIDING_SPOT_TYPES,
   MACHINERY_CONCEALED_BODY_YAW_OFFSET,
   PIPE_CRAWLSPACE_CONCEALED_BODY_YAW_OFFSET,
+  STORAGE_SHELVES_CONCEALED_BODY_YAW_OFFSET,
   localToWorldSpotOffset,
 } from '../mechanics/hidingConfig';
 import {
   HIDING_SPOT_CATEGORY,
   createHidingSpotRecord,
 } from '../mechanics/hidingSpotModel';
+import { hasLineOfSightInMaze } from '../world/gridCollision';
+import {
+  DEFAULT_RENDER_QUALITY_PRESET,
+  normalizeQualityPreset,
+} from './renderConfig';
+import {
+  disposeMaterialWithTierPeer,
+  isSharedResource,
+} from './sharedResources';
 
 const TWO_PI = Math.PI * 2;
 
@@ -23,15 +33,6 @@ function normalizeAngleSigned(angle) {
   if (a < 0) a += TWO_PI;
   return a - Math.PI;
 }
-import { hasLineOfSightInMaze } from '../world/gridCollision';
-import {
-  DEFAULT_RENDER_QUALITY_PRESET,
-  normalizeQualityPreset,
-} from './renderConfig';
-import {
-  disposeMaterialWithTierPeer,
-  isSharedResource,
-} from './sharedResources';
 
 /**
  * Shared runtime instance wrapper for an individual hiding spot in THE ABYSS Android.
@@ -356,7 +357,9 @@ export class HidingSpotAgent {
     );
 
     return {
-      hasElevation: deckY > 0.05 || Boolean(this.staticConfig?.capabilities?.elevated),
+      hasElevation: Math.abs(deckY) > 0.05 || Boolean(this.staticConfig?.capabilities?.elevated),
+      hasSubfloorPit: deckY < -0.05,
+      verticalDisplacement: deckY,
       deckY,
       playerOffsetY: deckY,
       suppressVerticalGrounding,
@@ -401,12 +404,16 @@ export class HidingSpotAgent {
     } else if (this.type === HIDING_SPOT_TYPES.METAL_CUPBOARD) {
       concealedYawOffset = -0.22;
     } else if (this.type === HIDING_SPOT_TYPES.STORAGE_SHELVES) {
-      concealedYawOffset = 0.24;
+      concealedYawOffset = STORAGE_SHELVES_CONCEALED_BODY_YAW_OFFSET;
     } else if (this.type === HIDING_SPOT_TYPES.WALL_ALCOVE) {
       concealedYawOffset = Number.isFinite(placement.concealedYawOffset)
         ? placement.concealedYawOffset
         : 0;
     } else if (this.type === HIDING_SPOT_TYPES.HEAVY_INDUSTRIAL_CURTAINS) {
+      concealedYawOffset = Number.isFinite(placement.concealedYawOffset)
+        ? placement.concealedYawOffset
+        : 0;
+    } else if (this.type === HIDING_SPOT_TYPES.FLOOR_HATCH) {
       concealedYawOffset = Number.isFinite(placement.concealedYawOffset)
         ? placement.concealedYawOffset
         : 0;
@@ -456,7 +463,9 @@ export class HidingSpotAgent {
     };
     const interiorAnchor = this.interiorAnchor ? { ...this.interiorAnchor } : toWorld(interiorLocal);
 
-    const hasElevation = deckY > 0.05 || Boolean(staticMeta?.capabilities?.elevated);
+    const hasElevation =
+      Math.abs(deckY) > 0.05 || Boolean(staticMeta?.capabilities?.elevated);
+    const hasSubfloorPit = deckY < -0.05;
     const playerOffsetY = Number.isFinite(pose.playerOffsetY) ? pose.playerOffsetY : deckY;
     const suppressVerticalGrounding = Boolean(
       this.type === HIDING_SPOT_TYPES.ELEVATED_PLATFORM ||
@@ -574,6 +583,41 @@ export class HidingSpotAgent {
         mustCrouchToEnter: false,
         standingAllowed: true,
       };
+    } else if (this.type === HIDING_SPOT_TYPES.FLOOR_HATCH) {
+      const ladderTopLocal = ud?.ladderTopLocal ||
+        placement.ladderTopLocal || { x: 0, y: -0.2, z: 0.08 };
+      const ladderBottomLocal = ud?.ladderBottomLocal ||
+        placement.ladderBottomLocal || { x: 0, y: -1.24, z: 0.08 };
+      clearance = {
+        pitDepth: placement.pitDepth ?? 1.24,
+        pitWidth: placement.pitWidth ?? 1.12,
+        pitDepthSpan: placement.pitDepthSpan ?? 1.12,
+        collarHeight: placement.collarHeight ?? 0.12,
+        collarClearPeakY: placement.collarClearPeakY ?? 0.14,
+        ladderTopLocal: { ...ladderTopLocal },
+        ladderTopWorld: toWorld(ladderTopLocal),
+        ladderBottomLocal: { ...ladderBottomLocal },
+        ladderBottomWorld: toWorld(ladderBottomLocal),
+        fpPeepOpenProgress: placement.fpPeepOpenProgress ?? 0.18,
+        tpCutawayOpacity: placement.tpCutawayOpacity ?? 0.28,
+        mustDescendToEnter: true,
+        mustCrouchToEnter: true,
+        standingAllowed: false,
+      };
+    } else if (this.type === HIDING_SPOT_TYPES.STORAGE_SHELVES) {
+      const tarpPivotLocal = ud?.tarpPivotLocal ||
+        placement.tarpPivotLocal || { x: 0, y: 1.36, z: 0.38 };
+      clearance = {
+        midShelfClearance: placement.midShelfClearance ?? 1.355,
+        topShelfHeight: placement.topShelfHeight ?? 2.08,
+        bayWidth: placement.bayWidth ?? 1.46,
+        bayDepth: placement.bayDepth ?? 0.8075,
+        tarpPivotLocal: { ...tarpPivotLocal },
+        tarpPivotWorld: toWorld(tarpPivotLocal),
+        tpCutawayOpacity: placement.tpCutawayOpacity ?? 0.28,
+        mustCrouchToEnter: true,
+        standingAllowed: false,
+      };
     }
 
     return {
@@ -610,6 +654,8 @@ export class HidingSpotAgent {
         deckY,
         playerOffsetY,
         hasElevation,
+        hasSubfloorPit,
+        verticalDisplacement: deckY,
         suppressVerticalGrounding,
         requiresGroundingSuppression: suppressVerticalGrounding,
       },
@@ -1148,12 +1194,22 @@ export class HidingSpotAgent {
       );
     } else {
       const targetOpen =
-        this._doorPulseTimer > 0
-          ? 0.85
-          : this.isOccupied &&
-              this.type === HIDING_SPOT_TYPES.HEAVY_INDUSTRIAL_CURTAINS
-            ? 0.14
-            : 0;
+        this.type === HIDING_SPOT_TYPES.FLOOR_HATCH
+          ? this.isOccupied
+            ? 0.28
+            : this._doorPulseTimer > 0
+              ? 0.92
+              : 0
+          : this.type === HIDING_SPOT_TYPES.STORAGE_SHELVES
+            ? this._doorPulseTimer > 0
+              ? 0.85
+              : 0
+            : this._doorPulseTimer > 0
+              ? 0.85
+              : this.isOccupied &&
+                  this.type === HIDING_SPOT_TYPES.HEAVY_INDUSTRIAL_CURTAINS
+                ? 0.14
+                : 0;
       this._openProgress += (targetOpen - this._openProgress) * alpha;
       if (targetOpen === 0 && this._openProgress < 1e-4) {
         this._openProgress = 0;

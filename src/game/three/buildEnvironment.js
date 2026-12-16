@@ -1,11 +1,14 @@
 import * as THREE from 'three';
 import { CELL_SIZE } from '../world/worldCoords';
+import { resolveFloorHatchCutouts } from '../generation/hidingSpotPlacement';
 import {
   DEFAULT_RENDER_QUALITY_PRESET,
   RENDERER_DEFAULTS,
   resolveRenderConfig,
   shouldUseSecondaryFillLight,
 } from './renderConfig';
+import { subtractCutoutRectsFromBoxes } from './buildElevatorScenery';
+import { buildMergedBoxesWithCulling } from './geometryOptimization';
 import {
   getMazeSurfaceTextureSet,
   resolveTextureQualityPreset,
@@ -218,11 +221,42 @@ function createEnvironmentBase(
   // -------------------------------------------------------------------------
   const plinthWidth = mazeWidth + 4.4;
   const plinthDepth = mazeDepth + 4.4;
-  const plinthGeo = new THREE.BoxGeometry(
-    plinthWidth,
-    ENVIRONMENT_DEFAULTS.plinthThickness,
-    plinthDepth
-  );
+  const hatchCutouts =
+    Array.isArray(maze?.floorHatchCutouts) && maze.floorHatchCutouts.length > 0
+      ? maze.floorHatchCutouts
+      : resolveFloorHatchCutouts(maze);
+  let plinthGeo = null;
+  if (hatchCutouts.length > 0) {
+    const basePlinthBoxes = [
+      {
+        cx: 0,
+        cy: 0,
+        cz: 0,
+        sx: plinthWidth,
+        sy: ENVIRONMENT_DEFAULTS.plinthThickness,
+        sz: plinthDepth,
+        cullFaces: 0,
+      },
+    ];
+    const plinthPieces = subtractCutoutRectsFromBoxes(
+      basePlinthBoxes,
+      hatchCutouts,
+      0.004
+    );
+    plinthGeo = buildMergedBoxesWithCulling(plinthPieces, {
+      tileUnits: CELL_SIZE * 2,
+      worldTileUVs: false,
+      storeBoxBounds: false,
+      includeVertexColors: false,
+    });
+  }
+  if (!plinthGeo) {
+    plinthGeo = new THREE.BoxGeometry(
+      plinthWidth,
+      ENVIRONMENT_DEFAULTS.plinthThickness,
+      plinthDepth
+    );
+  }
   const plinthMat = createTieredMaterial(
     {
       color: ENVIRONMENT_DEFAULTS.plinthColorHex,

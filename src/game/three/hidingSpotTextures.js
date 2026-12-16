@@ -24,7 +24,8 @@ import {
  * Pure JavaScript procedural PBR DataTexture and tiered material helpers for
  * THE ABYSS Android Hiding Spots (`metal_cupboard`, `elevated_platform`,
  * `pipe_crawlspace`, `machinery_hiding`, `wall_alcove`,
- * `heavy_industrial_curtains`, and shared industrial surface families).
+ * `heavy_industrial_curtains`, `floor_hatch`, `storage_shelves`, and shared
+ * industrial surface families).
  *
  * Strictly mobile-safe for Expo / Hermes / expo-gl:
  * - Zero `CanvasTexture` / DOM 2D canvas dependencies
@@ -65,6 +66,7 @@ const HIDING_TEXTURE_FAMILIES = Object.freeze([
   'heavyVinyl',
   'canvasTarp',
   'concreteWall',
+  'timberCrate',
 ]);
 
 const hidingTexturePool = new Map();
@@ -370,6 +372,47 @@ function createFamilyBuilder(family, spec) {
             0.92
           );
           writePixel(p, lum * 0.98, lum, lum * 1.03, rough, bump);
+        } else if (family === 'timberCrate') {
+          // Stenciled industrial cargo crate planks with wood grain fibers, knots, and slat seams
+          const plankPhase = (v * 4) % 1;
+          const plankIndex = Math.floor(v * 4);
+          const plankShift = hash2i(plankIndex, 17, 10243) * 0.37;
+          const slatSeam =
+            plankPhase < 0.045 || plankPhase > 0.955 ? 0.24 : 0;
+          const grainWave = samplePeriodicFbm(
+            u + plankShift,
+            v * 0.35 + plankIndex * 0.19,
+            6,
+            3,
+            10331,
+            3.5
+          );
+          const ringDetail = Math.sin(
+            (v * 14 + grainWave * 4.2 + plankShift * 6.0) * Math.PI * 2
+          ) * 0.5 + 0.5;
+          const grime = samplePeriodicFbm(u, v, 5, 3, 10459);
+          const toneJitter = (hash2i(plankIndex, 43, 10513) - 0.5) * 0.1;
+          const lum = clamp(
+            0.86 +
+              toneJitter +
+              (ringDetail - 0.5) * 0.14 +
+              (grainWave - 0.5) * 0.14 -
+              grime * 0.12 -
+              slatSeam,
+            0.42,
+            1.0
+          );
+          const rough = clamp(
+            0.84 + grime * 0.08 + slatSeam * 0.3 + (1 - ringDetail) * 0.05,
+            0.68,
+            0.98
+          );
+          const bump = clamp(
+            0.54 + (ringDetail - 0.5) * 0.22 + (grainWave - 0.5) * 0.14 - slatSeam * 1.1,
+            0.1,
+            0.9
+          );
+          writePixel(p, lum, lum * 0.96, lum * 0.9, rough, bump);
         } else {
           // matteLiner: non-slip ribbed rubber deck pad / acoustic interior liner
           const ribU = Math.abs(((u * 12) % 1) - 0.5);

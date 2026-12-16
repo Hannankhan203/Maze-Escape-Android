@@ -31,6 +31,7 @@ export const MIN_HIDING_SPOT_INSTANCES_PER_TYPE = 2;
 export const DEFAULT_HIDING_INTERACT_RANGE = 2.35;
 export const PIPE_CRAWLSPACE_CONCEALED_BODY_YAW_OFFSET = 0.28;
 export const MACHINERY_CONCEALED_BODY_YAW_OFFSET = -0.26;
+export const STORAGE_SHELVES_CONCEALED_BODY_YAW_OFFSET = 0.16;
 
 /**
  * Balanced stealth, geometry, camera, audio, and placement specs per hiding type.
@@ -520,7 +521,24 @@ export const HIDING_SPOT_CONFIG = Object.freeze({
       pitHalfW: 0.56,
       pitHalfD: 0.56,
       interiorLocal: { x: 0, y: -1.24, z: -0.08 },
-      entryLocal: { x: 0, z: 1.05 },
+      entryLocal: { x: 0, y: 0, z: 1.05 },
+      exitLocal: { x: 0, y: 0, z: 1.05 },
+      approachLocal: { x: 0, y: 0, z: 0.76 },
+      thresholdLocal: { x: 0, y: 0, z: 0.42 },
+      ladderTopLocal: { x: 0, y: -0.2, z: 0.08 },
+      ladderBottomLocal: { x: 0, y: -1.24, z: 0.08 },
+      deckY: -1.24,
+      verticalElevation: -1.24,
+      suppressVerticalGrounding: true,
+      concealedYawOffset: 0,
+      crouchWeight: 1.0,
+      pitDepth: 1.24,
+      pitWidth: 1.12,
+      pitDepthSpan: 1.12,
+      collarHeight: 0.12,
+      collarClearPeakY: 0.14,
+      fpPeepOpenProgress: 0.18,
+      tpCutawayOpacity: 0.28,
       colliderSpec: {
         kind: 'obb',
         localX: 0,
@@ -583,7 +601,21 @@ export const HIDING_SPOT_CONFIG = Object.freeze({
       halfDepthFront: 0.4,
       wallGap: 0.04,
       interiorLocal: { x: -0.02, y: 0, z: -0.06 },
-      entryLocal: { x: 0, z: 0.94 },
+      entryLocal: { x: 0, y: 0, z: 0.94 },
+      exitLocal: { x: 0, y: 0, z: 0.94 },
+      approachLocal: { x: 0, y: 0, z: 0.88 },
+      thresholdLocal: { x: -0.02, y: 0, z: 0.34 },
+      tarpPivotLocal: { x: 0, y: 1.36, z: 0.38 },
+      deckY: 0,
+      verticalElevation: 0,
+      suppressVerticalGrounding: false,
+      concealedYawOffset: STORAGE_SHELVES_CONCEALED_BODY_YAW_OFFSET,
+      crouchWeight: 1.0,
+      midShelfClearance: 1.355,
+      topShelfHeight: 2.08,
+      bayWidth: 1.46,
+      bayDepth: 0.8075,
+      tpCutawayOpacity: 0.28,
       colliderSpec: {
         kind: 'obb',
         localX: 0,

@@ -38,6 +38,8 @@ export const SUPPORTED_HIDING_SPOT_MESH_TYPES = Object.freeze(
     HIDING_SPOT_TYPES.MACHINERY_HIDING,
     HIDING_SPOT_TYPES.WALL_ALCOVE,
     HIDING_SPOT_TYPES.HEAVY_INDUSTRIAL_CURTAINS,
+    HIDING_SPOT_TYPES.FLOOR_HATCH,
+    HIDING_SPOT_TYPES.STORAGE_SHELVES,
   ])
 );
 
@@ -83,6 +85,9 @@ const NO_SHADOW_PART_PREFIXES = [
   'curtain-bracket-',
   'curtain-ring-',
   'curtain-weight-',
+  'hatch-rung-',
+  'hatch-warning-bar',
+  'hatch-wheel-latch',
 ];
 
 function isNonSilhouetteShadowDetail(name) {
@@ -1604,6 +1609,372 @@ function buildHeavyIndustrialCurtains(root, userData, qualityPreset) {
   ];
 }
 
+/**
+ * Archetype 7: Floor Hatch (`floor_hatch`)
+ * Sub-floor maintenance vault with raised steel coaming collar, recessed concrete
+ * pit shaft (-1.28m pit floor, -1.24m standing deck), vertical 4-rung brass/steel
+ * ladder, hinged diamond-plate lid with hazard bar + wheel latch, and per-instance
+ * lid cutaway materials.
+ */
+function buildFloorHatch(root, userData, qualityPreset) {
+  const coamingMat = getPooledHidingMaterial(
+    'metal',
+    HIDING_SPOT_PALETTE.darkSteel,
+    0.72,
+    0.65,
+    { qualityPreset, family: 'structuralIron', bumpScale: 0.015 }
+  );
+  const lidMat = createHidingSpotInstanceMaterial(
+    {
+      color: HIDING_SPOT_PALETTE.midSteel,
+      roughness: 0.64,
+      metalness: 0.6,
+      envMapIntensity: 0.45,
+      family: 'paintedSteel',
+      bumpScale: 0.014,
+    },
+    qualityPreset
+  );
+  const stripeMat = createHidingSpotInstanceMaterial(
+    {
+      color: HIDING_SPOT_PALETTE.ochreStripe,
+      roughness: 0.58,
+      metalness: 0.42,
+      envMapIntensity: 0.45,
+      family: 'paintedSteel',
+      bumpScale: 0.01,
+    },
+    qualityPreset
+  );
+  const pitMat = getPooledHidingMaterial(
+    'matte',
+    HIDING_SPOT_PALETTE.concreteDark,
+    0.94,
+    0.08,
+    { qualityPreset, family: 'concreteWall', bumpScale: 0.016, envMapIntensity: 0.18 }
+  );
+  const ladderMat = getPooledHidingMaterial(
+    'metal',
+    HIDING_SPOT_PALETTE.copperBrass,
+    0.55,
+    0.68,
+    { qualityPreset, family: 'copperBrass', bumpScale: 0.012 }
+  );
+  const wheelLatchMat = createHidingSpotInstanceMaterial(
+    {
+      color: HIDING_SPOT_PALETTE.copperBrass,
+      roughness: 0.55,
+      metalness: 0.68,
+      envMapIntensity: 0.45,
+      family: 'copperBrass',
+      bumpScale: 0.012,
+    },
+    qualityPreset
+  );
+  const indicatorMat = createEmissiveIndicatorMat(
+    qualityPreset,
+    HIDING_SPOT_PALETTE.indicatorReady,
+    0.85
+  );
+
+  // Raised steel coaming collar frame around cut-out pit (1.12m inner opening)
+  addBoxPart(root, 1.28, 0.12, 0.09, 0, 0.06, -0.59, coamingMat, {
+    name: 'hatch-collar-back',
+  });
+  addBoxPart(root, 1.28, 0.12, 0.09, 0, 0.06, 0.59, coamingMat, {
+    name: 'hatch-collar-front',
+  });
+  addBoxPart(root, 0.09, 0.12, 1.12, -0.59, 0.06, 0, coamingMat, {
+    name: 'hatch-collar-left',
+  });
+  addBoxPart(root, 0.09, 0.12, 1.12, 0.59, 0.06, 0, coamingMat, {
+    name: 'hatch-collar-right',
+  });
+
+  // Recessed maintenance pit shaft walls & sub-floor (-1.28m deep)
+  addBoxPart(root, 1.14, 1.28, 0.06, 0, -0.64, -0.56, pitMat, {
+    name: 'pit-wall-back',
+  });
+  addBoxPart(root, 1.14, 1.28, 0.06, 0, -0.64, 0.56, pitMat, {
+    name: 'pit-wall-front',
+  });
+  addBoxPart(root, 0.06, 1.28, 1.12, -0.56, -0.64, 0, pitMat, {
+    name: 'pit-wall-left',
+  });
+  addBoxPart(root, 0.06, 1.28, 1.12, 0.56, -0.64, 0, pitMat, {
+    name: 'pit-wall-right',
+  });
+  addBoxPart(root, 1.18, 0.08, 1.18, 0, -1.28, 0, pitMat, {
+    name: 'pit-floor',
+    castShadow: false,
+  });
+
+  // Sub-floor vertical descent ladder mounted inside the front pit wall (+0.46m)
+  const ladderGroup = new THREE.Group();
+  ladderGroup.name = 'hatch-ladder';
+  ladderGroup.position.set(0, 0, 0.46);
+  root.add(ladderGroup);
+  addBoxPart(ladderGroup, 0.04, 1.22, 0.04, -0.19, -0.61, 0, coamingMat, {
+    name: 'hatch-rail-l',
+  });
+  addBoxPart(ladderGroup, 0.04, 1.22, 0.04, 0.19, -0.61, 0, coamingMat, {
+    name: 'hatch-rail-r',
+  });
+  for (let i = 0; i < 4; i += 1) {
+    addCylPart(
+      ladderGroup,
+      0.016,
+      0.016,
+      0.38,
+      8,
+      0,
+      -0.22 - i * 0.28,
+      0,
+      ladderMat,
+      {
+        name: `hatch-rung-${i}`,
+        rz: Math.PI / 2,
+      }
+    );
+  }
+
+  // Hinged diamond-plate hatch lid with wheel handle
+  const hatchLidPivot = new THREE.Group();
+  hatchLidPivot.name = 'hatch-lid-pivot';
+  hatchLidPivot.position.set(0, 0.12, -0.55);
+  root.add(hatchLidPivot);
+  const lidPlateMesh = addBoxPart(
+    hatchLidPivot,
+    1.14,
+    0.045,
+    1.14,
+    0,
+    0.022,
+    0.55,
+    lidMat,
+    { name: 'hatch-lid-plate' }
+  );
+  const warningBarMesh = addBoxPart(
+    hatchLidPivot,
+    1.06,
+    0.015,
+    0.08,
+    0,
+    0.05,
+    1.04,
+    stripeMat,
+    { name: 'hatch-warning-bar', castShadow: false }
+  );
+  const wheelLatchMesh = addCylPart(
+    hatchLidPivot,
+    0.12,
+    0.12,
+    0.03,
+    12,
+    0,
+    0.07,
+    0.72,
+    wheelLatchMat,
+    { name: 'hatch-wheel-latch', castShadow: false }
+  );
+
+  const indicatorMesh = addBoxPart(
+    root,
+    0.09,
+    0.04,
+    0.04,
+    0.45,
+    0.1,
+    0.62,
+    indicatorMat,
+    {
+      name: 'hiding-indicator',
+      castShadow: false,
+    }
+  );
+
+  userData.hatchLidPivot = hatchLidPivot;
+  userData.ladderGroup = ladderGroup;
+  userData.wheelLatchMesh = wheelLatchMesh;
+  userData.indicatorMesh = indicatorMesh;
+  userData.indicatorMat = indicatorMat;
+  userData.doorCutawayMaterials = [lidMat, stripeMat, wheelLatchMat];
+  userData.doorCutawayMeshes = [lidPlateMesh, warningBarMesh, wheelLatchMesh];
+  userData.doorCutawayOpacity = 1;
+  userData.entryLocal = { x: 0, y: 0, z: 1.05 };
+  userData.exitLocal = { x: 0, y: 0, z: 1.05 };
+  userData.approachLocal = { x: 0, y: 0, z: 0.76 };
+  userData.thresholdLocal = { x: 0, y: 0, z: 0.42 };
+  userData.interiorLocal = { x: 0, y: -1.24, z: -0.08 };
+  userData.ladderTopLocal = { x: 0, y: -0.2, z: 0.08 };
+  userData.ladderBottomLocal = { x: 0, y: -1.24, z: 0.08 };
+  userData.deckY = -1.24;
+  userData.concealedYawOffset = 0;
+  userData.suppressVerticalGrounding = true;
+  userData.materials = [
+    coamingMat,
+    lidMat,
+    stripeMat,
+    pitMat,
+    ladderMat,
+    wheelLatchMat,
+    indicatorMat,
+  ];
+  userData.materialBindings = [
+    { mat: coamingMat, family: 'structuralIron', bumpScale: 0.015 },
+    { mat: lidMat, family: 'paintedSteel', bumpScale: 0.014 },
+    { mat: stripeMat, family: 'paintedSteel', bumpScale: 0.01 },
+    { mat: pitMat, family: 'concreteWall', bumpScale: 0.016 },
+    { mat: ladderMat, family: 'copperBrass', bumpScale: 0.012 },
+    { mat: wheelLatchMat, family: 'copperBrass', bumpScale: 0.012 },
+  ];
+}
+
+/**
+ * Archetype 8: Storage Shelves (`storage_shelves`)
+ * Open steel industrial warehouse racking with hollow crouched lower bay,
+ * flanking cargo crates & rusted steel drum, upper shelf cargo, and
+ * suspended hinged canvas tarpaulin drop flap with per-instance cutaway material.
+ */
+function buildStorageShelves(root, userData, qualityPreset) {
+  const frameMat = getPooledHidingMaterial(
+    'metal',
+    HIDING_SPOT_PALETTE.darkSteel,
+    0.74,
+    0.62,
+    { qualityPreset, family: 'structuralIron', bumpScale: 0.015 }
+  );
+  const shelfMat = getPooledHidingMaterial(
+    'metal',
+    HIDING_SPOT_PALETTE.midSteel,
+    0.76,
+    0.5,
+    { qualityPreset, family: 'paintedSteel', bumpScale: 0.014 }
+  );
+  const crateMat = getPooledHidingMaterial(
+    'matte',
+    HIDING_SPOT_PALETTE.timberCrate,
+    0.9,
+    0.05,
+    { qualityPreset, family: 'timberCrate', bumpScale: 0.016, envMapIntensity: 0.22 }
+  );
+  const drumMat = getPooledHidingMaterial(
+    'metal',
+    HIDING_SPOT_PALETTE.rustedIron,
+    0.78,
+    0.48,
+    { qualityPreset, family: 'rustedIron', bumpScale: 0.016 }
+  );
+  const tarpMat = createHidingSpotInstanceMaterial(
+    {
+      color: HIDING_SPOT_PALETTE.canvasTarp,
+      roughness: 0.92,
+      metalness: 0.06,
+      envMapIntensity: 0.2,
+      family: 'canvasTarp',
+      bumpScale: 0.015,
+    },
+    qualityPreset
+  );
+  const indicatorMat = createEmissiveIndicatorMat(
+    qualityPreset,
+    HIDING_SPOT_PALETTE.indicatorReady,
+    0.85
+  );
+
+  // 4 slotted angle uprights (height 2.16m)
+  const xs = [-0.76, 0.76];
+  const zs = [-0.34, 0.34];
+  for (let xi = 0; xi < xs.length; xi += 1) {
+    for (let zi = 0; zi < zs.length; zi += 1) {
+      addBoxPart(root, 0.06, 2.16, 0.06, xs[xi], 1.08, zs[zi], frameMat, {
+        name: `shelf-post-${xi}-${zi}`,
+      });
+    }
+  }
+
+  // Shelf decks (keeping lower bay hollow for crouched hiding pocket)
+  addBoxPart(root, 1.56, 0.05, 0.72, 0, 1.38, 0, shelfMat, {
+    name: 'shelf-deck-mid',
+  });
+  addBoxPart(root, 1.56, 0.05, 0.72, 0, 2.08, 0, shelfMat, {
+    name: 'shelf-deck-top',
+  });
+
+  // Crates and drums on middle & top shelves + left/right flanking floor cargo
+  addBoxPart(root, 0.44, 0.44, 0.44, -0.44, 1.625, -0.02, crateMat, {
+    name: 'shelf-crate-mid-l',
+  });
+  addBoxPart(root, 0.38, 0.34, 0.38, 0.48, 1.575, 0.02, crateMat, {
+    name: 'shelf-crate-mid-r',
+    ry: 0.14,
+  });
+  addCylPart(root, 0.14, 0.14, 0.52, 12, -0.62, 0.26, 0.1, drumMat, {
+    name: 'shelf-drum-floor-l',
+  });
+  addBoxPart(root, 0.36, 0.42, 0.38, 0.62, 0.21, 0.08, crateMat, {
+    name: 'shelf-crate-floor-r',
+  });
+  addBoxPart(root, 0.52, 0.32, 0.42, 0.08, 2.265, -0.04, crateMat, {
+    name: 'shelf-crate-top',
+  });
+
+  // Suspended tarpaulin drop flap covering the front crouch bay
+  const tarpPivot = new THREE.Group();
+  tarpPivot.name = 'shelf-tarp-pivot';
+  tarpPivot.position.set(0, 1.36, 0.38);
+  root.add(tarpPivot);
+  const tarpMesh = addBoxPart(tarpPivot, 0.96, 1.06, 0.025, 0, -0.53, 0, tarpMat, {
+    name: 'shelf-tarp-flap',
+  });
+
+  const indicatorMesh = addBoxPart(
+    root,
+    0.06,
+    0.05,
+    0.04,
+    -0.76,
+    1.24,
+    0.36,
+    indicatorMat,
+    {
+      name: 'hiding-indicator',
+      castShadow: false,
+    }
+  );
+
+  userData.doorPivot = tarpPivot;
+  userData.indicatorMesh = indicatorMesh;
+  userData.indicatorMat = indicatorMat;
+  userData.doorCutawayMaterials = [tarpMat];
+  userData.doorCutawayMeshes = [tarpMesh];
+  userData.doorCutawayOpacity = 1;
+  userData.entryLocal = { x: 0, y: 0, z: 0.94 };
+  userData.exitLocal = { x: 0, y: 0, z: 0.94 };
+  userData.approachLocal = { x: 0, y: 0, z: 0.88 };
+  userData.thresholdLocal = { x: 0, y: 0, z: 0.34 };
+  userData.interiorLocal = { x: -0.02, y: 0, z: -0.06 };
+  userData.tarpPivotLocal = { x: 0, y: 1.36, z: 0.38 };
+  userData.deckY = 0;
+  userData.concealedYawOffset = 0.16;
+  userData.suppressVerticalGrounding = false;
+  userData.materials = [
+    frameMat,
+    shelfMat,
+    crateMat,
+    drumMat,
+    tarpMat,
+    indicatorMat,
+  ];
+  userData.materialBindings = [
+    { mat: frameMat, family: 'structuralIron', bumpScale: 0.015 },
+    { mat: shelfMat, family: 'paintedSteel', bumpScale: 0.014 },
+    { mat: crateMat, family: 'timberCrate', bumpScale: 0.016 },
+    { mat: drumMat, family: 'rustedIron', bumpScale: 0.016 },
+    { mat: tarpMat, family: 'canvasTarp', bumpScale: 0.015 },
+  ];
+}
+
 const BUILDERS = {
   [HIDING_SPOT_TYPES.METAL_CUPBOARD]: buildMetalCupboard,
   [HIDING_SPOT_TYPES.ELEVATED_PLATFORM]: buildElevatedPlatform,
@@ -1611,6 +1982,8 @@ const BUILDERS = {
   [HIDING_SPOT_TYPES.MACHINERY_HIDING]: buildMachineryHiding,
   [HIDING_SPOT_TYPES.WALL_ALCOVE]: buildWallAlcove,
   [HIDING_SPOT_TYPES.HEAVY_INDUSTRIAL_CURTAINS]: buildHeavyIndustrialCurtains,
+  [HIDING_SPOT_TYPES.FLOOR_HATCH]: buildFloorHatch,
+  [HIDING_SPOT_TYPES.STORAGE_SHELVES]: buildStorageShelves,
 };
 
 export function isHidingSpotMeshSupported(type) {
@@ -1630,10 +2003,9 @@ function resolveQualityPresetArg(input) {
 }
 
 /**
- * Builds the Three.js scene sub-tree for a supported hiding-spot archetype.
- * Returns `null` cleanly for unimplemented P06 archetypes (`floor_hatch`,
- * `storage_shelves`) so P02 metadata and placement remain intact without
- * creating fake placeholders.
+ * Builds an industrial 3D composite Group for one of the 8 hiding spot archetypes
+ * (`metal_cupboard`, `elevated_platform`, `pipe_crawlspace`, `machinery_hiding`,
+ * `wall_alcove`, `heavy_industrial_curtains`, `floor_hatch`, `storage_shelves`).
  */
 export function buildHidingSpotMesh(spec, options = {}) {
   const type = spec?.type;
@@ -1663,6 +2035,7 @@ export function buildHidingSpotMesh(spec, options = {}) {
     materials: [],
     materialBindings: [],
     doorPivot: null,
+    hatchLidPivot: null,
     latchPivot: null,
     flywheelPivot: null,
     crawlCurtainStrips: null,
@@ -1812,7 +2185,14 @@ export function updateHidingSpotVisualState(
       if (ud.latchPivot) {
         ud.latchPivot.rotation.z = -safeLatch * 0.92;
       }
+    } else if (type === HIDING_SPOT_TYPES.STORAGE_SHELVES) {
+      ud.doorPivot.rotation.x = -safeOpen * 1.44;
     }
+  }
+
+  if (ud.hatchLidPivot) {
+    ud.hatchLidPivot.rotation.x =
+      safeOpen > 0 ? -safeOpen * Math.PI * 0.54 : 0;
   }
 
   if (
@@ -1909,7 +2289,9 @@ export function updateHidingSpotVisualState(
 
   if (
     (type === HIDING_SPOT_TYPES.METAL_CUPBOARD ||
-      type === HIDING_SPOT_TYPES.MACHINERY_HIDING) &&
+      type === HIDING_SPOT_TYPES.MACHINERY_HIDING ||
+      type === HIDING_SPOT_TYPES.FLOOR_HATCH ||
+      type === HIDING_SPOT_TYPES.STORAGE_SHELVES) &&
     Array.isArray(ud.doorCutawayMaterials)
   ) {
     ud.doorCutawayOpacity = applyCutawayMaterialsAndMeshes(
@@ -2057,6 +2439,7 @@ export function syncHidingSpotQuality(
     isCurtainCutawayTranslucent ||
     ud.indicatorMesh ||
     ud.doorPivot ||
+    ud.hatchLidPivot ||
     ud.flywheelPivot ||
     ud.curtainStrips
   ) {

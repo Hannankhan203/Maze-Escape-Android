@@ -1853,7 +1853,7 @@ export function buildMazeScene(
         isReset: true,
       });
 
-      // 6b. Hiding-Spot Manager & Archetype Meshes (P03–P05: metal_cupboard, elevated_platform, pipe_crawlspace, machinery_hiding, wall_alcove, heavy_industrial_curtains)
+      // 6b. Hiding-Spot Manager & Archetype Meshes (P03–P06: metal_cupboard, elevated_platform, pipe_crawlspace, machinery_hiding, wall_alcove, heavy_industrial_curtains, floor_hatch, storage_shelves)
       parts.hidingSpotManager = new HidingSpotManager(null, {
         qualityPreset: activeQualityPreset,
         meshFactory: buildHidingSpotMesh,
@@ -2197,7 +2197,7 @@ export async function buildMazeSceneAsync(
         isReset: true,
       });
 
-      // 6b. Hiding-Spot Manager & Archetype Meshes (P03–P04: metal_cupboard, elevated_platform, pipe_crawlspace, machinery_hiding)
+      // 6b. Hiding-Spot Manager & Archetype Meshes (P03–P06: metal_cupboard, elevated_platform, pipe_crawlspace, machinery_hiding, wall_alcove, heavy_industrial_curtains, floor_hatch, storage_shelves)
       if (!(await checkpoint())) return null;
       const hidingTexReady = await warmHidingSpotTextureSetAsync(
         activeQualityPreset,

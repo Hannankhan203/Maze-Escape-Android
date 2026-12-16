@@ -5,13 +5,15 @@
  * `expo-audio` (with Web Audio fallback for web preview), following the same
  * zero-external-asset architecture used by `EnvironmentalFurnitureSfxController`.
  *
- * P03–P05 Scope:
+ * P03–P06 Scope:
  * - Procedural mechanical cues for `metal_cupboard`, `elevated_platform`,
  *   `pipe_crawlspace` (vinyl/canvas curtain rustle, track ring clink, pressurized
  *   steam hiss), `machinery_hiding` (cam-latch click, armored door swing/slam,
  *   compressor steam vent & turbine knock), `wall_alcove` (acoustic brush,
- *   concrete foot scrape), and `heavy_industrial_curtains` (heavy PVC strip
- *   rustle, brass grommet ring slide, overhead track rail clatter), plus
+ *   concrete foot scrape), `heavy_industrial_curtains` (heavy PVC strip
+ *   rustle, brass grommet ring slide, overhead track rail clatter),
+ *   `floor_hatch` (wheel unlatch, ladder clanks, iron lid slam/groan), and
+ *   `storage_shelves` (tarpaulin brush, crate knock, racking clatter), plus
  *   `hide_denied` and subtitle helpers.
  */
 
@@ -95,6 +97,15 @@ function expEnv(t, attack, decay) {
   if (t < 0) return 0;
   const a = attack > 0 ? Math.min(1, t / attack) : 1;
   return a * Math.exp(-Math.max(0, t - attack) * decay);
+}
+
+function metallicPing(t, baseFreq = 220, harmonicRatio = 2.6, decay = 14) {
+  if (t < 0) return 0;
+  return (
+    (Math.sin(2 * Math.PI * baseFreq * t) * 0.68 +
+      Math.sin(2 * Math.PI * baseFreq * harmonicRatio * t) * 0.32) *
+    expEnv(t, 0.0025, decay)
+  );
 }
 
 function synthesizeCueSamples(spec) {
@@ -621,6 +632,115 @@ export const HIDING_CUE_SPECS = Object.freeze({
         Math.sin(2 * Math.PI * 136 * t) * 0.22) *
       expEnv(t, 0.024, 8.2),
   },
+  hatch_enter: {
+    duration: 0.42,
+    gainScale: 0.62,
+    render: (t, i) => {
+      const n = deterministicNoise(i, 107);
+      const wheelTurn =
+        Math.sin(2 * Math.PI * (340 - t * 90) * t) * expEnv(t, 0.005, 18) * 0.22;
+      const ladderClank =
+        metallicPing(t - 0.08, 220, 4.2, 16) * 0.34 +
+        metallicPing(t - 0.21, 185, 3.8, 15) * 0.28;
+      const lidDrop =
+        Math.sin(2 * Math.PI * 94 * t) * expEnv(t - 0.29, 0.004, 14) * 0.42 +
+        n * 0.16 * expEnv(t - 0.29, 0.003, 18);
+      return wheelTurn + ladderClank + lidDrop;
+    },
+  },
+  hatch_exit: {
+    duration: 0.36,
+    gainScale: 0.56,
+    render: (t, i) => {
+      const n = deterministicNoise(i, 109);
+      const unlatch =
+        metallicPing(t, 410, 2.4, 24) * 0.26 +
+        Math.sin(2 * Math.PI * (165 + t * 240) * t) * expEnv(t, 0.014, 10.5) * 0.3;
+      const bootStep =
+        Math.sin(2 * Math.PI * 106 * t) * expEnv(t - 0.18, 0.005, 16) * 0.32 +
+        n * 0.14 * expEnv(t - 0.05, 0.01, 14);
+      return unlatch + bootStep;
+    },
+  },
+  hatch_forced_exit: {
+    duration: 0.54,
+    gainScale: 0.84,
+    render: (t, i) => {
+      const n = deterministicNoise(i, 113);
+      const lidBlow =
+        metallicPing(t, 128, 3.6, 8.5) * 0.54 +
+        Math.sin(2 * Math.PI * (115 - t * 65) * t) * expEnv(t, 0.003, 7.5) * 0.48;
+      const collarClang =
+        metallicPing(t - 0.12, 245, 2.9, 10) * 0.36 +
+        n * 0.42 * expEnv(t, 0.004, 11);
+      return lidBlow + collarClang;
+    },
+  },
+  hatch_warning: {
+    duration: 0.46,
+    gainScale: 0.44,
+    render: (t, i) => {
+      const n = deterministicNoise(i, 127);
+      const pitGroan =
+        (Math.sin(2 * Math.PI * (68 + 6 * Math.sin(2 * Math.PI * 5 * t)) * t) * 0.36 +
+          Math.sin(2 * Math.PI * 112 * t) * 0.18) *
+        expEnv(t, 0.032, 6.2);
+      const draftHiss = n * 0.18 * expEnv(t, 0.04, 7.5);
+      return pitGroan + draftHiss;
+    },
+  },
+  shelves_enter: {
+    duration: 0.34,
+    gainScale: 0.46,
+    render: (t, i) => {
+      const n = deterministicNoise(i, 131);
+      const tarpBrush =
+        n * (0.28 + 0.12 * Math.sin(2 * Math.PI * 15 * t)) * expEnv(t, 0.018, 9.5);
+      const crateKnock =
+        Math.sin(2 * Math.PI * 145 * t) * expEnv(t - 0.1, 0.004, 20) * 0.24 +
+        Math.sin(2 * Math.PI * 98 * t) * expEnv(t - 0.18, 0.005, 18) * 0.2;
+      return tarpBrush + crateKnock;
+    },
+  },
+  shelves_exit: {
+    duration: 0.3,
+    gainScale: 0.46,
+    render: (t, i) => {
+      const n = deterministicNoise(i, 137);
+      const tarpFlip =
+        n * 0.26 * expEnv(t, 0.012, 11) +
+        metallicPing(t - 0.08, 290, 2.1, 22) * 0.16;
+      const stepOut = Math.sin(2 * Math.PI * 112 * t) * expEnv(t - 0.14, 0.004, 18) * 0.26;
+      return tarpFlip + stepOut;
+    },
+  },
+  shelves_forced_exit: {
+    duration: 0.5,
+    gainScale: 0.8,
+    render: (t, i) => {
+      const n = deterministicNoise(i, 139);
+      const rackClatter =
+        metallicPing(t, 260, 2.8, 9.5) * 0.42 +
+        metallicPing(t - 0.11, 340, 2.4, 11) * 0.3;
+      const crateImpact =
+        Math.sin(2 * Math.PI * (120 - t * 65) * t) * expEnv(t, 0.004, 9) * 0.42 +
+        n * 0.44 * expEnv(t, 0.005, 10.5);
+      return rackClatter + crateImpact;
+    },
+  },
+  shelves_warning: {
+    duration: 0.36,
+    gainScale: 0.42,
+    render: (t, i) => {
+      const n = deterministicNoise(i, 149);
+      const woodCreak =
+        Math.sin(2 * Math.PI * (128 + 18 * Math.sin(2 * Math.PI * 11 * t)) * t) *
+        expEnv(t, 0.022, 8.8) *
+        0.3;
+      const tarpRustle = n * 0.16 * expEnv(t, 0.02, 10);
+      return woodCreak + tarpRustle;
+    },
+  },
   hide_denied: {
     duration: 0.2,
     gainScale: 0.46,
@@ -685,6 +805,20 @@ export function resolveHidingCueKey(event = {}) {
     if (action === 'exit') return 'curtains_exit';
     if (action === 'forced_exit') return 'curtains_forced_exit';
     if (action === 'warning') return 'curtains_warning';
+  }
+
+  if (spotType === HIDING_SPOT_TYPES.FLOOR_HATCH) {
+    if (action === 'enter') return 'hatch_enter';
+    if (action === 'exit') return 'hatch_exit';
+    if (action === 'forced_exit') return 'hatch_forced_exit';
+    if (action === 'warning') return 'hatch_warning';
+  }
+
+  if (spotType === HIDING_SPOT_TYPES.STORAGE_SHELVES) {
+    if (action === 'enter') return 'shelves_enter';
+    if (action === 'exit') return 'shelves_exit';
+    if (action === 'forced_exit') return 'shelves_forced_exit';
+    if (action === 'warning') return 'shelves_warning';
   }
 
   return null;

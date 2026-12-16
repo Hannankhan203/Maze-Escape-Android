@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { CELL_TYPES } from '../generation/mazeConfig';
+import { resolveFloorHatchCutouts } from '../generation/hidingSpotPlacement';
 import { CELL_SIZE, WALL_HEIGHT, gridToWorld } from '../world/worldCoords';
 import {
   createTieredMaterial,
@@ -133,6 +134,11 @@ export function buildMazeMeshes(
   const floorDepth = rows * CELL_SIZE;
   const floorCenterX = (topLeft.x + bottomRight.x) * 0.5;
   const floorCenterZ = (topLeft.z + bottomRight.z) * 0.5;
+  const floorHatchCutouts =
+    Array.isArray(maze.floorHatchCutouts) && maze.floorHatchCutouts.length > 0
+      ? maze.floorHatchCutouts
+      : resolveFloorHatchCutouts(maze);
+  const floorCutouts = [...shaftCutouts, ...floorHatchCutouts];
 
   // -------------------------------------------------------------------------
   // 1. Continuous Textured Concrete Floor Slab (top flush at y = 0.0)
@@ -160,8 +166,18 @@ export function buildMazeMeshes(
       segX: cols * 2,
       segZ: rows * 2,
       skipFaces: FACE_BOT,
+      cutouts: floorHatchCutouts,
+      offsetX: floorCenterX,
+      offsetZ: floorCenterZ,
     });
-    applyFloorGeometrySurfaceDetails(floorGeo, maze, floorWidth, floorDepth);
+    applyFloorGeometrySurfaceDetails(
+      floorGeo,
+      maze,
+      floorWidth,
+      floorDepth,
+      floorCenterX,
+      floorCenterZ
+    );
     floorChunkEntries.push({
       chunkIndex: 0,
       geometry: floorGeo,
@@ -183,6 +199,9 @@ export function buildMazeMeshes(
         segX: chunk.cellCols * 2,
         segZ: chunk.cellRows * 2,
         skipFaces,
+        cutouts: floorHatchCutouts,
+        offsetX: chunk.centerX,
+        offsetZ: chunk.centerZ,
       });
       applyFloorGeometrySurfaceDetails(
         chunkGeo,
@@ -391,7 +410,7 @@ export function buildMazeMeshes(
     maze,
     surfaceSet.floorDetailMaterial,
     {
-      excludedCutouts: shaftCutouts,
+      excludedCutouts: floorCutouts,
       chunkLayout,
     }
   );
@@ -432,6 +451,7 @@ export function buildMazeMeshes(
     culledInternalWallFaces,
     floorWidth,
     floorDepth,
+    floorHatchCutouts,
     chunkLayout: {
       chunkCols: chunkLayout.chunkCols,
       chunkRows: chunkLayout.chunkRows,
