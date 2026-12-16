@@ -37,6 +37,11 @@ import {
   shouldUseBumpMaps,
   shouldUseRoughnessMaps,
 } from './renderConfig';
+import {
+  ENVIRONMENTAL_OBJECT_TYPES,
+  SANDBOX_CATEGORY_IDS,
+  isSandboxItemEnabled,
+} from '../sandbox/sandboxConfig';
 
 /**
  * Native 3D maze geometry builder for THE ABYSS Android.
@@ -406,21 +411,27 @@ export function buildMazeMeshes(
   // -------------------------------------------------------------------------
   // 4. Prop #22 — Surface Imperfections & Selective Stenciled Graffiti Decals
   // -------------------------------------------------------------------------
-  const floorImperfectionsMesh = buildFloorImperfectionMesh(
-    maze,
-    surfaceSet.floorDetailMaterial,
-    {
-      excludedCutouts: floorCutouts,
-      chunkLayout,
-    }
-  );
+  const imperfectionsEnabled =
+    !maze?.sandboxConfig ||
+    isSandboxItemEnabled(
+      maze.sandboxConfig,
+      SANDBOX_CATEGORY_IDS.ENVIRONMENTAL_OBJECTS,
+      ENVIRONMENTAL_OBJECT_TYPES.SURFACE_IMPERFECTIONS_GRAFFITI
+    );
+
+  const floorImperfectionsMesh = imperfectionsEnabled
+    ? buildFloorImperfectionMesh(maze, surfaceSet.floorDetailMaterial, {
+        excludedCutouts: floorCutouts,
+        chunkLayout,
+      })
+    : null;
   if (floorImperfectionsMesh) {
     root.add(floorImperfectionsMesh);
   }
 
   let wallImperfectionsMesh = null;
   let graffitiMesh = null;
-  if (wallCount > 0) {
+  if (wallCount > 0 && imperfectionsEnabled) {
     wallImperfectionsMesh = buildWallImperfectionMesh(
       maze,
       surfaceSet.wallDetailMaterial,

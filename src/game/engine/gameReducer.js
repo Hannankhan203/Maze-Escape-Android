@@ -395,7 +395,8 @@ function buildStateFromMaze(maze, seed, eventCounter = 0, config = {}) {
     config?.baseSeed !== undefined ? config.baseSeed : (maze?.baseSeed ?? seed);
   const initialItems = maze?.collectibles?.items || [];
   const totalShards = countSoulShards(initialItems);
-  const objectivesEnabled = config?.objectivesEnabled !== false;
+  const objectivesEnabled =
+    config?.objectivesEnabled !== false && maze?.objectivesEnabled !== false;
   const initialKeycards = objectivesEnabled
     ? sanitizeMazeKeycards(maze?.keycards)
     : [];
@@ -511,7 +512,10 @@ function buildStateFromMaze(maze, seed, eventCounter = 0, config = {}) {
     keycards: [...initialKeycards],
     totalKeys: initialKeycards.length,
     keysCollected: 0,
-    isExitLocked: objectivesEnabled && initialKeycards.length > 0,
+    isExitLocked:
+      objectivesEnabled &&
+      initialKeycards.length > 0 &&
+      maze?.keycardMetadata?.isExitLockedByDefault !== false,
     inventory: createInitialInventory(),
     activeEffects: createInitialActiveEffects(),
     restoredIncapacitatedEnemies: Array.isArray(config?.restoredIncapacitatedEnemies)
@@ -714,7 +718,8 @@ export function createInitialGameState(param1, param2 = {}, param3 = {}) {
     ...config,
     currentLevel,
     baseSeed,
-    objectivesEnabled: resolvedObjectivesEnabled,
+    objectivesEnabled:
+      maze?.objectivesEnabled === false ? false : resolvedObjectivesEnabled,
     isSandbox: sandboxSession.isSandbox,
     gameMode: sandboxSession.gameMode,
     sandboxConfig: sandboxSession.sandboxConfig,
@@ -1101,15 +1106,25 @@ function applyStartSandboxTransition(state, action = {}) {
     progressionConfig: action?.progressionConfig,
   });
 
+  const expectedSandboxLevelConfig = {
+    ...context.levelConfig,
+    rows: Math.max(context.levelConfig.rows, 21),
+    cols: Math.max(context.levelConfig.cols, 21),
+    braidFactor: Math.max(context.levelConfig.braidFactor, 0.12),
+  };
+
   const canReuseActionMaze =
-    isMatchingPrebuiltMaze(action?.maze, context.levelConfig, context.seed) &&
-    isSandboxSession(action?.maze);
+    isMatchingPrebuiltMaze(
+      action?.maze,
+      expectedSandboxLevelConfig,
+      context.seed
+    ) && isSandboxSession(action?.maze);
   const rawMaze = canReuseActionMaze
     ? action.maze
     : generateMaze(context.mazeOptions);
   const synchronized = synchronizeMazeMetadata(
     rawMaze,
-    context.levelConfig,
+    expectedSandboxLevelConfig,
     context.seed,
     context.baseSeed
   );
@@ -1133,7 +1148,8 @@ function applyStartSandboxTransition(state, action = {}) {
     levelsCompleted: 0,
     highestLevelReached: context.level,
     baseSeed: context.baseSeed,
-    objectivesEnabled: context.objectivesEnabled,
+    objectivesEnabled:
+      maze?.objectivesEnabled === false ? false : context.objectivesEnabled,
     isSandbox: true,
     gameMode: GAME_MODES.SANDBOX,
     sandboxConfig: context.sandboxConfig,

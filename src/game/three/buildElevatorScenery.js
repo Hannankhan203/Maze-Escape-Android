@@ -34,6 +34,11 @@ import {
   runChunkedRowsAsync,
 } from './sharedResources';
 import { syncExitGateOutlineColor } from './highContrastOutlines';
+import {
+  ENVIRONMENTAL_OBJECT_TYPES,
+  SANDBOX_CATEGORY_IDS,
+  isSandboxItemEnabled,
+} from '../sandbox/sandboxConfig';
 
 /**
  * Articulated architectural elevator rigs, movable cabins, walkable threshold
@@ -154,16 +159,49 @@ export function computeShaftDepthVisibility(
   return minVisibility + (1 - minVisibility) * (1 - smooth);
 }
 
+export function isElevatorShaftsEnabled(maze) {
+  const sandboxConfig = maze?.sandboxConfig || null;
+  return (
+    !sandboxConfig ||
+    isSandboxItemEnabled(
+      sandboxConfig,
+      SANDBOX_CATEGORY_IDS.ENVIRONMENTAL_OBJECTS,
+      ENVIRONMENTAL_OBJECT_TYPES.ELEVATOR_SHAFTS
+    )
+  );
+}
+
+export function isElevatorPortalEnabled(maze, kind) {
+  const sandboxConfig = maze?.sandboxConfig || null;
+  if (!sandboxConfig) return true;
+  const itemType =
+    kind === 'start'
+      ? ENVIRONMENTAL_OBJECT_TYPES.BROKEN_START_ELEVATOR
+      : kind === 'exit'
+        ? ENVIRONMENTAL_OBJECT_TYPES.EXTRACTION_ELEVATOR
+        : null;
+  if (!itemType) return true;
+  return isSandboxItemEnabled(
+    sandboxConfig,
+    SANDBOX_CATEGORY_IDS.ENVIRONMENTAL_OBJECTS,
+    itemType
+  );
+}
+
 /**
  * Computes world-space XZ ceiling shaft cutout rectangles centered above
  * `maze.start` and `maze.exit`.
+ * Returns `[]` when `ELEVATOR_SHAFTS` is disabled in `maze.sandboxConfig`
+ * (unless `respectSandbox: false` is passed).
  */
 export function resolveElevatorShaftCutouts(
   maze,
-  halfSpan = ELEVATOR_SHAFT_CONFIG.cutoutHalfSpan
+  halfSpan = ELEVATOR_SHAFT_CONFIG.cutoutHalfSpan,
+  { respectSandbox = true } = {}
 ) {
   const cutouts = [];
   if (!maze || !Array.isArray(maze.grid)) return cutouts;
+  if (respectSandbox && !isElevatorShaftsEnabled(maze)) return cutouts;
 
   const entries = [
     { kind: 'start', cell: maze.start },
@@ -2683,9 +2721,25 @@ export function buildElevatorScenery(
   if (!maze || !Array.isArray(maze.grid)) return null;
 
   const preset = resolveTextureQualityPreset(qualityPreset);
-  const cutouts = Array.isArray(shaftCutouts)
-    ? shaftCutouts
-    : resolveElevatorShaftCutouts(maze);
+  const showShafts = isElevatorShaftsEnabled(maze);
+  const keycardExitLockEnabled =
+    !maze?.sandboxConfig ||
+    isSandboxItemEnabled(
+      maze.sandboxConfig,
+      SANDBOX_CATEGORY_IDS.ENVIRONMENTAL_OBJECTS,
+      ENVIRONMENTAL_OBJECT_TYPES.KEYCARD_EXIT_LOCK
+    );
+  const rawCutouts =
+    Array.isArray(shaftCutouts) && shaftCutouts.length > 0
+      ? shaftCutouts
+      : resolveElevatorShaftCutouts(
+          maze,
+          ELEVATOR_SHAFT_CONFIG.cutoutHalfSpan,
+          { respectSandbox: false }
+        );
+  const cutouts = rawCutouts.filter((cut) =>
+    isElevatorPortalEnabled(maze, cut?.kind)
+  );
   if (cutouts.length === 0) return null;
 
   const resolvedSurfaceSet =
@@ -2834,7 +2888,11 @@ export function buildElevatorScenery(
   let lockBarGroup = null;
   let exitDoorColliders = null;
 
-  const initialLocked = typeof isExitLocked === 'boolean' ? isExitLocked : true;
+  const effectiveLocked =
+    typeof isExitLocked === 'boolean'
+      ? Boolean(isExitLocked && keycardExitLockEnabled)
+      : keycardExitLockEnabled;
+  const initialLocked = effectiveLocked;
 
   for (let i = 0; i < cutouts.length; i += 1) {
     const cut = cutouts[i];
@@ -2880,18 +2938,21 @@ export function buildElevatorScenery(
     });
     elevatorGroup.add(cabinBuilt.cabinGroup);
 
-    const shaft = buildVerticalShaftNode({
-      kind: cut.kind,
-      shaftConcreteMat,
-      guideRailMat,
-      crownMat,
-      sheaveMat,
-      cableMat,
-      counterweightMat,
-    });
-    elevatorGroup.add(shaft);
-    if (shaft.userData?.detailMesh) {
-      detailMeshes.push(shaft.userData.detailMesh);
+    let shaft = null;
+    if (showShafts) {
+      shaft = buildVerticalShaftNode({
+        kind: cut.kind,
+        shaftConcreteMat,
+        guideRailMat,
+        crownMat,
+        sheaveMat,
+        cableMat,
+        counterweightMat,
+      });
+      elevatorGroup.add(shaft);
+      if (shaft.userData?.detailMesh) {
+        detailMeshes.push(shaft.userData.detailMesh);
+      }
     }
 
     root.add(elevatorGroup);
@@ -2950,7 +3011,7 @@ export function buildElevatorScenery(
   root.userData = {
     isElevatorScenery: true,
     isDisposed: false,
-    isExitLocked: Boolean(isExitLocked),
+    isExitLocked: Boolean(initialLocked),
     extractionDoorProgress: initialLocked ? 0 : 1,
     cutouts,
     layouts,
@@ -3011,8 +3072,8 @@ export function buildElevatorScenery(
   activeElevatorSceneryGroups.add(root);
 
   syncElevatorSceneryQuality(root, preset);
-  if (typeof isExitLocked === 'boolean') {
-    setElevatorExitLockedState(root, isExitLocked);
+  if (typeof isExitLocked === 'boolean' || maze?.sandboxConfig) {
+    setElevatorExitLockedState(root, initialLocked);
   } else {
     applyDoorProgressToUserData(root.userData, 0);
   }

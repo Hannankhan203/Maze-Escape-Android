@@ -53,14 +53,29 @@ export function createMazeSceneData(options = {}) {
           ...(safeOptions.collectibleConfig !== undefined
             ? { collectibleConfig: safeOptions.collectibleConfig }
             : {}),
+          ...(safeOptions.collectibleOptions !== undefined
+            ? { collectibleOptions: safeOptions.collectibleOptions }
+            : {}),
           ...(safeOptions.flareAmmoConfig !== undefined
             ? { flareAmmoConfig: safeOptions.flareAmmoConfig }
             : {}),
           ...(safeOptions.propDensity !== undefined
             ? { propDensity: safeOptions.propDensity }
             : {}),
+          ...(safeOptions.environmentalPropsEnabled !== undefined
+            ? { environmentalPropsEnabled: safeOptions.environmentalPropsEnabled }
+            : {}),
           ...(safeOptions.environmentalPropsConfig !== undefined
             ? { environmentalPropsConfig: safeOptions.environmentalPropsConfig }
+            : {}),
+          ...(safeOptions.hazardDecoysEnabled !== undefined
+            ? { hazardDecoysEnabled: safeOptions.hazardDecoysEnabled }
+            : {}),
+          ...(safeOptions.hazardDecoysConfig !== undefined
+            ? { hazardDecoysConfig: safeOptions.hazardDecoysConfig }
+            : {}),
+          ...(safeOptions.hazards !== undefined
+            ? { hazards: safeOptions.hazards }
             : {}),
           ...(safeOptions.hidingSpotsEnabled !== undefined
             ? { hidingSpotsEnabled: safeOptions.hidingSpotsEnabled }
@@ -79,6 +94,24 @@ export function createMazeSceneData(options = {}) {
             : {}),
           ...(safeOptions.hidingSpots !== undefined
             ? { hidingSpots: safeOptions.hidingSpots }
+            : {}),
+          ...(safeOptions.enemiesEnabled !== undefined
+            ? { enemiesEnabled: safeOptions.enemiesEnabled }
+            : {}),
+          ...(safeOptions.enemyConfig !== undefined
+            ? { enemyConfig: safeOptions.enemyConfig }
+            : {}),
+          ...(safeOptions.enemyOptions !== undefined
+            ? { enemyOptions: safeOptions.enemyOptions }
+            : {}),
+          ...(safeOptions.enemies !== undefined
+            ? { enemies: safeOptions.enemies }
+            : {}),
+          ...(safeOptions.sandboxConfig !== undefined
+            ? { sandboxConfig: safeOptions.sandboxConfig }
+            : {}),
+          ...(safeOptions.sandbox !== undefined
+            ? { sandbox: safeOptions.sandbox }
             : {}),
         });
 
@@ -107,6 +140,7 @@ export function createMazeSceneData(options = {}) {
       parMoves: maze.parMoves,
       isValid: maze.isValid,
       objectivesEnabled: maze.objectivesEnabled !== false,
+      isExitLockedByDefault: Boolean(maze.keycardMetadata?.isExitLockedByDefault),
       requiredKeys: Array.isArray(maze.keycards)
         ? maze.keycards.length
         : Number(maze.requiredKeys) || 0,
@@ -128,6 +162,13 @@ export function createMazeSceneData(options = {}) {
       floorHatchCutoutCount: Array.isArray(maze.floorHatchCutouts)
         ? maze.floorHatchCutouts.length
         : 0,
+      enemyCount: Array.isArray(maze.enemies) ? maze.enemies.length : 0,
+      isSandbox: Boolean(maze.isSandbox),
+      gameMode: maze.gameMode || (maze.isSandbox ? 'sandbox' : 'standard'),
+      ...(maze.sandboxSummary ? { sandboxSummary: maze.sandboxSummary } : {}),
+      ...(maze.sandboxValidationReport
+        ? { sandboxValidationReport: maze.sandboxValidationReport }
+        : {}),
     }),
     world: Object.freeze({
       cellSize: CELL_SIZE,

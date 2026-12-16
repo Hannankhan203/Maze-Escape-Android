@@ -1500,14 +1500,20 @@ export function placeEnvironmentalProps(maze, options = {}) {
 
 /**
  * Places environmental props and returns `{ props, report }` with per-type
- * placement counts and optional preference/quantity overrides.
+ * quantities, wave-interleaved Auto budgets, manual placement validation,
+ * preference sorting with strict/fallback control, and `preferencesByType`.
  */
 export function placeEnvironmentalPropsWithReport(maze, options = {}) {
   const safeOptions = options && typeof options === 'object' ? options : {};
+  const explicitPlacements = Array.isArray(safeOptions.placements)
+    ? safeOptions.placements
+    : [];
   const hasOverrides = Boolean(
     safeOptions.perTypeQuantities ||
       Array.isArray(safeOptions.enabledTypes) ||
-      safeOptions.placementPreferences
+      safeOptions.placementPreferences ||
+      explicitPlacements.length > 0 ||
+      Number.isInteger(safeOptions.globalMax)
   );
 
   if (!hasOverrides) {
@@ -1526,6 +1532,7 @@ export function placeEnvironmentalPropsWithReport(maze, options = {}) {
         requestedByType: { ...placedByType },
         placedByType,
         missingByType: {},
+        preferencesByType: {},
         failures: [],
         fullySatisfied: true,
       },
@@ -1538,7 +1545,12 @@ export function placeEnvironmentalPropsWithReport(maze, options = {}) {
       )
     : Object.values(PROP_TYPES);
 
-  if (!maze?.grid || !maze?.start || !maze?.exit || enabledTypes.length === 0) {
+  if (
+    !maze?.grid ||
+    !maze?.start ||
+    !maze?.exit ||
+    (enabledTypes.length === 0 && explicitPlacements.length === 0)
+  ) {
     return {
       props: [],
       report: {
@@ -1548,6 +1560,7 @@ export function placeEnvironmentalPropsWithReport(maze, options = {}) {
         requestedByType: {},
         placedByType: {},
         missingByType: {},
+        preferencesByType: {},
         failures: [],
         fullySatisfied: true,
       },
@@ -1555,14 +1568,48 @@ export function placeEnvironmentalPropsWithReport(maze, options = {}) {
   }
 
   const reachInfo = exploreReachableCells(maze.grid, maze.start);
+  const rows = maze.grid.length;
+  const cols = maze.grid[0]?.length || 0;
   const rng = createRng(`${maze.seed ?? 0}-props-custom-v1`);
-  const excludedKeys = new Set([
-    `${maze.start.row},${maze.start.col}`,
-    `${maze.exit.row},${maze.exit.col}`,
-  ]);
-  addExcludedCellList(excludedKeys, maze.keycards);
-  addExcludedCellList(excludedKeys, maze.collectibles?.items);
+
+  const excludedKeys = new Set();
+  const protectZone = (cell) => {
+    if (!cell || !Number.isInteger(cell.row) || !Number.isInteger(cell.col)) return;
+    excludedKeys.add(`${cell.row},${cell.col}`);
+    for (let i = 0; i < ORTHOGONAL_NEIGHBORS.length; i += 1) {
+      const nb = ORTHOGONAL_NEIGHBORS[i];
+      excludedKeys.add(`${cell.row + nb.dRow},${cell.col + nb.dCol}`);
+    }
+  };
+  protectZone(maze.start);
+  protectZone(maze.exit);
+
+  const collectibleSource = safeOptions.collectibles || maze.collectibles;
+  const keycardList = Array.isArray(safeOptions.keycards)
+    ? safeOptions.keycards
+    : maze.keycards;
+  const hazardList = Array.isArray(safeOptions.hazards)
+    ? safeOptions.hazards
+    : maze.hazards;
+  const hidingList = Array.isArray(safeOptions.hidingSpots)
+    ? safeOptions.hidingSpots
+    : maze.hidingSpots;
+
+  addExcludedCellList(excludedKeys, keycardList);
+  addExcludedCellList(excludedKeys, collectibleSource?.items);
+  addExcludedCellList(excludedKeys, collectibleSource?.coins);
+  addExcludedCellList(excludedKeys, collectibleSource?.powerUps);
+  addExcludedCellList(excludedKeys, maze.flareAmmo);
+  addExcludedCellList(excludedKeys, hazardList);
+  addExcludedCellList(excludedKeys, hidingList);
   addExcludedCellList(excludedKeys, safeOptions.excludedCells);
+
+  const staticEntities = [
+    ...(Array.isArray(hazardList) ? hazardList : []),
+    ...(Array.isArray(keycardList) ? keycardList : []),
+    ...(Array.isArray(collectibleSource?.items) ? collectibleSource.items : []),
+    ...(Array.isArray(hidingList) ? hidingList : []),
+  ];
 
   const candidates = [];
   reachInfo.distances.forEach((dist, key) => {
@@ -1576,44 +1623,330 @@ export function placeEnvironmentalPropsWithReport(maze, options = {}) {
   candidates.sort((a, b) => a.dist - b.dist || a.row - b.row || a.col - b.col);
   const shuffledCandidates = shuffleWithRng(candidates, rng);
 
+  const density = safeOptions.density || maze?.propDensity || 'medium';
+  const densityCap =
+    PROP_COUNTS_BY_DENSITY[density] || PROP_COUNTS_BY_DENSITY.medium;
+  const globalMax = Number.isInteger(safeOptions.globalMax)
+    ? Math.max(0, safeOptions.globalMax)
+    : 120;
+  const autoBudget = Math.min(
+    densityCap,
+    globalMax,
+    Math.max(
+      enabledTypes.length,
+      Math.floor(reachInfo.distances.size * 0.35)
+    )
+  );
+
   const perTypeQuantities = safeOptions.perTypeQuantities || {};
+  const explicitZeroTypes = new Set();
   const requestedByType = {};
-  const targetSlots = [];
+
   for (let i = 0; i < enabledTypes.length; i += 1) {
     const t = enabledTypes[i];
-    const q = Math.max(0, Math.floor(Number(perTypeQuantities[t]) || 1));
-    requestedByType[t] = q;
-    for (let k = 0; k < q; k += 1) {
-      targetSlots.push(t);
+    const hasExplicit =
+      perTypeQuantities[t] !== undefined && perTypeQuantities[t] !== null;
+    if (hasExplicit) {
+      const q = Math.max(0, Math.floor(Number(perTypeQuantities[t]) || 0));
+      requestedByType[t] = q;
+      if (q === 0) explicitZeroTypes.add(t);
     }
   }
 
+  const autoTypes = enabledTypes.filter(
+    (t) => perTypeQuantities[t] === undefined || perTypeQuantities[t] === null
+  );
+  if (autoTypes.length > 0) {
+    const explicitSum = Object.values(requestedByType).reduce((s, v) => s + v, 0);
+    const remainingAuto = Math.max(
+      autoTypes.length,
+      Math.min(globalMax, autoBudget) - explicitSum
+    );
+    const perAutoBase = Math.max(1, Math.floor(remainingAuto / autoTypes.length));
+    let remainder = Math.max(0, remainingAuto - perAutoBase * autoTypes.length);
+    for (let i = 0; i < autoTypes.length; i += 1) {
+      const t = autoTypes[i];
+      requestedByType[t] = perAutoBase + (remainder > 0 ? 1 : 0);
+      if (remainder > 0) remainder -= 1;
+    }
+  }
+
+  // Clamp total targetSlots strictly at globalMax using wave interleaving
+  const targetSlots = [];
+  const maxPerType = Math.max(0, ...Object.values(requestedByType), 0);
+  for (let wave = 0; wave < maxPerType && targetSlots.length < globalMax; wave += 1) {
+    for (let i = 0; i < enabledTypes.length && targetSlots.length < globalMax; i += 1) {
+      const t = enabledTypes[i];
+      if (wave < (requestedByType[t] || 0)) {
+        targetSlots.push(t);
+      }
+    }
+  }
+  // Synchronize requestedByType to capped slots
+  const cappedRequestedByType = {};
+  for (let i = 0; i < enabledTypes.length; i += 1) {
+    cappedRequestedByType[enabledTypes[i]] = 0;
+  }
+  for (let i = 0; i < targetSlots.length; i += 1) {
+    cappedRequestedByType[targetSlots[i]] =
+      (cappedRequestedByType[targetSlots[i]] || 0) + 1;
+  }
+
+  const prefs = safeOptions.placementPreferences || {};
+  const allowFallback = Boolean(safeOptions.allowFallback);
   const placedEntries = [];
   const usedKeys = new Set();
   const placedByType = Object.fromEntries(enabledTypes.map((t) => [t, 0]));
+  const prefStats = {};
+  for (let i = 0; i < enabledTypes.length; i += 1) {
+    const t = enabledTypes[i];
+    prefStats[t] = {
+      preference: prefs[t] || safeOptions.placementPreference || 'auto',
+      requested: cappedRequestedByType[t] || 0,
+      achievedCount: 0,
+      fallbackCount: 0,
+      failedCount: 0,
+    };
+  }
   const failures = [];
-  const prefs = safeOptions.placementPreferences || {};
 
+  const startKey = `${maze.start.row},${maze.start.col}`;
+  const exitKey = `${maze.exit.row},${maze.exit.col}`;
+
+  // 1. Place explicit manual prop placements first
+  for (let i = 0; i < explicitPlacements.length; i += 1) {
+    const req = explicitPlacements[i];
+    const propType = req?.type;
+    if (
+      !req ||
+      !propType ||
+      !VALID_PROP_TYPE_SET.has(propType) ||
+      !Number.isInteger(req.row) ||
+      !Number.isInteger(req.col)
+    ) {
+      failures.push({
+        type: propType || null,
+        row: req?.row,
+        col: req?.col,
+        manualId: req?.id || null,
+        isManual: true,
+        placementOrigin: 'manual',
+        stage: 'manual_validation',
+        reason: !propType || !VALID_PROP_TYPE_SET.has(propType)
+          ? 'unsupported_prop_type'
+          : 'invalid_manual_coordinates',
+      });
+      continue;
+    }
+
+    if (explicitZeroTypes.has(propType)) {
+      failures.push({
+        type: propType,
+        row: req.row,
+        col: req.col,
+        manualId: req.id || null,
+        isManual: true,
+        placementOrigin: 'manual',
+        stage: 'manual_validation',
+        reason: 'quantity_zero_conflict',
+      });
+      continue;
+    }
+
+    const key = `${req.row},${req.col}`;
+    if (req.row <= 0 || req.row >= rows - 1 || req.col <= 0 || req.col >= cols - 1) {
+      failures.push({
+        type: propType,
+        row: req.row,
+        col: req.col,
+        manualId: req.id || null,
+        isManual: true,
+        placementOrigin: 'manual',
+        stage: 'manual_validation',
+        reason: 'out_of_bounds',
+      });
+      continue;
+    }
+
+    if (key === startKey || key === exitKey) {
+      failures.push({
+        type: propType,
+        row: req.row,
+        col: req.col,
+        manualId: req.id || null,
+        isManual: true,
+        placementOrigin: 'manual',
+        stage: 'manual_validation',
+        reason: 'start_or_exit_cell',
+      });
+      continue;
+    }
+
+    if (maze.grid[req.row]?.[req.col] !== CELL_TYPES.PATH) {
+      failures.push({
+        type: propType,
+        row: req.row,
+        col: req.col,
+        manualId: req.id || null,
+        isManual: true,
+        placementOrigin: 'manual',
+        stage: 'manual_validation',
+        reason: 'wall_cell',
+      });
+      continue;
+    }
+
+    if (usedKeys.has(key)) {
+      failures.push({
+        type: propType,
+        row: req.row,
+        col: req.col,
+        manualId: req.id || null,
+        isManual: true,
+        placementOrigin: 'manual',
+        stage: 'manual_validation',
+        reason: 'duplicate_manual_coordinate',
+      });
+      continue;
+    }
+
+    if (excludedKeys.has(key)) {
+      failures.push({
+        type: propType,
+        row: req.row,
+        col: req.col,
+        manualId: req.id || null,
+        isManual: true,
+        placementOrigin: 'manual',
+        stage: 'manual_validation',
+        reason: 'entity_collision',
+      });
+      continue;
+    }
+
+    const wallNeighbors = getValidWallNeighbors(maze.grid, req.row, req.col);
+    if (wallNeighbors.length === 0) {
+      failures.push({
+        type: propType,
+        row: req.row,
+        col: req.col,
+        manualId: req.id || null,
+        isManual: true,
+        placementOrigin: 'manual',
+        stage: 'manual_validation',
+        reason: 'no_adjacent_wall',
+      });
+      continue;
+    }
+
+    const built = tryBuildPropPlacement(
+      maze,
+      req.row,
+      req.col,
+      propType,
+      wallNeighbors,
+      rng,
+      placedEntries,
+      `prop-${propType}-${req.row}-${req.col}-${placedEntries.length}`
+    );
+    if (!built) {
+      failures.push({
+        type: propType,
+        row: req.row,
+        col: req.col,
+        manualId: req.id || null,
+        isManual: true,
+        placementOrigin: 'manual',
+        stage: 'manual_validation',
+        reason: 'no_valid_wall_clearance',
+      });
+      continue;
+    }
+
+    const manualPref =
+      req.placementPreference || prefs[propType] || 'manual';
+    built.descriptor.isManual = true;
+    built.descriptor.placementOrigin = 'manual';
+    built.descriptor.manualId = req.id || null;
+    built.descriptor.placementPreference = manualPref;
+
+    placedEntries.push(built);
+    usedKeys.add(key);
+    placedByType[propType] = (placedByType[propType] || 0) + 1;
+    if (!enabledTypes.includes(propType)) {
+      enabledTypes.push(propType);
+    }
+    const remIdx = targetSlots.indexOf(propType);
+    if (remIdx !== -1) {
+      targetSlots.splice(remIdx, 1);
+    } else {
+      cappedRequestedByType[propType] = (cappedRequestedByType[propType] || 0) + 1;
+    }
+    if (!prefStats[propType]) {
+      prefStats[propType] = {
+        preference: manualPref,
+        requested: cappedRequestedByType[propType] || 0,
+        achievedCount: 0,
+        fallbackCount: 0,
+        failedCount: 0,
+      };
+    } else {
+      prefStats[propType].requested = cappedRequestedByType[propType] || 0;
+    }
+    prefStats[propType].achievedCount += 1;
+  }
+
+  // 2. Automatic placement for remaining slots
   for (let i = 0; i < targetSlots.length; i += 1) {
     const propType = targetSlots[i];
-    const pref = prefs[propType] || 'auto';
-    let pool = shuffledCandidates.filter((c) => !usedKeys.has(c.key));
-    if (pref !== 'auto' && pool.length > 0) {
-      const sorted = sortCandidatesByPreference(pool, pref, {
+    const stat = prefStats[propType];
+    const pref = stat?.preference || 'auto';
+    const available = shuffledCandidates.filter((c) => !usedKeys.has(c.key));
+
+    let orderedPool = available;
+    let preferredCount = available.length;
+    let fallbackUsedFromSort = false;
+    let prefFailureReason = null;
+
+    if (pref !== 'auto' && available.length > 0) {
+      const sorted = sortCandidatesByPreference(available, pref, {
         grid: maze.grid,
-        rows: maze.grid.length,
-        cols: maze.grid[0]?.length || 0,
+        rows,
+        cols,
         start: maze.start,
         exit: maze.exit,
         maxDistance: reachInfo.maxDistance,
-        allowFallback: true,
+        placedInstances: placedEntries
+          .filter((p) => p.descriptor.type === propType)
+          .map((p) => p.descriptor),
+        allEntities: [
+          ...staticEntities,
+          ...placedEntries.map((p) => p.descriptor),
+        ],
+        allowFallback,
       });
-      pool = sorted.sortedCandidates;
+      orderedPool = sorted.sortedCandidates;
+      preferredCount = sorted.preferredCount;
+      fallbackUsedFromSort = sorted.fallbackUsed;
+      prefFailureReason = sorted.reason || null;
+    }
+
+    if (orderedPool.length === 0) {
+      if (stat) stat.failedCount += 1;
+      failures.push({
+        type: propType,
+        isManual: false,
+        placementOrigin: 'automatic',
+        stage: 'preference_placement',
+        reason: prefFailureReason || 'insufficient_valid_walled_cells',
+      });
+      continue;
     }
 
     let placed = null;
-    for (let cIdx = 0; cIdx < pool.length; cIdx += 1) {
-      const cand = pool[cIdx];
+    let builtIndex = 0;
+    for (let cIdx = 0; cIdx < orderedPool.length; cIdx += 1) {
+      const cand = orderedPool[cIdx];
       const built = tryBuildPropPlacement(
         maze,
         cand.row,
@@ -1626,37 +1959,85 @@ export function placeEnvironmentalPropsWithReport(maze, options = {}) {
       );
       if (built) {
         placed = { built, key: cand.key };
+        builtIndex = cIdx;
         break;
       }
     }
 
-    if (placed) {
-      usedKeys.add(placed.key);
-      placedEntries.push(placed.built);
-      placedByType[propType] = (placedByType[propType] || 0) + 1;
-    } else {
-      failures.push({ type: propType, reason: 'no_valid_wall_clearance' });
+    if (!placed) {
+      if (stat) stat.failedCount += 1;
+      failures.push({
+        type: propType,
+        isManual: false,
+        placementOrigin: 'automatic',
+        stage: 'wall_clearance',
+        reason: 'no_valid_wall_clearance',
+      });
+      continue;
+    }
+
+    placed.built.descriptor.isManual = false;
+    placed.built.descriptor.placementOrigin = 'automatic';
+    placed.built.descriptor.manualId = null;
+    placed.built.descriptor.placementPreference = pref;
+
+    usedKeys.add(placed.key);
+    placedEntries.push(placed.built);
+    placedByType[propType] = (placedByType[propType] || 0) + 1;
+    if (stat) {
+      if (pref !== 'auto' && (fallbackUsedFromSort || builtIndex >= preferredCount)) {
+        stat.fallbackCount += 1;
+      } else {
+        stat.achievedCount += 1;
+      }
     }
   }
 
   const missingByType = {};
+  const preferencesByType = {};
+  let requestedTotal = 0;
+  let placedTotal = 0;
   let missingTotal = 0;
+
   for (let i = 0; i < enabledTypes.length; i += 1) {
     const t = enabledTypes[i];
-    const mis = Math.max(0, (requestedByType[t] || 0) - (placedByType[t] || 0));
+    const req = cappedRequestedByType[t] || 0;
+    const plc = placedByType[t] || 0;
+    const mis = Math.max(0, req - plc);
+    requestedTotal += req;
+    placedTotal += plc;
     missingByType[t] = mis;
     missingTotal += mis;
+
+    const stat = prefStats[t] || {
+      preference: prefs[t] || 'auto',
+      requested: req,
+      achievedCount: plc,
+      fallbackCount: 0,
+      failedCount: mis,
+    };
+    preferencesByType[t] = {
+      ...stat,
+      fallbackUsed: stat.fallbackCount > 0,
+      achieved:
+        req === 0
+          ? true
+          : stat.preference === 'auto'
+            ? plc > 0
+            : stat.failedCount === 0 && stat.fallbackCount === 0 && plc === req,
+    };
   }
 
   return {
     props: placedEntries.map((item) => item.descriptor),
     report: {
-      requestedTotal: targetSlots.length,
-      placedTotal: placedEntries.length,
+      requestedTotal,
+      placedTotal,
       missingTotal,
-      requestedByType,
+      requestedByType: cappedRequestedByType,
       placedByType,
       missingByType,
+      preferencesByType,
       failures,
       fullySatisfied: missingTotal === 0 && failures.length === 0,
     },
@@ -1682,7 +2063,7 @@ export function validateEnvironmentalPropManualPlacement(
     return { valid: false, reason: 'unsupported_prop_type' };
   }
   if (!Number.isInteger(row) || !Number.isInteger(col)) {
-    return { valid: false, reason: 'invalid_coordinates' };
+    return { valid: false, reason: 'invalid_manual_coordinates' };
   }
   if (row <= 0 || row >= grid.length - 1 || col <= 0 || col >= (grid[0]?.length || 0) - 1) {
     return { valid: false, reason: 'out_of_bounds' };

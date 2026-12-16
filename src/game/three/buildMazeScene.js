@@ -65,7 +65,9 @@ import {
   getElevatorTextureSet,
   getExtractionDeckOffsetY,
   getStartElevatorOffsetY,
+  isElevatorPortalEnabled,
   isElevatorSceneryPresetCached,
+  isElevatorShaftsEnabled,
   pruneUnusedElevatorSceneryPools,
   resolveElevatorShaftCutouts,
   setElevatorExitLockedState,
@@ -160,6 +162,54 @@ import {
   FLASHLIGHT_TP_TARGET_POSITION,
   resolveFlashlightShadowMapSize,
 } from '../mechanics/flashlightConfig';
+import {
+  ENVIRONMENTAL_OBJECT_TYPES,
+  SANDBOX_CATEGORY_IDS,
+  isSandboxItemEnabled,
+} from '../sandbox/sandboxConfig';
+
+function isEnvEnabled(maze, itemType) {
+  const sandboxConfig = maze?.sandboxConfig || null;
+  return (
+    !sandboxConfig ||
+    isSandboxItemEnabled(
+      sandboxConfig,
+      SANDBOX_CATEGORY_IDS.ENVIRONMENTAL_OBJECTS,
+      itemType
+    )
+  );
+}
+
+function resolveInitialExitLocked(maze) {
+  if (!maze) return false;
+  const keycardExitLockEnabled = isEnvEnabled(
+    maze,
+    ENVIRONMENTAL_OBJECT_TYPES.KEYCARD_EXIT_LOCK
+  );
+  const extractionElevatorEnabled = isEnvEnabled(
+    maze,
+    ENVIRONMENTAL_OBJECT_TYPES.EXTRACTION_ELEVATOR
+  );
+  if (!keycardExitLockEnabled || !extractionElevatorEnabled) {
+    return false;
+  }
+  return Boolean(
+    maze.objectivesEnabled !== false &&
+      maze.keycardMetadata?.isExitLockedByDefault !== false &&
+      Array.isArray(maze.keycards) &&
+      maze.keycards.length > 0
+  );
+}
+
+function resolveEffectiveExitLocked(maze, locked) {
+  if (!locked) return false;
+  if (!maze?.sandboxConfig) return Boolean(locked);
+  return Boolean(
+    locked &&
+      isEnvEnabled(maze, ENVIRONMENTAL_OBJECT_TYPES.KEYCARD_EXIT_LOCK) &&
+      isEnvEnabled(maze, ENVIRONMENTAL_OBJECT_TYPES.EXTRACTION_ELEVATOR)
+  );
+}
 
 /**
  * Production native 3D underground facility maze scene builder for THE ABYSS Android.
@@ -578,12 +628,7 @@ function createMazeSceneController({
   let activeQualityPreset =
     activeConfig.presetId || DEFAULT_RENDER_QUALITY_PRESET;
   const initialMaze = mazeSceneData?.maze ?? null;
-  let currentExitLocked = Boolean(
-    initialMaze &&
-      initialMaze.objectivesEnabled !== false &&
-      Array.isArray(initialMaze.keycards) &&
-      initialMaze.keycards.length > 0
-  );
+  let currentExitLocked = resolveInitialExitLocked(initialMaze);
   let currentExtractionStage = 'idle';
 
   const playerAnimator = parts.playerGroup
@@ -635,7 +680,7 @@ function createMazeSceneController({
   const hasHidingSpots = Boolean(parts.hidingSpotManager?.getCount?.() > 0);
   let propCollisionIndex = initialMaze
     ? mergeAndBuildPropCollisionIndex(initialMaze, elevatorColliders, {
-        allowEmpty: hasHidingSpots,
+        allowEmpty: hasHidingSpots || Boolean(initialMaze?.sandboxConfig),
       })
     : null;
   if (initialMaze && propCollisionIndex) {
@@ -1193,7 +1238,10 @@ function createMazeSceneController({
         });
       }
       if (typeof state.isExitLocked === 'boolean') {
-        currentExitLocked = state.isExitLocked;
+        currentExitLocked = resolveEffectiveExitLocked(
+          targetMaze,
+          state.isExitLocked
+        );
         if (parts.elevatorSceneryGroup) {
           setElevatorExitLockedState(
             parts.elevatorSceneryGroup,
@@ -1213,7 +1261,7 @@ function createMazeSceneController({
     },
     setExitLockedState(locked) {
       if (disposed) return;
-      currentExitLocked = Boolean(locked);
+      currentExitLocked = resolveEffectiveExitLocked(activeMaze, locked);
       if (parts.elevatorSceneryGroup) {
         setElevatorExitLockedState(
           parts.elevatorSceneryGroup,
@@ -1788,33 +1836,39 @@ export function buildMazeScene(
     }
 
     // 3. Articulated Start/Exit Elevator Rigs, Ramps & Vertical Shafts
+    const anyElevatorPortalEnabled = Boolean(
+      maze &&
+        (isElevatorPortalEnabled(maze, 'start') ||
+          isElevatorPortalEnabled(maze, 'exit'))
+    );
+    const elevatorShaftsEnabled = Boolean(maze && isElevatorShaftsEnabled(maze));
     if (maze) {
-      const initialLocked = Boolean(
-        maze.objectivesEnabled !== false &&
-          Array.isArray(maze.keycards) &&
-          maze.keycards.length > 0
-      );
-      parts.elevatorSceneryGroup = buildElevatorScenery(maze, {
-        qualityPreset: activeQualityPreset,
-        shaftCutouts,
-        startPreferredForward: playerOrientation?.forward || cameraPose.forward,
-        surfaceSet,
-        isExitLocked: initialLocked,
-        particlesEnabled: activeConfig?.environment?.particlesEnabled !== false,
-        reducedMotion: Boolean(activeConfig?.reducedMotion),
-      });
-      if (parts.elevatorSceneryGroup) {
-        root.add(parts.elevatorSceneryGroup);
+      const initialLocked = resolveInitialExitLocked(maze);
+      if (anyElevatorPortalEnabled) {
+        parts.elevatorSceneryGroup = buildElevatorScenery(maze, {
+          qualityPreset: activeQualityPreset,
+          shaftCutouts,
+          startPreferredForward: playerOrientation?.forward || cameraPose.forward,
+          surfaceSet,
+          isExitLocked: initialLocked,
+          particlesEnabled: activeConfig?.environment?.particlesEnabled !== false,
+          reducedMotion: Boolean(activeConfig?.reducedMotion),
+        });
+        if (parts.elevatorSceneryGroup) {
+          root.add(parts.elevatorSceneryGroup);
+        }
       }
-      parts.elevatorShaftsGroup = buildElevatorShafts(maze, {
-        qualityPreset: activeQualityPreset,
-        shaftCutouts,
-        isExitLocked: initialLocked,
-        highContrast: activeConfig.highContrast,
-        reducedMotion: Boolean(activeConfig?.reducedMotion),
-      });
-      if (parts.elevatorShaftsGroup) {
-        root.add(parts.elevatorShaftsGroup);
+      if (elevatorShaftsEnabled) {
+        parts.elevatorShaftsGroup = buildElevatorShafts(maze, {
+          qualityPreset: activeQualityPreset,
+          shaftCutouts,
+          isExitLocked: initialLocked,
+          highContrast: activeConfig.highContrast,
+          reducedMotion: Boolean(activeConfig?.reducedMotion),
+        });
+        if (parts.elevatorShaftsGroup) {
+          root.add(parts.elevatorShaftsGroup);
+        }
       }
     }
 
@@ -1829,7 +1883,7 @@ export function buildMazeScene(
     }
 
     // 4. Ceiling Ventilation Grilles & Overhead HVAC Ductwork (y >= 3.06m)
-    if (maze) {
+    if (maze && isEnvEnabled(maze, ENVIRONMENTAL_OBJECT_TYPES.CEILING_VENTS)) {
       parts.ceilingVentsGroup = buildCeilingVents(maze, {
         qualityPreset: activeQualityPreset,
         chunkLayout,
@@ -1842,7 +1896,7 @@ export function buildMazeScene(
     }
 
     // 4b. Non-Lethal Environmental Hazard Decoy Fixtures (Prop #16, 9 layers)
-    if (maze) {
+    if (maze && isEnvEnabled(maze, ENVIRONMENTAL_OBJECT_TYPES.HAZARD_DECOYS)) {
       parts.hazardDecoysGroup = buildHazardDecoys(maze, {
         qualityPreset: activeQualityPreset,
         chunkLayout,
@@ -1853,7 +1907,7 @@ export function buildMazeScene(
     }
 
     // 5. Industrial Ceiling Light Fixtures & Strictly Preset-Budgeted PointLight Pool
-    if (maze) {
+    if (maze && isEnvEnabled(maze, ENVIRONMENTAL_OBJECT_TYPES.CEILING_LIGHTS)) {
       parts.ceilingLightsGroup = buildCeilingLights(maze, {
         qualityPreset: activeQualityPreset,
         chunkLayout,
@@ -1868,7 +1922,7 @@ export function buildMazeScene(
     }
 
     // 5b. Overhead Electrical Conduits, Ladder Cable Trays & Junction Boxes (Prop #19, y >= 3.05m)
-    if (maze) {
+    if (maze && isEnvEnabled(maze, ENVIRONMENTAL_OBJECT_TYPES.CEILING_ELECTRICAL)) {
       parts.ceilingElectricalGroup = buildCeilingElectrical(maze, {
         qualityPreset: activeQualityPreset,
         chunkLayout,
@@ -1888,7 +1942,7 @@ export function buildMazeScene(
     }
 
     // 5c. Structural Concrete Deterioration (Prop #20 — 11 wall/ceiling/floor 3D layers)
-    if (maze) {
+    if (maze && isEnvEnabled(maze, ENVIRONMENTAL_OBJECT_TYPES.STRUCTURAL_DETERIORATION)) {
       parts.structuralDeteriorationGroup = buildStructuralDeterioration(maze, {
         qualityPreset: activeQualityPreset,
         chunkLayout,
@@ -2111,50 +2165,82 @@ export async function buildMazeSceneAsync(
     }
 
     // 3. Articulated Start/Exit Elevator Rigs, Ramps & Vertical Shafts
+    const anyElevatorPortalEnabled = Boolean(
+      maze &&
+        (isElevatorPortalEnabled(maze, 'start') ||
+          isElevatorPortalEnabled(maze, 'exit'))
+    );
+    const elevatorShaftsEnabled = Boolean(maze && isElevatorShaftsEnabled(maze));
+    const ventsEnabled = Boolean(
+      maze && isEnvEnabled(maze, ENVIRONMENTAL_OBJECT_TYPES.CEILING_VENTS)
+    );
+    const decoysEnabled = Boolean(
+      maze && isEnvEnabled(maze, ENVIRONMENTAL_OBJECT_TYPES.HAZARD_DECOYS)
+    );
+    const lightsEnabled = Boolean(
+      maze && isEnvEnabled(maze, ENVIRONMENTAL_OBJECT_TYPES.CEILING_LIGHTS)
+    );
+    const electricalEnabled = Boolean(
+      maze && isEnvEnabled(maze, ENVIRONMENTAL_OBJECT_TYPES.CEILING_ELECTRICAL)
+    );
+    const deteriorationEnabled = Boolean(
+      maze &&
+        isEnvEnabled(maze, ENVIRONMENTAL_OBJECT_TYPES.STRUCTURAL_DETERIORATION)
+    );
+
     if (maze) {
-      if (!(await checkpoint())) return null;
-      const elevWarmed = await warmElevatorTextureSetAsync(activeQualityPreset, {
-        shouldCancel: isCancelled,
-        budgetMs: 8,
-      });
-      if (!elevWarmed || isCancelled()) {
-        disposePartialSceneSubsystems(parts, scene);
-        return null;
-      }
-      const initialLocked = Boolean(
-        maze.objectivesEnabled !== false &&
-          Array.isArray(maze.keycards) &&
-          maze.keycards.length > 0
-      );
-      parts.elevatorSceneryGroup = buildElevatorScenery(maze, {
-        qualityPreset: activeQualityPreset,
-        shaftCutouts,
-        startPreferredForward: playerOrientation?.forward || cameraPose.forward,
-        surfaceSet,
-        isExitLocked: initialLocked,
-        particlesEnabled: activeConfig?.environment?.particlesEnabled !== false,
-        reducedMotion: Boolean(activeConfig?.reducedMotion),
-      });
-      if (parts.elevatorSceneryGroup) {
-        root.add(parts.elevatorSceneryGroup);
+      const initialLocked = resolveInitialExitLocked(maze);
+      if (anyElevatorPortalEnabled) {
+        if (!(await checkpoint())) return null;
+        const elevWarmed = await warmElevatorTextureSetAsync(
+          activeQualityPreset,
+          {
+            shouldCancel: isCancelled,
+            budgetMs: 8,
+          }
+        );
+        if (!elevWarmed || isCancelled()) {
+          disposePartialSceneSubsystems(parts, scene);
+          return null;
+        }
+        parts.elevatorSceneryGroup = buildElevatorScenery(maze, {
+          qualityPreset: activeQualityPreset,
+          shaftCutouts,
+          startPreferredForward:
+            playerOrientation?.forward || cameraPose.forward,
+          surfaceSet,
+          isExitLocked: initialLocked,
+          particlesEnabled:
+            activeConfig?.environment?.particlesEnabled !== false,
+          reducedMotion: Boolean(activeConfig?.reducedMotion),
+        });
+        if (parts.elevatorSceneryGroup) {
+          root.add(parts.elevatorSceneryGroup);
+        }
       }
 
-      if (!(await checkpoint())) return null;
-      warmElevatorShaftPools(activeQualityPreset);
-      parts.elevatorShaftsGroup = buildElevatorShafts(maze, {
-        qualityPreset: activeQualityPreset,
-        shaftCutouts,
-        isExitLocked: initialLocked,
-        highContrast: activeConfig.highContrast,
-        reducedMotion: Boolean(activeConfig?.reducedMotion),
-      });
-      if (parts.elevatorShaftsGroup) {
-        root.add(parts.elevatorShaftsGroup);
+      if (elevatorShaftsEnabled) {
+        if (!(await checkpoint())) return null;
+        warmElevatorShaftPools(activeQualityPreset);
+        parts.elevatorShaftsGroup = buildElevatorShafts(maze, {
+          qualityPreset: activeQualityPreset,
+          shaftCutouts,
+          isExitLocked: initialLocked,
+          highContrast: activeConfig.highContrast,
+          reducedMotion: Boolean(activeConfig?.reducedMotion),
+        });
+        if (parts.elevatorShaftsGroup) {
+          root.add(parts.elevatorShaftsGroup);
+        }
       }
     }
 
     // 3b. Warm environmental prop procedural textures, then build Core Environmental Props (#1–12)
-    if (maze) {
+    if (
+      maze &&
+      (!Array.isArray(maze.environmentalProps) ||
+        maze.environmentalProps.length > 0)
+    ) {
       if (!(await checkpoint())) return null;
       const propTexWarmed = await warmEnvironmentalPropTextureSetAsync(
         activeQualityPreset,
@@ -2177,7 +2263,14 @@ export async function buildMazeSceneAsync(
     }
 
     // 4. Ceiling Ventilation Grilles & Overhead HVAC Ductwork
-    if (maze) {
+    if (
+      maze &&
+      (ventsEnabled ||
+        decoysEnabled ||
+        lightsEnabled ||
+        electricalEnabled ||
+        elevatorShaftsEnabled)
+    ) {
       if (!(await checkpoint())) return null;
       const ventWarmed = await warmGalvanizedMetalTextureSetAsync(
         activeQualityPreset,
@@ -2190,19 +2283,21 @@ export async function buildMazeSceneAsync(
         disposePartialSceneSubsystems(parts, scene);
         return null;
       }
-      parts.ceilingVentsGroup = buildCeilingVents(maze, {
-        qualityPreset: activeQualityPreset,
-        chunkLayout,
-        excludedCutouts: shaftCutouts,
-        overheadDecoys: maze.hazardDecoys || null,
-      });
-      if (parts.ceilingVentsGroup) {
-        root.add(parts.ceilingVentsGroup);
+      if (ventsEnabled) {
+        parts.ceilingVentsGroup = buildCeilingVents(maze, {
+          qualityPreset: activeQualityPreset,
+          chunkLayout,
+          excludedCutouts: shaftCutouts,
+          overheadDecoys: maze.hazardDecoys || null,
+        });
+        if (parts.ceilingVentsGroup) {
+          root.add(parts.ceilingVentsGroup);
+        }
       }
     }
 
     // 4b. Non-Lethal Environmental Hazard Decoy Fixtures (Prop #16, 9 layers)
-    if (maze) {
+    if (maze && decoysEnabled) {
       if (!(await checkpoint())) return null;
       parts.hazardDecoysGroup = buildHazardDecoys(maze, {
         qualityPreset: activeQualityPreset,
@@ -2214,7 +2309,7 @@ export async function buildMazeSceneAsync(
     }
 
     // 5. Industrial Ceiling Light Fixtures & Preset-Budgeted PointLight Pool
-    if (maze) {
+    if (maze && lightsEnabled) {
       if (!(await checkpoint())) return null;
       parts.ceilingLightsGroup = buildCeilingLights(maze, {
         qualityPreset: activeQualityPreset,
@@ -2230,7 +2325,7 @@ export async function buildMazeSceneAsync(
     }
 
     // 5b. Overhead Electrical Conduits, Ladder Cable Trays & Junction Boxes (Prop #19, y >= 3.05m)
-    if (maze) {
+    if (maze && electricalEnabled) {
       if (!(await checkpoint())) return null;
       parts.ceilingElectricalGroup = buildCeilingElectrical(maze, {
         qualityPreset: activeQualityPreset,
@@ -2251,7 +2346,7 @@ export async function buildMazeSceneAsync(
     }
 
     // 5c. Structural Concrete Deterioration (Prop #20 — 11 wall/ceiling/floor 3D layers)
-    if (maze) {
+    if (maze && deteriorationEnabled) {
       if (!(await checkpoint())) return null;
       parts.structuralDeteriorationGroup = buildStructuralDeterioration(maze, {
         qualityPreset: activeQualityPreset,

@@ -21,6 +21,8 @@ import {
 import { getMazeSurfaceTextureSet } from './mazeSurfaceTextures';
 import { getGalvanizedMetalTextureSet } from './buildCeilingVents';
 import {
+  isElevatorPortalEnabled,
+  isElevatorShaftsEnabled,
   resolveElevatorShaftCutouts,
   ELEVATOR_SHAFT_CONFIG as SCENERY_SHAFT_CONFIG,
 } from './buildElevatorScenery';
@@ -1982,7 +1984,7 @@ function buildSingleElevatorShaftInterior(cutout, options) {
 // ===========================================================================
 
 export function buildElevatorShafts(maze, options = {}) {
-  if (!maze) return null;
+  if (!maze || !isElevatorShaftsEnabled(maze)) return null;
   const cutouts = Array.isArray(options.shaftCutouts)
     ? options.shaftCutouts
     : resolveElevatorShaftCutouts(maze);
@@ -2291,4 +2293,8 @@ export function disposeElevatorShafts(shaftsGroup) {
   shaftsGroup.clear?.();
 }
 
-export { resolveElevatorShaftCutouts };
+export {
+  isElevatorPortalEnabled,
+  isElevatorShaftsEnabled,
+  resolveElevatorShaftCutouts,
+};

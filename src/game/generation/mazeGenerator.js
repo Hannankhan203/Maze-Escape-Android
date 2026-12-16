@@ -32,21 +32,38 @@ import {
   allocateHidingSpotQuantitiesForLevel,
   coordinateHazardAndHidingCapacity,
 } from '../mechanics/levelProgression';
-import { isValidHidingSpotType } from '../mechanics/hidingConfig';
+import { COLLECTIBLE_TYPES, ALL_COLLECTIBLE_CATEGORIES, PERMANENT_COLLECTIBLE_CATEGORIES, OPTIONAL_COLLECTIBLE_CATEGORIES, KEYCARD_COLLECTIBLE_TYPE } from '../mechanics/collectiblesConfig';
+import {
+  ALL_HIDING_SPOT_TYPES,
+  isValidHidingSpotType,
+} from '../mechanics/hidingConfig';
 import { createHidingSpotSpawnRecord } from '../mechanics/hidingSpotModel';
 import {
   placeCollectiblesWithReport,
   placeFlareAmmoPickupsWithReport,
 } from './collectiblePlacement';
 import { KEYCARD_TYPE, placeKeycardsWithReport } from './keycardPlacement';
-import { COLLECTIBLE_TYPES } from '../mechanics/collectiblesConfig';
-import { placeEnvironmentalPropsWithReport } from './environmentalPropPlacement';
-import { placeAllHazardDecoysWithReport } from './hazardDecoyPlacement';
+import {
+  PROP_TYPES,
+  placeEnvironmentalPropsWithReport,
+} from './environmentalPropPlacement';
+import {
+  placeAllHazardDecoysWithReport,
+  placeSandboxHazardDecoysWithReport,
+} from './hazardDecoyPlacement';
 import {
   placeHidingSpotsWithReport,
   resolveFloorHatchCutouts,
 } from './hidingSpotPlacement';
-import { placeEnemiesWithReport } from './enemyPlacement';
+import { ALL_ENEMY_TYPES, placeEnemiesWithReport } from './enemyPlacement';
+import { buildSandboxGenerationValidationReport } from './placementPreferences';
+import {
+  ENVIRONMENTAL_OBJECT_TYPES,
+  SANDBOX_CATEGORY_IDS,
+  SANDBOX_GLOBAL_LIMITS,
+  isSandboxItemEnabled,
+} from '../sandbox/sandboxConfig';
+import { buildSandboxRuntimePayload } from '../sandbox/sandboxSession';
 
 const CARVE_DIRS = [
   { row: -2, col: 0 },
@@ -168,10 +185,23 @@ export function generateMaze(options = {}) {
     safeOptions.progressionConfig
   );
 
+  const rawSandboxInput = safeOptions.sandboxConfig ?? safeOptions.sandbox ?? null;
+  const hasSandboxOverride = Boolean(
+    rawSandboxInput && typeof rawSandboxInput === 'object'
+  );
+
   let defaultRows = levelConfig.rows;
   let defaultCols = levelConfig.cols;
   let defaultBraid = levelConfig.braidFactor;
-  if (diff === 'easy' || diff === 'small') {
+  if (
+    hasSandboxOverride &&
+    safeOptions.rows === undefined &&
+    safeOptions.cols === undefined
+  ) {
+    defaultRows = Math.max(defaultRows, 21);
+    defaultCols = Math.max(defaultCols, 21);
+    defaultBraid = Math.max(defaultBraid, 0.12);
+  } else if (diff === 'easy' || diff === 'small') {
     defaultRows = DEFAULT_BASE_MAZE_DIMENSION;
     defaultCols = DEFAULT_BASE_MAZE_DIMENSION;
     defaultBraid = 0.0;
@@ -265,12 +295,215 @@ export function generateMaze(options = {}) {
 
   const validation = validateMaze({ grid, start, exit });
 
-  const collectibleConfig =
+  const sandboxPayload = hasSandboxOverride
+    ? buildSandboxRuntimePayload(rawSandboxInput.config ?? rawSandboxInput)
+    : null;
+  const sandboxConfig = sandboxPayload?.config || null;
+
+  let collectibleConfig =
     safeOptions.collectibleConfig ??
     safeOptions.progressionConfig?.collectibles ??
     safeOptions.progressionConfig?.collectibleConfig ??
     safeOptions.progressionConfig?.collectibleProgression ??
     undefined;
+
+  let hidingConfig =
+    safeOptions.hidingConfig ??
+    safeOptions.hidingSpotConfig ??
+    safeOptions.hidingSpotsConfig ??
+    safeOptions.progressionConfig?.hidingSpots ??
+    safeOptions.progressionConfig?.hidingSpotConfig ??
+    safeOptions.progressionConfig?.hidingSpotProgression ??
+    undefined;
+
+  let enemyConfig =
+    safeOptions.enemyConfig ??
+    safeOptions.enemyProgression ??
+    safeOptions.progressionConfig?.enemies ??
+    safeOptions.progressionConfig?.enemyConfig ??
+    safeOptions.progressionConfig?.enemyProgression ??
+    undefined;
+
+  const collectiblePerCategoryQuantities = {};
+  const hidingPerTypeQuantities = {};
+  const enemyPerArchetypeQuantities = {};
+  const propPerTypeQuantities = {};
+  const placementPreferences = {};
+  const allowFallback = Boolean(sandboxConfig?.allowPreferenceFallback);
+
+  const manualCollectiblePlacements = [];
+  const manualFlareAmmoPlacements = [];
+  const manualKeycardPlacements = [];
+  const manualHidingPlacements = [];
+  const manualEnemyPlacements = [];
+  const manualPropPlacements = [];
+
+  const activeManualKeycardCells = [];
+  const activeManualCollectibleCells = [];
+  const activeManualFlareAmmoCells = [];
+  const activeManualHidingCells = [];
+  const activeManualEnemyCells = [];
+  const activeManualPropCells = [];
+
+  if (sandboxConfig) {
+    for (const catId of Object.values(SANDBOX_CATEGORY_IDS)) {
+      const catItems = sandboxConfig.categories?.[catId]?.items || {};
+      for (const [itemId, entry] of Object.entries(catItems)) {
+        if (!entry || typeof entry !== 'object') continue;
+        if (entry.quantity !== null && entry.quantity !== undefined) {
+          const q = Math.max(0, Math.floor(Number(entry.quantity) || 0));
+          if (
+            catId === SANDBOX_CATEGORY_IDS.COLLECTIBLES &&
+            itemId !== COLLECTIBLE_TYPES.FLARE_AMMO
+          ) {
+            collectiblePerCategoryQuantities[itemId] = q;
+          } else if (catId === SANDBOX_CATEGORY_IDS.HIDING_SPOTS) {
+            hidingPerTypeQuantities[itemId] = q;
+          } else if (catId === SANDBOX_CATEGORY_IDS.ENEMIES) {
+            enemyPerArchetypeQuantities[itemId] = q;
+          } else if (catId === SANDBOX_CATEGORY_IDS.ENVIRONMENTAL_OBJECTS) {
+            propPerTypeQuantities[itemId] = q;
+          }
+        }
+        if (entry.placementPreference && entry.placementPreference !== 'auto') {
+          placementPreferences[itemId] = entry.placementPreference;
+        }
+        if (entry.enabled && Array.isArray(entry.manualPlacements)) {
+          const isActiveQty = entry.quantity !== 0;
+          for (let mpIdx = 0; mpIdx < entry.manualPlacements.length; mpIdx += 1) {
+            const p = entry.manualPlacements[mpIdx];
+            if (!p || !Number.isInteger(p.row) || !Number.isInteger(p.col)) {
+              continue;
+            }
+            const manualPayload = {
+              type: itemId,
+              row: p.row,
+              col: p.col,
+              ...(p.id ? { id: p.id } : {}),
+              placementPreference: entry.placementPreference || 'manual',
+            };
+            const cellKey = `${p.row},${p.col}`;
+            if (catId === SANDBOX_CATEGORY_IDS.COLLECTIBLES) {
+              if (itemId === KEYCARD_COLLECTIBLE_TYPE) {
+                manualKeycardPlacements.push(manualPayload);
+                if (isActiveQty) activeManualKeycardCells.push(cellKey);
+              } else if (itemId === COLLECTIBLE_TYPES.FLARE_AMMO) {
+                manualFlareAmmoPlacements.push(manualPayload);
+                if (isActiveQty) activeManualFlareAmmoCells.push(cellKey);
+              } else {
+                manualCollectiblePlacements.push(manualPayload);
+                if (isActiveQty) activeManualCollectibleCells.push(cellKey);
+              }
+            } else if (catId === SANDBOX_CATEGORY_IDS.HIDING_SPOTS) {
+              manualHidingPlacements.push(manualPayload);
+              if (isActiveQty) activeManualHidingCells.push(cellKey);
+            } else if (catId === SANDBOX_CATEGORY_IDS.ENEMIES) {
+              manualEnemyPlacements.push(manualPayload);
+              if (isActiveQty) activeManualEnemyCells.push(cellKey);
+            } else if (catId === SANDBOX_CATEGORY_IDS.ENVIRONMENTAL_OBJECTS) {
+              manualPropPlacements.push(manualPayload);
+              if (isActiveQty) activeManualPropCells.push(cellKey);
+            }
+          }
+        }
+      }
+    }
+
+    const enabledCollectibles = ALL_COLLECTIBLE_CATEGORIES.filter((type) =>
+      isSandboxItemEnabled(
+        sandboxConfig,
+        SANDBOX_CATEGORY_IDS.COLLECTIBLES,
+        type
+      )
+    );
+    const enabledPerm = PERMANENT_COLLECTIBLE_CATEGORIES.filter(
+      (type) =>
+        enabledCollectibles.includes(type) &&
+        !(
+          type === KEYCARD_COLLECTIBLE_TYPE &&
+          collectiblePerCategoryQuantities[type] === 0
+        )
+    );
+    const enabledOpt = OPTIONAL_COLLECTIBLE_CATEGORIES.filter((type) =>
+      enabledCollectibles.includes(type)
+    );
+    collectibleConfig = {
+      ...(collectibleConfig || {}),
+      allowEmpty: true,
+      permanentCategories: enabledPerm,
+      optionalCategories: enabledOpt,
+      optionalSelectionCount: enabledOpt.length,
+      forcedOptionalCategories: enabledOpt,
+      maxTotalCollectibleItems: SANDBOX_GLOBAL_LIMITS.categoryCaps.collectibles,
+      maxKeycards: 8,
+      maxWalkableOccupancyRatio: 0.85,
+      perCategoryQuantities: collectiblePerCategoryQuantities,
+    };
+
+    const enabledHiding = ALL_HIDING_SPOT_TYPES.filter((type) =>
+      isSandboxItemEnabled(
+        sandboxConfig,
+        SANDBOX_CATEGORY_IDS.HIDING_SPOTS,
+        type
+      )
+    );
+    hidingConfig = {
+      ...(hidingConfig || {}),
+      allowEmpty: true,
+      availableTypes: enabledHiding,
+      selectionCount: enabledHiding.length,
+      minInstancesPerType: Object.keys(hidingPerTypeQuantities).length > 0 ? 0 : 2,
+      maxTotalHidingSpots: SANDBOX_GLOBAL_LIMITS.categoryCaps.hidingSpots,
+      maxWalkableOccupancyRatio: 0.85,
+      forcedTypes: enabledHiding,
+      perTypeQuantities: hidingPerTypeQuantities,
+    };
+
+    const enabledEnemies = ALL_ENEMY_TYPES.filter((type) =>
+      isSandboxItemEnabled(sandboxConfig, SANDBOX_CATEGORY_IDS.ENEMIES, type)
+    );
+    enemyConfig = {
+      ...(enemyConfig || {}),
+      allowEmpty: true,
+      availableArchetypes: enabledEnemies,
+      maxTotalEnemies: SANDBOX_GLOBAL_LIMITS.categoryCaps.enemies,
+      maxWalkableOccupancyRatio: 0.5,
+      perArchetypeQuantities: enemyPerArchetypeQuantities,
+      schedule: [
+        {
+          minLevel: 1,
+          maxLevel: Infinity,
+          archetypes: enabledEnemies,
+          minCount: Math.max(0, enabledEnemies.length),
+          maxCount: Math.max(0, enabledEnemies.length * 4),
+        },
+      ],
+    };
+  }
+
+  const reservedForKeycards = [
+    ...activeManualCollectibleCells,
+    ...activeManualFlareAmmoCells,
+    ...activeManualHidingCells,
+    ...activeManualEnemyCells,
+    ...activeManualPropCells,
+  ];
+  const reservedForCollectibles = [
+    ...activeManualFlareAmmoCells,
+    ...activeManualHidingCells,
+    ...activeManualEnemyCells,
+    ...activeManualPropCells,
+  ];
+  const reservedForHiding = [
+    ...activeManualFlareAmmoCells,
+    ...activeManualEnemyCells,
+    ...activeManualPropCells,
+  ];
+  const reservedForEnemies = [
+    ...activeManualFlareAmmoCells,
+    ...activeManualPropCells,
+  ];
+  const reservedForFlareAmmo = [...activeManualPropCells];
 
   const collectibleSelection = selectCollectibleCategoriesForLevel({
     level,
@@ -325,11 +558,33 @@ export function generateMaze(options = {}) {
     },
   };
 
+  const keycardEnabledInSandbox =
+    !sandboxConfig ||
+    (isSandboxItemEnabled(
+      sandboxConfig,
+      SANDBOX_CATEGORY_IDS.COLLECTIBLES,
+      KEYCARD_COLLECTIBLE_TYPE
+    ) &&
+      collectiblePerCategoryQuantities[KEYCARD_COLLECTIBLE_TYPE] !== 0);
+
   const keycardResult = placeKeycardsWithReport(
     { ...baseMaze, hazards },
     {
       collectibleAllocation,
-      count: objectivesEnabled ? undefined : 0,
+      count: sandboxConfig
+        ? keycardEnabledInSandbox
+          ? undefined
+          : 0
+        : objectivesEnabled
+          ? undefined
+          : 0,
+      ...(sandboxConfig ? { placementPreferences, allowFallback } : {}),
+      ...(manualKeycardPlacements.length > 0
+        ? { placements: manualKeycardPlacements }
+        : {}),
+      ...(reservedForKeycards.length > 0
+        ? { reservedManualCells: reservedForKeycards }
+        : {}),
     }
   );
   const keycards = keycardResult.keycards;
@@ -341,6 +596,13 @@ export function generateMaze(options = {}) {
     collectibleSelection,
     collectibleAllocation,
     ...(collectibleConfig ? { collectibleConfig } : {}),
+    ...(sandboxConfig ? { placementPreferences, allowFallback } : {}),
+    ...(manualCollectiblePlacements.length > 0
+      ? { placements: manualCollectiblePlacements }
+      : {}),
+    ...(reservedForCollectibles.length > 0
+      ? { reservedManualCells: reservedForCollectibles }
+      : {}),
   });
 
   const collectibles = {
@@ -349,16 +611,12 @@ export function generateMaze(options = {}) {
     powerUps: [],
   };
 
-  const hidingConfig =
-    safeOptions.hidingConfig ??
-    safeOptions.hidingSpotConfig ??
-    safeOptions.hidingSpotsConfig ??
-    safeOptions.progressionConfig?.hidingSpots ??
-    safeOptions.progressionConfig?.hidingSpotConfig ??
-    safeOptions.progressionConfig?.hidingSpotProgression ??
-    undefined;
   const hidingSpotsEnabled =
-    safeOptions.hidingSpotsEnabled !== false && hidingConfig?.enabled !== false;
+    safeOptions.hidingSpotsEnabled !== false &&
+    hidingConfig?.enabled !== false &&
+    (!sandboxConfig ||
+      (Array.isArray(hidingConfig?.availableTypes) &&
+        hidingConfig.availableTypes.length > 0));
 
   const hidingSpotSelection = selectHidingSpotTypesForLevel({
     level,
@@ -387,11 +645,13 @@ export function generateMaze(options = {}) {
     hidingSpotAllocation: baseHidingSpotAllocation,
   });
 
-  const hidingSpotAllocation = {
-    ...baseHidingSpotAllocation,
-    typeQuantities: hazardHidingCapacityPlan.hidingQuantities,
-    totalTargetSpots: hazardHidingCapacityPlan.hidingCoordinatedTotal,
-  };
+  const hidingSpotAllocation = sandboxConfig
+    ? baseHidingSpotAllocation
+    : {
+        ...baseHidingSpotAllocation,
+        typeQuantities: hazardHidingCapacityPlan.hidingQuantities,
+        totalTargetSpots: hazardHidingCapacityPlan.hidingCoordinatedTotal,
+      };
 
   let hidingResult;
   if (hasExplicitHidingSpots) {
@@ -459,6 +719,13 @@ export function generateMaze(options = {}) {
       hidingConfig,
       hidingSpotSelection,
       hidingSpotAllocation,
+      ...(sandboxConfig ? { placementPreferences, allowFallback } : {}),
+      ...(manualHidingPlacements.length > 0
+        ? { placements: manualHidingPlacements }
+        : {}),
+      ...(reservedForHiding.length > 0
+        ? { reservedManualCells: reservedForHiding }
+        : {}),
     });
   } else {
     hidingResult = {
@@ -498,15 +765,12 @@ export function generateMaze(options = {}) {
     : [];
   const floorHatchCutouts = resolveFloorHatchCutouts(hidingSpots);
 
-  const enemyConfig =
-    safeOptions.enemyConfig ??
-    safeOptions.enemyProgression ??
-    safeOptions.progressionConfig?.enemies ??
-    safeOptions.progressionConfig?.enemyConfig ??
-    safeOptions.progressionConfig?.enemyProgression ??
-    undefined;
   const enemiesEnabled =
-    safeOptions.enemiesEnabled !== false && enemyConfig?.enabled !== false;
+    safeOptions.enemiesEnabled !== false &&
+    enemyConfig?.enabled !== false &&
+    (!sandboxConfig ||
+      (Array.isArray(enemyConfig?.availableArchetypes) &&
+        enemyConfig.availableArchetypes.length > 0));
 
   const enemySelection = selectEnemiesForLevel({
     level,
@@ -549,6 +813,13 @@ export function generateMaze(options = {}) {
       enemySelection,
       enemyAllocation,
       ...(enemyConfig ? { enemyConfig } : {}),
+      ...(sandboxConfig ? { placementPreferences, allowFallback } : {}),
+      ...(manualEnemyPlacements.length > 0
+        ? { placements: manualEnemyPlacements }
+        : {}),
+      ...(reservedForEnemies.length > 0
+        ? { reservedManualCells: reservedForEnemies }
+        : {}),
     });
   } else {
     enemyResult = {
@@ -563,6 +834,7 @@ export function generateMaze(options = {}) {
         requestedByType: {},
         placedByType: {},
         missingByType: {},
+        preferencesByType: {},
         fullySatisfied: true,
         failures: [],
       },
@@ -570,6 +842,38 @@ export function generateMaze(options = {}) {
   }
   const enemies = Array.isArray(enemyResult.enemies) ? enemyResult.enemies : [];
   const enemyPlacementReport = enemyResult.report;
+
+  const sandboxFlareAmmoEntry = sandboxConfig
+    ? sandboxConfig.categories?.[SANDBOX_CATEGORY_IDS.COLLECTIBLES]?.items?.[
+        COLLECTIBLE_TYPES.FLARE_AMMO
+      ] || null
+    : null;
+  let effectiveFlareAmmoConfig = safeOptions.flareAmmoConfig;
+  if (effectiveFlareAmmoConfig === undefined) {
+    if (sandboxConfig) {
+      const flareEnabled = Boolean(sandboxFlareAmmoEntry?.enabled);
+      const hasExplicitQty =
+        sandboxFlareAmmoEntry?.quantity !== null &&
+        sandboxFlareAmmoEntry?.quantity !== undefined;
+      const explicitQty = hasExplicitQty
+        ? Math.max(0, Math.floor(Number(sandboxFlareAmmoEntry.quantity) || 0))
+        : null;
+      if (!flareEnabled || explicitQty === 0) {
+        effectiveFlareAmmoConfig = { enabled: false };
+      } else {
+        const autoTarget = Math.max(1, manualFlareAmmoPlacements.length);
+        const forcedCount = explicitQty !== null ? explicitQty : autoTarget;
+        effectiveFlareAmmoConfig = {
+          enabled: true,
+          forcedCount,
+          allowSandboxCapOverride: true,
+          maxPickupsPerLevel: Math.max(12, forcedCount),
+        };
+      }
+    } else {
+      effectiveFlareAmmoConfig = null;
+    }
+  }
 
   const flareAmmoResult = placeFlareAmmoPickupsWithReport(baseMaze, {
     level,
@@ -579,7 +883,19 @@ export function generateMaze(options = {}) {
     existingCollectibles: collectibles.items,
     hidingSpots,
     enemies,
-    flareAmmoConfig: safeOptions.flareAmmoConfig,
+    ...(sandboxConfig && reservedForFlareAmmo.length > 0
+      ? { reservedManualCells: reservedForFlareAmmo }
+      : {}),
+    flareAmmoConfig: effectiveFlareAmmoConfig,
+    ...(sandboxConfig
+      ? {
+          sandboxMode: true,
+          manualPlacements: manualFlareAmmoPlacements,
+          placementPreference:
+            sandboxFlareAmmoEntry?.placementPreference || 'auto',
+          allowFallback,
+        }
+      : {}),
   });
 
   if (flareAmmoResult.items.length > 0) {
@@ -587,27 +903,29 @@ export function generateMaze(options = {}) {
   }
 
   const requiredKeys = keycards.length;
+  const includeFlareInCategorySummary =
+    flareAmmoResult.items.length > 0 ||
+    flareAmmoResult.report.requestedCount > 0 ||
+    (sandboxConfig && sandboxFlareAmmoEntry?.enabled);
+
   const requestedByCategory = {
     [KEYCARD_TYPE]: keycardResult.report.requestedCount,
     ...collectiblesResult.report.requestedByCategory,
-    ...(flareAmmoResult.items.length > 0 ||
-    flareAmmoResult.report.requestedCount > 0
+    ...(includeFlareInCategorySummary
       ? { [COLLECTIBLE_TYPES.FLARE_AMMO]: flareAmmoResult.report.requestedCount }
       : {}),
   };
   const placedByCategory = {
     [KEYCARD_TYPE]: keycardResult.report.placedCount,
     ...collectiblesResult.report.placedByCategory,
-    ...(flareAmmoResult.items.length > 0 ||
-    flareAmmoResult.report.requestedCount > 0
+    ...(includeFlareInCategorySummary
       ? { [COLLECTIBLE_TYPES.FLARE_AMMO]: flareAmmoResult.report.placedCount }
       : {}),
   };
   const missingByCategory = {
     [KEYCARD_TYPE]: keycardResult.report.missingCount,
     ...collectiblesResult.report.missingByCategory,
-    ...(flareAmmoResult.items.length > 0 ||
-    flareAmmoResult.report.requestedCount > 0
+    ...(includeFlareInCategorySummary
       ? { [COLLECTIBLE_TYPES.FLARE_AMMO]: flareAmmoResult.report.skippedCount }
       : {}),
   };
@@ -615,7 +933,8 @@ export function generateMaze(options = {}) {
   const collectiblePlacementReport = {
     fullySatisfied:
       keycardResult.report.fullySatisfied &&
-      collectiblesResult.report.fullySatisfied,
+      collectiblesResult.report.fullySatisfied &&
+      flareAmmoResult.report.fullySatisfied,
     selectedCategories: [...collectibleSelection.selectedCategories],
     permanentCategories: [...collectibleSelection.permanentCategories],
     selectedOptionalCategories: [
@@ -643,6 +962,13 @@ export function generateMaze(options = {}) {
     keycardTarget:
       keycardResult.report.keycardTarget ?? keycardResult.report.requestedCount,
     keycardFailureReason: keycardResult.report.keycardFailureReason ?? null,
+    preferencesByCategory: {
+      ...(keycardResult.report.preferencesByCategory || {}),
+      ...(collectiblesResult.report.preferencesByCategory || {}),
+      ...(flareAmmoResult.report.preferenceMeta
+        ? { [COLLECTIBLE_TYPES.FLARE_AMMO]: flareAmmoResult.report.preferenceMeta }
+        : {}),
+    },
     keycardReport: keycardResult.report,
     itemReport: collectiblesResult.report,
     flareAmmoReport: flareAmmoResult.report,
@@ -650,94 +976,241 @@ export function generateMaze(options = {}) {
     failures: [
       ...keycardResult.report.failures,
       ...collectiblesResult.report.failures,
+      ...(Array.isArray(flareAmmoResult.report.failures)
+        ? flareAmmoResult.report.failures
+        : []),
     ],
   };
 
   const propDensity =
-    options?.propDensity ||
-    options?.environmentalPropsConfig?.density ||
+    safeOptions.propDensity ||
+    safeOptions.environmentalPropsConfig?.density ||
     'medium';
   const environmentalPropsEnabled =
-    options?.environmentalPropsEnabled !== false &&
-    options?.environmentalPropsConfig?.enabled !== false;
-  const environmentalPropsResult = environmentalPropsEnabled
-    ? placeEnvironmentalPropsWithReport(
-        {
-          ...baseMaze,
-          hazards,
-          keycards,
-          collectibles,
-          hidingSpots,
-        },
-        {
-          density: propDensity,
-          ...(options?.environmentalPropsConfig &&
-          typeof options.environmentalPropsConfig === 'object'
-            ? options.environmentalPropsConfig
-            : {}),
-          hazards,
-          keycards,
-          collectibles,
-          hidingSpots,
-        }
+    safeOptions.environmentalPropsEnabled !== false &&
+    safeOptions.environmentalPropsConfig?.enabled !== false;
+
+  let environmentalPropsResult;
+  if (!environmentalPropsEnabled) {
+    environmentalPropsResult = {
+      props: [],
+      report: {
+        requestedTotal: 0,
+        placedTotal: 0,
+        missingTotal: 0,
+        requestedByType: {},
+        placedByType: {},
+        missingByType: {},
+        preferencesByType: {},
+        failures: [],
+        fullySatisfied: true,
+      },
+    };
+  } else if (sandboxConfig) {
+    const enabledPropTypes = Object.values(PROP_TYPES).filter((type) =>
+      isSandboxItemEnabled(
+        sandboxConfig,
+        SANDBOX_CATEGORY_IDS.ENVIRONMENTAL_OBJECTS,
+        type
       )
-    : {
-        props: [],
-        report: {
-          requestedTotal: 0,
-          placedTotal: 0,
-          missingTotal: 0,
+    );
+    environmentalPropsResult = placeEnvironmentalPropsWithReport(
+      {
+        ...baseMaze,
+        hazards,
+        keycards,
+        collectibles,
+        hidingSpots,
+      },
+      {
+        density: propDensity,
+        ...(safeOptions.environmentalPropsConfig &&
+        typeof safeOptions.environmentalPropsConfig === 'object'
+          ? safeOptions.environmentalPropsConfig
+          : {}),
+        hazards,
+        keycards,
+        collectibles,
+        hidingSpots,
+        excludedCells: enemies.map((e) => e.spawnCell).filter(Boolean),
+        enabledTypes: enabledPropTypes,
+        perTypeQuantities: propPerTypeQuantities,
+        placementPreferences,
+        allowFallback,
+        globalMax: SANDBOX_GLOBAL_LIMITS.categoryCaps.environmentalObjects,
+        ...(manualPropPlacements.length > 0
+          ? { placements: manualPropPlacements }
+          : {}),
+      }
+    );
+  } else {
+    environmentalPropsResult = placeEnvironmentalPropsWithReport(
+      {
+        ...baseMaze,
+        hazards,
+        keycards,
+        collectibles,
+        hidingSpots,
+      },
+      {
+        density: propDensity,
+        ...(safeOptions.environmentalPropsConfig &&
+        typeof safeOptions.environmentalPropsConfig === 'object'
+          ? safeOptions.environmentalPropsConfig
+          : {}),
+        hazards,
+        keycards,
+        collectibles,
+        hidingSpots,
+      }
+    );
+  }
+
+  const sandboxDecoysEnabled =
+    !sandboxConfig ||
+    isSandboxItemEnabled(
+      sandboxConfig,
+      SANDBOX_CATEGORY_IDS.ENVIRONMENTAL_OBJECTS,
+      ENVIRONMENTAL_OBJECT_TYPES.HAZARD_DECOYS
+    );
+  const hazardDecoysEnabled =
+    safeOptions.hazardDecoysEnabled !== false &&
+    safeOptions.hazardDecoysConfig?.enabled !== false &&
+    sandboxDecoysEnabled;
+
+  let hazardDecoysResult;
+  if (sandboxConfig) {
+    const decoyEntry =
+      sandboxConfig.categories?.[SANDBOX_CATEGORY_IDS.ENVIRONMENTAL_OBJECTS]
+        ?.items?.[ENVIRONMENTAL_OBJECT_TYPES.HAZARD_DECOYS] || null;
+    const decoyRes = placeSandboxHazardDecoysWithReport(
+      {
+        ...baseMaze,
+        hazards,
+        keycards,
+        collectibles,
+        hidingSpots,
+        environmentalProps: environmentalPropsResult.props,
+      },
+      {
+        enabled: hazardDecoysEnabled,
+        quantity: decoyEntry?.quantity ?? null,
+        placementPreference: decoyEntry?.placementPreference || 'auto',
+        allowFallback,
+        hazards,
+        keycards,
+        collectibles,
+        hidingSpots,
+        placedProps: environmentalPropsResult.props,
+        excludedCells: enemies.map((e) => e.spawnCell).filter(Boolean),
+      }
+    );
+    hazardDecoysResult = {
+      decoys: decoyRes.byLayer,
+      flatDecoys: decoyRes.decoys,
+      report: decoyRes.report,
+    };
+  } else if (hazardDecoysEnabled) {
+    hazardDecoysResult = placeAllHazardDecoysWithReport(
+      {
+        ...baseMaze,
+        hazards,
+        keycards,
+        collectibles,
+        hidingSpots,
+        environmentalProps: environmentalPropsResult.props,
+      },
+      {
+        hazards,
+        keycards,
+        collectibles: collectibles.items,
+        hidingSpots,
+        placedProps: environmentalPropsResult.props,
+      }
+    );
+  } else {
+    hazardDecoysResult = {
+      decoys: {
+        floorGrateDecoys: [],
+        wallCollapseDecoys: [],
+        waterTankDecoys: [],
+        suspendedMachineryDecoys: [],
+        ventilationDuctDecoys: [],
+        ceilingCollapseDecoys: [],
+        electricalWiringDecoys: [],
+        steamPipeDecoys: [],
+        fallingPipesDecoys: [],
+      },
+      report: {
+        totalPlaced: 0,
+        layerCount: 9,
+        placedByLayer: {},
+      },
+    };
+  }
+
+  const keycardExitLockEnabled =
+    !sandboxConfig ||
+    isSandboxItemEnabled(
+      sandboxConfig,
+      SANDBOX_CATEGORY_IDS.ENVIRONMENTAL_OBJECTS,
+      ENVIRONMENTAL_OBJECT_TYPES.KEYCARD_EXIT_LOCK
+    );
+  const extractionElevatorEnabled =
+    !sandboxConfig ||
+    isSandboxItemEnabled(
+      sandboxConfig,
+      SANDBOX_CATEGORY_IDS.ENVIRONMENTAL_OBJECTS,
+      ENVIRONMENTAL_OBJECT_TYPES.EXTRACTION_ELEVATOR
+    );
+  const effectiveObjectivesEnabled = sandboxConfig
+    ? Boolean(
+        objectivesEnabled &&
+          keycardExitLockEnabled &&
+          extractionElevatorEnabled &&
+          requiredKeys > 0
+      )
+    : objectivesEnabled;
+  const isExitLockedByDefault = sandboxConfig
+    ? Boolean(
+        keycardExitLockEnabled &&
+          extractionElevatorEnabled &&
+          requiredKeys > 0
+      )
+    : requiredKeys > 0;
+
+  const sandboxValidationReport = sandboxConfig
+    ? buildSandboxGenerationValidationReport({
+        sandboxConfig,
+        seed,
+        dimensions: { rows, cols },
+        generationMode: 'sandbox',
+        hazardsReport: {
+          supportedOnAndroid: false,
           requestedByType: {},
           placedByType: {},
-          missingByType: {},
           failures: [],
-          fullySatisfied: true,
         },
-      };
-
-  const hazardDecoysEnabled =
-    options?.hazardDecoysEnabled !== false &&
-    options?.hazardDecoysConfig?.enabled !== false;
-  const hazardDecoysResult = hazardDecoysEnabled
-    ? placeAllHazardDecoysWithReport(
-        {
-          ...baseMaze,
-          hazards,
-          keycards,
-          collectibles,
-          hidingSpots,
-          environmentalProps: environmentalPropsResult.props,
+        collectiblesReport: collectiblePlacementReport,
+        hidingSpotsReport: hidingResult.report,
+        enemiesReport: enemyPlacementReport,
+        propsReport: environmentalPropsResult.report,
+        decoysReport: hazardDecoysResult.report,
+        hazards,
+        collectibles: { ...collectibles, keycards },
+        hidingSpots,
+        enemies,
+        props: environmentalPropsResult.props || [],
+        hazardDecoys: {
+          decoys: hazardDecoysResult.flatDecoys || [],
+          byLayer: hazardDecoysResult.decoys,
         },
-        {
-          hazards,
-          keycards,
-          collectibles: collectibles.items,
-          hidingSpots,
-          placedProps: environmentalPropsResult.props,
-        }
-      )
-    : {
-        decoys: {
-          floorGrateDecoys: [],
-          wallCollapseDecoys: [],
-          waterTankDecoys: [],
-          suspendedMachineryDecoys: [],
-          ventilationDuctDecoys: [],
-          ceilingCollapseDecoys: [],
-          electricalWiringDecoys: [],
-          steamPipeDecoys: [],
-          fallingPipesDecoys: [],
-        },
-        report: {
-          totalPlaced: 0,
-          layerCount: 9,
-          placedByLayer: {},
-        },
-      };
+      })
+    : null;
 
   return {
     ...baseMaze,
-    objectivesEnabled,
+    objectivesEnabled: effectiveObjectivesEnabled,
     requiredKeys,
     keycardMetadata: {
       category: KEYCARD_TYPE,
@@ -746,7 +1219,7 @@ export function generateMaze(options = {}) {
       requiredCount: requiredKeys,
       shortfallCount: keycardResult.report.shortfallCount,
       hadShortfall: keycardResult.report.hadShortfall,
-      isExitLockedByDefault: requiredKeys > 0,
+      isExitLockedByDefault,
     },
     collectiblePlacementReport,
     flareAmmoAllocation: flareAmmoResult.report.spawnPlan,
@@ -788,5 +1261,14 @@ export function generateMaze(options = {}) {
     enemyAllocation,
     enemyPlacementReport,
     enemies,
+    ...(sandboxPayload
+      ? {
+          gameMode: sandboxPayload.mode,
+          isSandbox: true,
+          sandboxConfig: sandboxPayload.config,
+          sandboxSummary: sandboxPayload.summary,
+          sandboxValidationReport,
+        }
+      : {}),
   };
 }

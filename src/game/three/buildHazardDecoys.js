@@ -36,6 +36,11 @@ import {
   markSharedResource,
   registerSharedPoolClearer,
 } from './sharedResources';
+import {
+  ENVIRONMENTAL_OBJECT_TYPES,
+  SANDBOX_CATEGORY_IDS,
+  isSandboxItemEnabled,
+} from '../sandbox/sandboxConfig';
 
 /**
  * Procedural 3D builder for THE ABYSS Android P02:
@@ -2291,11 +2296,23 @@ export function buildHazardDecoys(
     return null;
   }
 
+  if (
+    maze.sandboxConfig &&
+    !isSandboxItemEnabled(
+      maze.sandboxConfig,
+      SANDBOX_CATEGORY_IDS.ENVIRONMENTAL_OBJECTS,
+      ENVIRONMENTAL_OBJECT_TYPES.HAZARD_DECOYS
+    )
+  ) {
+    return null;
+  }
+
   const presetId = normalizeQualityPreset(qualityPreset);
-  const resolvedDecoys =
+  const rawDecoys =
     maze.hazardDecoys && typeof maze.hazardDecoys === 'object'
-      ? maze.hazardDecoys
+      ? maze.hazardDecoys.byLayer || maze.hazardDecoys
       : placeAllHazardDecoysWithReport(maze).decoys;
+  const resolvedDecoys = rawDecoys;
 
   const layout = chunkLayout || createMazeChunkLayout(maze, { maxChunksPerAxis: 2 });
   const buildOpts = { qualityPreset: presetId, chunkLayout: layout };

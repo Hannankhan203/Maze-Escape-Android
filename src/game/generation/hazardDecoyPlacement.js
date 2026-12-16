@@ -32,6 +32,8 @@
 import { createRng, shuffleWithRng } from '../../utils/rng';
 import { CELL_SIZE } from '../world/worldCoords';
 import { CELL_TYPES } from './mazeConfig';
+import { exploreReachableCells } from './pathfinder';
+import { sortCandidatesByPreference } from './placementPreferences';
 
 export const DECOY_LAYER_KEYS = Object.freeze([
   'floorGrateDecoys',
@@ -1744,3 +1746,400 @@ export function placeAllHazardDecoysWithReport(maze, options = {}) {
     },
   };
 }
+
+function createEmptyDecoyLayers() {
+  return {
+    floorGrateDecoys: [],
+    wallCollapseDecoys: [],
+    waterTankDecoys: [],
+    suspendedMachineryDecoys: [],
+    ventilationDuctDecoys: [],
+    ceilingCollapseDecoys: [],
+    electricalWiringDecoys: [],
+    steamPipeDecoys: [],
+    fallingPipesDecoys: [],
+  };
+}
+
+/**
+ * Sandbox-aware decoy orchestrator supporting enabled toggle, explicit quantity,
+ * and placementPreference control, distributing decoys cleanly across all 9
+ * non-lethal structural decoy layers while honoring Android's exclusion and
+ * wall-face rules.
+ */
+export function placeSandboxHazardDecoysWithReport(maze, options = {}) {
+  const safeOptions = options && typeof options === 'object' ? options : {};
+  const enabled = safeOptions.enabled !== false;
+  const pref = safeOptions.placementPreference || 'auto';
+  const allowFallback = Boolean(safeOptions.allowFallback);
+  const hasExplicitQty =
+    safeOptions.quantity !== null &&
+    safeOptions.quantity !== undefined &&
+    Number.isFinite(Number(safeOptions.quantity));
+  const explicitQty = hasExplicitQty
+    ? Math.max(0, Math.floor(Number(safeOptions.quantity)))
+    : null;
+
+  const byLayer = createEmptyDecoyLayers();
+
+  if (!enabled || explicitQty === 0 || !maze?.grid || !maze?.start || !maze?.exit) {
+    return {
+      decoys: [],
+      byLayer,
+      report: {
+        requestedCount: 0,
+        placedCount: 0,
+        missingCount: 0,
+        totalPlaced: 0,
+        layerCount: DECOY_LAYER_KEYS.length,
+        placedByLayer: Object.fromEntries(DECOY_LAYER_KEYS.map((k) => [k, 0])),
+        preferenceReport: {
+          preference: pref,
+          requested: 0,
+          achievedCount: 0,
+          fallbackCount: 0,
+          failedCount: 0,
+          fallbackUsed: false,
+          achieved: true,
+        },
+        failures: [],
+        fullySatisfied: true,
+      },
+    };
+  }
+
+  const hazards = Array.isArray(safeOptions.hazards)
+    ? safeOptions.hazards
+    : maze.hazards || [];
+  const collectibles = safeOptions.collectibles || maze.collectibles || null;
+  const keycards = Array.isArray(safeOptions.keycards)
+    ? safeOptions.keycards
+    : maze.keycards || [];
+  const hidingSpots = Array.isArray(safeOptions.hidingSpots)
+    ? safeOptions.hidingSpots
+    : maze.hidingSpots || [];
+  const placedProps = Array.isArray(safeOptions.placedProps)
+    ? safeOptions.placedProps
+    : maze.environmentalProps || [];
+  const baseExcluded = [
+    ...(Array.isArray(safeOptions.excludedCells) ? safeOptions.excludedCells : []),
+    ...hidingSpots,
+  ];
+
+  // When both quantity and placementPreference are Auto, preserve standard 9-layer orchestrator
+  if (explicitQty === null && pref === 'auto') {
+    const standardResult = placeAllHazardDecoysWithReport(maze, {
+      hazards,
+      collectibles,
+      keycards,
+      hidingSpots,
+      placedProps,
+      excludedCells: baseExcluded,
+    });
+    const flatDecoys = DECOY_LAYER_KEYS.flatMap(
+      (k) => standardResult.decoys[k] || []
+    );
+    return {
+      decoys: flatDecoys,
+      byLayer: standardResult.decoys,
+      report: {
+        ...standardResult.report,
+        requestedCount: flatDecoys.length,
+        placedCount: flatDecoys.length,
+        missingCount: 0,
+        preferenceReport: {
+          preference: 'auto',
+          requested: flatDecoys.length,
+          achievedCount: flatDecoys.length,
+          fallbackCount: 0,
+          failedCount: 0,
+          fallbackUsed: false,
+          achieved: true,
+        },
+        failures: [],
+        fullySatisfied: true,
+      },
+    };
+  }
+
+  const reachInfo = exploreReachableCells(maze.grid, maze.start);
+  const { blockedCells, blockedWallFaces } = collectDecoyExclusions(maze, {
+    hazards,
+    collectibles,
+    keycards,
+    hidingSpots,
+    excludedCells: baseExcluded,
+    placedProps,
+    excludePropCells: false,
+  });
+
+  const candidates = [];
+  reachInfo.distances.forEach((dist, key) => {
+    if (blockedCells.has(key)) return;
+    const parts = String(key).split(',');
+    const row = Number.parseInt(parts[0], 10);
+    const col = Number.parseInt(parts[1], 10);
+    if (!Number.isInteger(row) || !Number.isInteger(col)) return;
+    if (maze.grid[row]?.[col] !== CELL_TYPES.PATH) return;
+    if (manhattan(row, col, maze.start.row, maze.start.col) <= 2) return;
+    if (manhattan(row, col, maze.exit.row, maze.exit.col) <= 1) return;
+    candidates.push({ key, row, col, dist });
+  });
+
+  const targetCount =
+    explicitQty !== null
+      ? explicitQty
+      : resolveDecoyTargetCount(reachInfo.distances.size, {
+          min: 14,
+          max: 48,
+          divisor: 7,
+        });
+  const rng = createRng(`${maze.seed ?? maze.id ?? 'maze'}-sandbox-decoys-v1`);
+  const shuffled = shuffleWithRng(candidates, rng);
+  const usedKeys = new Set();
+  const flatDecoys = [];
+  const failures = [];
+  let achievedCount = 0;
+  let fallbackCount = 0;
+  let failedCount = 0;
+
+  const decoyCycle = [
+    'floorGrateDecoys',
+    'ceilingCollapseDecoys',
+    'steamPipeDecoys',
+    'electricalWiringDecoys',
+    'ventilationDuctDecoys',
+    'waterTankDecoys',
+    'suspendedMachineryDecoys',
+    'fallingPipesDecoys',
+    'wallCollapseDecoys',
+  ];
+
+  const intervalSpan =
+    WATER_TANK_CONSTANTS.decoyDripIntervalMaxSec -
+    WATER_TANK_CONSTANTS.decoyDripIntervalMinSec;
+
+  const buildSandboxDecoySpec = (layerKey, cand) => {
+    const { row, col } = cand;
+    const baseSpec = {
+      decoyLayer: layerKey,
+      isDecoy: true,
+      nonLethal: true,
+      interactive: false,
+      row,
+      col,
+    };
+
+    if (layerKey === 'floorGrateDecoys') {
+      return {
+        id: `floor-grate-decoy-${row}-${col}`,
+        ...baseSpec,
+        ...resolveFloorGrateMount(maze.grid, row, col, rng),
+      };
+    }
+    if (layerKey === 'wallCollapseDecoys') {
+      const m = resolveWallCollapseMount(
+        maze.grid,
+        row,
+        col,
+        rng,
+        blockedWallFaces
+      );
+      if (!m) return null;
+      return {
+        id: `wall-collapse-decoy-${row}-${col}-${m.wallSide}`,
+        ...baseSpec,
+        ...m,
+      };
+    }
+    if (layerKey === 'waterTankDecoys') {
+      const m = resolveWaterTankMount(maze.grid, row, col, rng);
+      if (!m) return null;
+      return {
+        id: `water-tank-decoy-${row}-${col}`,
+        ...baseSpec,
+        dripIntervalSec:
+          WATER_TANK_CONSTANTS.decoyDripIntervalMinSec + rng() * intervalSpan,
+        dripPhase: rng(),
+        dripOffsetX: (rng() - 0.5) * 0.42,
+        dripOffsetZ: 0.24 + (rng() - 0.5) * 0.14,
+        ...m,
+      };
+    }
+    if (layerKey === 'suspendedMachineryDecoys') {
+      return {
+        id: `suspended-machinery-decoy-${row}-${col}`,
+        ...baseSpec,
+        ...resolveSuspendedMachineryMount(maze.grid, row, col, rng),
+      };
+    }
+    if (layerKey === 'ventilationDuctDecoys') {
+      return {
+        id: `ventilation-duct-decoy-${row}-${col}`,
+        ...baseSpec,
+        ...resolveVentilationDuctMount(maze.grid, row, col, rng),
+      };
+    }
+    if (layerKey === 'ceilingCollapseDecoys') {
+      return {
+        id: `ceiling-collapse-decoy-${row}-${col}`,
+        ...baseSpec,
+        ...resolveCeilingCollapseMount(maze.grid, row, col, rng),
+      };
+    }
+    if (layerKey === 'electricalWiringDecoys') {
+      const m = resolveElectricalMount(
+        maze.grid,
+        row,
+        col,
+        rng,
+        blockedWallFaces
+      );
+      if (!m) return null;
+      return {
+        id: `electrical-wiring-decoy-${row}-${col}`,
+        ...baseSpec,
+        ...m,
+      };
+    }
+    if (layerKey === 'steamPipeDecoys') {
+      const m = resolveSteamPipeMount(
+        maze.grid,
+        row,
+        col,
+        rng,
+        blockedWallFaces
+      );
+      if (!m) return null;
+      return {
+        id: `steam-pipe-decoy-${row}-${col}`,
+        ...baseSpec,
+        ...m,
+      };
+    }
+    if (layerKey === 'fallingPipesDecoys') {
+      return {
+        id: `falling-pipes-decoy-${row}-${col}`,
+        ...baseSpec,
+        ...resolveFallingPipesMount(maze.grid, row, col, rng),
+      };
+    }
+    return null;
+  };
+
+  const entityList = [
+    ...hazards,
+    ...keycards,
+    ...(Array.isArray(collectibles?.items) ? collectibles.items : []),
+    ...hidingSpots,
+    ...placedProps,
+  ];
+
+  for (let i = 0; i < targetCount; i += 1) {
+    const remaining = shuffled.filter((c) => !usedKeys.has(c.key));
+    let ordered = remaining;
+    let preferredCount = remaining.length;
+    let sortFallback = false;
+    let prefReason = null;
+
+    if (pref !== 'auto') {
+      const prefRes = sortCandidatesByPreference(remaining, pref, {
+        grid: maze.grid,
+        rows: maze.rows ?? maze.grid.length,
+        cols: maze.cols ?? maze.grid[0]?.length,
+        start: maze.start,
+        exit: maze.exit,
+        maxDistance: reachInfo.maxDistance,
+        placedInstances: flatDecoys,
+        allEntities: [...entityList, ...flatDecoys],
+        allowFallback,
+      });
+      ordered = prefRes.sortedCandidates;
+      preferredCount = prefRes.preferredCount;
+      sortFallback = prefRes.fallbackUsed;
+      prefReason = prefRes.reason || null;
+    }
+
+    if (ordered.length === 0) {
+      failedCount += targetCount - i;
+      failures.push(prefReason || 'insufficient_valid_decoy_cells');
+      break;
+    }
+
+    let placedItem = null;
+    let chosenIdx = 0;
+    for (let cIdx = 0; cIdx < ordered.length && !placedItem; cIdx += 1) {
+      const cand = ordered[cIdx];
+      for (let step = 0; step < decoyCycle.length; step += 1) {
+        const layerKey = decoyCycle[(i + step) % decoyCycle.length];
+        const spec = buildSandboxDecoySpec(layerKey, cand);
+        if (spec) {
+          placedItem = { layerKey, spec, key: cand.key };
+          chosenIdx = cIdx;
+          break;
+        }
+      }
+    }
+
+    if (!placedItem) {
+      failedCount += 1;
+      failures.push('no_valid_decoy_mount');
+      continue;
+    }
+
+    usedKeys.add(placedItem.key);
+    if (placedItem.spec.wallSide) {
+      blockedWallFaces.add(
+        `${placedItem.spec.row},${placedItem.spec.col}:${placedItem.spec.wallSide}`
+      );
+    }
+    if (placedItem.spec.oppositeWallSide) {
+      blockedWallFaces.add(
+        `${placedItem.spec.row},${placedItem.spec.col}:${placedItem.spec.oppositeWallSide}`
+      );
+    }
+    byLayer[placedItem.layerKey].push(placedItem.spec);
+    flatDecoys.push(placedItem.spec);
+    if (pref !== 'auto' && (sortFallback || chosenIdx >= preferredCount)) {
+      fallbackCount += 1;
+    } else {
+      achievedCount += 1;
+    }
+  }
+
+  const placedByLayer = Object.fromEntries(
+    DECOY_LAYER_KEYS.map((k) => [k, byLayer[k].length])
+  );
+
+  return {
+    decoys: flatDecoys,
+    byLayer,
+    report: {
+      requestedCount: targetCount,
+      placedCount: flatDecoys.length,
+      missingCount: Math.max(0, targetCount - flatDecoys.length),
+      totalPlaced: flatDecoys.length,
+      layerCount: DECOY_LAYER_KEYS.length,
+      placedByLayer,
+      preferenceReport: {
+        preference: pref,
+        requested: targetCount,
+        achievedCount,
+        fallbackCount,
+        failedCount,
+        fallbackUsed: fallbackCount > 0,
+        achieved:
+          targetCount === 0
+            ? true
+            : pref === 'auto'
+              ? flatDecoys.length > 0
+              : failedCount === 0 &&
+                fallbackCount === 0 &&
+                flatDecoys.length === targetCount,
+      },
+      failures,
+      fullySatisfied: flatDecoys.length === targetCount,
+    },
+  };
+}
+
