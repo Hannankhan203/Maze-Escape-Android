@@ -110,6 +110,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     onMovementBridgeReady = null,
     onContextLost = null,
     onError = null,
+    onReturnToSandbox = null,
     onExitToMenu = null,
     children = null,
   },
@@ -2119,6 +2120,16 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
               >
                 Retry Viewport
               </Button>
+              {typeof onReturnToSandbox === 'function' ? (
+                <Button
+                  variant="secondary"
+                  size="md"
+                  onPress={onReturnToSandbox}
+                  testID="viewport-return-sandbox-btn"
+                >
+                  Sandbox Config
+                </Button>
+              ) : null}
               {typeof onExitToMenu === 'function' ? (
                 <Button
                   variant="secondary"

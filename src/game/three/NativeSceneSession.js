@@ -114,6 +114,11 @@ import { computeInterLevelArrivalCameraPose } from '../engine/levelArrivalSequen
 import { ELEVATOR_AUDIO_CUES } from '../audio/ElevatorAudioController';
 import { ElevatorExitSequence } from '../sequences/ElevatorExitSequence';
 import { ElevatorExtractionSequence } from '../sequences/ElevatorExtractionSequence';
+import {
+  GAME_MODES,
+  buildSandboxRuntimePayload,
+  isSandboxSession,
+} from '../sandbox/sandboxSession';
 
 const TWO_PI = Math.PI * 2;
 
@@ -456,6 +461,11 @@ export class NativeSceneSession {
     this._inLockedExitZone = false;
     this._lastLockedExitAttemptMs = 0;
     const initMaze = this.mazeSceneData?.maze ?? null;
+    this._isSandboxMode = false;
+    this._gameMode = GAME_MODES.STANDARD;
+    this._sandboxConfig = null;
+    this._sandboxSummary = null;
+    this._syncSandboxMetadata(initMaze, options.sandboxConfig);
     this._gameplayState = {
       health: Number.isFinite(options.initialGameplayState?.health)
         ? options.initialGameplayState.health
@@ -1141,6 +1151,10 @@ export class NativeSceneSession {
           const replacement = this._pendingSceneReplacement;
           this._pendingSceneReplacement = null;
           this.mazeSceneData = replacement.mazeSceneData;
+          this._syncSandboxMetadata(
+            replacement.mazeSceneData?.maze ?? null,
+            replacement.sandboxConfig
+          );
           if (replacement.runId !== undefined) {
             this._activeSceneRunId = replacement.runId;
           }
@@ -1400,6 +1414,53 @@ export class NativeSceneSession {
     ) {
       this.applyRestoredIncapacitatedEnemies(snapshot.incapacitatedEnemies);
     }
+  }
+
+  _syncSandboxMetadata(maze = null, explicitSandboxConfig = undefined) {
+    const activeSandbox = Boolean(
+      isSandboxSession(maze) || isSandboxSession(explicitSandboxConfig)
+    );
+    if (!activeSandbox) {
+      this._isSandboxMode = false;
+      this._gameMode = GAME_MODES.STANDARD;
+      this._sandboxConfig = null;
+      this._sandboxSummary = null;
+      return;
+    }
+
+    const rawConfig =
+      explicitSandboxConfig ??
+      maze?.sandboxConfig ??
+      maze?.sandboxPayload ??
+      null;
+    const payload = buildSandboxRuntimePayload(rawConfig);
+    this._isSandboxMode = true;
+    this._gameMode = GAME_MODES.SANDBOX;
+    this._sandboxConfig = payload.config;
+    this._sandboxSummary = payload.summary;
+  }
+
+  setSandboxConfig(sandboxConfig = null) {
+    if (this.isDisposed) return this.getSandboxState();
+    if (!sandboxConfig) {
+      this._syncSandboxMetadata(this.mazeSceneData?.maze ?? null, null);
+    } else {
+      const payload = buildSandboxRuntimePayload(sandboxConfig);
+      this._isSandboxMode = true;
+      this._gameMode = GAME_MODES.SANDBOX;
+      this._sandboxConfig = payload.config;
+      this._sandboxSummary = payload.summary;
+    }
+    return this.getSandboxState();
+  }
+
+  getSandboxState() {
+    return {
+      isSandboxMode: Boolean(this._isSandboxMode),
+      gameMode: this._gameMode || GAME_MODES.STANDARD,
+      sandboxConfig: this._sandboxConfig,
+      sandboxSummary: this._sandboxSummary,
+    };
   }
 
   getPersistenceSnapshot() {
@@ -7887,6 +7948,7 @@ export class NativeSceneSession {
       this._fpWorldArmsHidden = false;
 
       this.mazeSceneData = nextMazeSceneData;
+      this._syncSandboxMetadata(maze, options?.sandboxConfig);
       if (options?.runId !== undefined) {
         this._activeSceneRunId = options.runId;
       }
@@ -7944,6 +8006,7 @@ export class NativeSceneSession {
         }
 
         const nextGp = options?.gameplayState;
+        const snapshot = options?.persistenceSnapshot || null;
         const initialLocked = Boolean(
           maze.objectivesEnabled !== false &&
             Array.isArray(maze.keycards) &&
@@ -7967,16 +8030,62 @@ export class NativeSceneSession {
           activeEffects: nextGp?.activeEffects ?? null,
         };
 
+        if (!snapshot?.flashlight) {
+          this._maxBattery = resolveMaxBattery(
+            nextGp?.maxBattery ?? DEFAULT_MAX_BATTERY
+          );
+          this._battery = clampBattery(
+            nextGp?.battery ?? this._maxBattery,
+            this._maxBattery
+          );
+          this._flashlightActive =
+            typeof nextGp?.flashlightActive === 'boolean'
+              ? nextGp.flashlightActive && this._battery > 0
+              : INITIAL_FLASHLIGHT_ACTIVE;
+        }
+
+        if (!snapshot?.weapon) {
+          this._maxFlareAmmo =
+            Number.isFinite(nextGp?.maxFlareAmmo) && nextGp.maxFlareAmmo > 0
+              ? Math.max(0, Math.round(nextGp.maxFlareAmmo))
+              : MAX_FLARE_AMMO;
+          this._flareAmmo = Number.isFinite(nextGp?.flareAmmo)
+            ? Math.max(
+                0,
+                Math.min(this._maxFlareAmmo, Math.round(nextGp.flareAmmo))
+              )
+            : Math.min(this._maxFlareAmmo, STARTING_FLARE_AMMO);
+          this._chamberLoaded = normalizeFlareChamberLoaded(
+            nextGp?.chamberLoaded,
+            this._flareAmmo
+          );
+          this._equippedSlot = WEAPON_SLOTS.EMPTY_HANDS;
+          this._weaponState = WEAPON_STATES.EMPTY_HANDS;
+          this._isAiming = false;
+          this._weaponAimWeight = 0;
+          this._weaponRecoilWeight = 0;
+          this._fireCooldownRemaining = 0;
+          this._weaponTransitionElapsed = 0;
+          this._weaponTransitionDuration = 0;
+          this._isReloading = false;
+          this._reloadElapsed = 0;
+          this._reloadCommitted = false;
+          if (nextController.fpWeaponRig) {
+            nextController.fpWeaponRig.reset(this._chamberLoaded);
+          }
+          const tpFlareGun = nextController.playerGroup?.userData?.rig?.flareGun;
+          if (tpFlareGun && !tpFlareGun.isDisposed) {
+            tpFlareGun.resetReloadVisuals?.(this._chamberLoaded);
+          }
+        }
+
+        this._lastPublishedFlashlight = null;
+        this._lastPublishedWeapon = null;
+        this._lastWeaponHudCheck = null;
+        this._lastPublishedStamina = null;
+        this._lastPublishedSpecialState = null;
+
         if (nextGp && typeof nextGp === 'object') {
-          if (Number.isFinite(nextGp.maxBattery)) {
-            this._maxBattery = resolveMaxBattery(nextGp.maxBattery);
-          }
-          if (Number.isFinite(nextGp.battery)) {
-            this._battery = clampBattery(nextGp.battery, this._maxBattery);
-          }
-          if (typeof nextGp.flashlightActive === 'boolean') {
-            this._flashlightActive = nextGp.flashlightActive && this._battery > 0;
-          }
           this.syncGameplayState(
             {
               ...this._gameplayState,
@@ -7990,7 +8099,7 @@ export class NativeSceneSession {
               echoPath: nextGp.echoPath || [],
               maze,
               restoredIncapacitatedEnemies: nextGp.restoredIncapacitatedEnemies,
-              ...(options?.persistenceSnapshot?.weapon
+              ...(snapshot?.weapon
                 ? {}
                 : {
                     flareAmmo: nextGp.flareAmmo,
@@ -8011,7 +8120,6 @@ export class NativeSceneSession {
           });
         }
 
-        const snapshot = options?.persistenceSnapshot || null;
         if (snapshot && typeof snapshot === 'object') {
           this._restorePersistenceSnapshot(snapshot);
         }

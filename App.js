@@ -38,7 +38,9 @@ import {
 } from './src/game/engine/AutosaveContext';
 import { createAndroidRestorationAdapters } from './src/game/engine/androidCloudSaveAdapters';
 import {
+  createDefaultSandboxConfig,
   loadSandboxConfigAsync,
+  normalizeSandboxConfig,
   resetPersistedSandboxConfigAsync,
   saveSandboxConfigAsync,
 } from './src/game/sandbox/sandboxConfig';
@@ -137,6 +139,8 @@ function StartLaunchCoordinator({
   const onGameLaunchCompleteRef = useRef(onGameLaunchComplete);
   const onReturnToSandboxConfigRef = useRef(onReturnToSandboxConfig);
   const sandboxConfigRef = useRef(sandboxConfig);
+  const hasLoadedSandboxConfigRef = useRef(false);
+  const sandboxPersistSeqRef = useRef(0);
 
   const clearStartScreenHideTimer = useCallback(() => {
     if (startScreenHideTimerRef.current !== null) {
@@ -169,11 +173,16 @@ function StartLaunchCoordinator({
     let active = true;
     loadSandboxConfigAsync()
       .then((loadedConfig) => {
-        if (active) {
-          setSandboxConfig((prev) => prev || loadedConfig);
+        hasLoadedSandboxConfigRef.current = true;
+        if (!active || sandboxPersistSeqRef.current !== 0) {
+          return;
         }
+        sandboxConfigRef.current = loadedConfig;
+        setSandboxConfig((prev) => prev || loadedConfig);
       })
-      .catch(() => {});
+      .catch(() => {
+        hasLoadedSandboxConfigRef.current = true;
+      });
     return () => {
       active = false;
     };
@@ -277,13 +286,23 @@ function StartLaunchCoordinator({
   );
 
   const handleSandboxConfigUpdate = useCallback((nextConfig) => {
-    setSandboxConfig(nextConfig);
+    const normalizedNext = normalizeSandboxConfig(nextConfig).config;
+    const seq = ++sandboxPersistSeqRef.current;
+    sandboxConfigRef.current = normalizedNext;
+    setSandboxConfig(normalizedNext);
     setSandboxLaunchSession((prev) =>
-      prev?.isSandbox ? { ...prev, sandboxConfig: nextConfig } : prev
+      prev?.isSandbox ? { ...prev, sandboxConfig: normalizedNext } : prev
     );
-    saveSandboxConfigAsync(nextConfig)
+    saveSandboxConfigAsync(normalizedNext)
       .then((result) => {
-        if (!isMountedRef.current || !result?.config) return;
+        if (
+          !isMountedRef.current ||
+          seq !== sandboxPersistSeqRef.current ||
+          !result?.config
+        ) {
+          return;
+        }
+        sandboxConfigRef.current = result.config;
         setSandboxConfig(result.config);
         setSandboxLaunchSession((prev) =>
           prev?.isSandbox ? { ...prev, sandboxConfig: result.config } : prev
@@ -293,15 +312,21 @@ function StartLaunchCoordinator({
   }, []);
 
   const handleResetSandboxConfig = useCallback(() => {
+    const seq = ++sandboxPersistSeqRef.current;
+    const defaults = createDefaultSandboxConfig();
+    sandboxConfigRef.current = defaults;
+    setSandboxConfig(defaults);
     return resetPersistedSandboxConfigAsync()
       .then((result) => {
-        if (!isMountedRef.current) return result?.config || null;
-        if (result?.config) {
-          setSandboxConfig(result.config);
+        const nextDefaults = result?.config || defaults;
+        if (!isMountedRef.current || seq !== sandboxPersistSeqRef.current) {
+          return nextDefaults;
         }
-        return result?.config || null;
+        sandboxConfigRef.current = nextDefaults;
+        setSandboxConfig(nextDefaults);
+        return nextDefaults;
       })
-      .catch(() => null);
+      .catch(() => defaults);
   }, []);
 
   const handleStartSandboxSession = useCallback(
@@ -310,7 +335,16 @@ function StartLaunchCoordinator({
         return null;
       }
 
-      const targetConfig = overrideConfig ?? sandboxConfigRef.current;
+      const hasOverride =
+        overrideConfig !== null && overrideConfig !== undefined;
+      const targetConfig = hasOverride
+        ? overrideConfig
+        : sandboxConfigRef.current;
+      const canSafelyPersist = Boolean(
+        hasOverride ||
+          sandboxConfigRef.current !== null ||
+          hasLoadedSandboxConfigRef.current
+      );
       const context = resolveSandboxGenerationContext(targetConfig, options);
       const nextSession = {
         isSandbox: true,
@@ -322,11 +356,25 @@ function StartLaunchCoordinator({
 
       autosaveContext?.markSessionBoundary?.({ resetCheckpointHistory: true });
       setRestoredSavePayload(null);
+      sandboxConfigRef.current = context.sandboxConfig;
       setSandboxConfig(context.sandboxConfig);
       setSandboxLaunchSession(nextSession);
 
-      if (options?.persist !== false) {
-        saveSandboxConfigAsync(context.sandboxConfig).catch(() => {});
+      if (options?.persist !== false && canSafelyPersist) {
+        const seq = ++sandboxPersistSeqRef.current;
+        saveSandboxConfigAsync(context.sandboxConfig)
+          .then((result) => {
+            if (
+              !isMountedRef.current ||
+              seq !== sandboxPersistSeqRef.current ||
+              !result?.config
+            ) {
+              return;
+            }
+            sandboxConfigRef.current = result.config;
+            setSandboxConfig(result.config);
+          })
+          .catch(() => {});
       }
 
       handleStartGameLaunch(null, { bypassAuthGate: true });
@@ -376,6 +424,7 @@ function StartLaunchCoordinator({
       return;
     }
     setSandboxLaunchSession(null);
+    setRestoredSavePayload(null);
     handleStartGameLaunch();
   }, [isAuthLoading, hasActiveSession, handleStartGameLaunch]);
 
@@ -515,6 +564,8 @@ function StartLaunchCoordinator({
       ) {
         return;
       }
+      setSandboxLaunchSession(null);
+      setRestoredSavePayload(null);
       handleStartGameLaunch(authPayload);
     },
     [handleStartGameLaunch]
@@ -534,6 +585,8 @@ function StartLaunchCoordinator({
   const resetMountedGameplaySession = useCallback(
     ({ nextReturnView = 'menu' } = {}) => {
       clearStartScreenHideTimer();
+      transitionSessionIdRef.current += 1;
+      completedSessionIdRef.current = transitionSessionIdRef.current;
       pendingStartLaunchRef.current = false;
       setIsPendingStartLaunch(false);
       isTransitioningRef.current = false;

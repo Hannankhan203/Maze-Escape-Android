@@ -113,6 +113,7 @@ import {
 } from '../game/mechanics/flareGunConfig';
 import {
   BATTERY_HUD_LEVELS,
+  DEFAULT_MAX_BATTERY,
   HIDING_LEAK_PROMPT,
   buildFlashlightHudSnapshot,
 } from '../game/mechanics/flashlightConfig';
@@ -583,6 +584,7 @@ export default function GameplayScreen({
   const isViewportReadyRef = useRef(isViewportReady);
   const [pendingRestartRunId, setPendingRestartRunId] = useState(null);
   const pendingRestartRunIdRef = useRef(pendingRestartRunId);
+  const hasExitedRef = useRef(false);
   const [sequenceState, setSequenceState] = useState({
     spawnActive: false,
     spawnStage: SPAWN_SEQUENCE_STAGES.IDLE,
@@ -1787,7 +1789,20 @@ export default function GameplayScreen({
         chamberLoaded: nextInitialWeapon.chamberLoaded,
       };
 
-      setInitialPersistenceSnapshot(null);
+      setInitialPersistenceSnapshot({
+        player: null,
+        weapon: {
+          equippedSlot: WEAPON_SLOTS.EMPTY_HANDS,
+          flareAmmo: nextInitialWeapon.flareAmmo,
+          maxFlareAmmo: nextInitialWeapon.maxFlareAmmo,
+          chamberLoaded: nextInitialWeapon.chamberLoaded,
+        },
+        flashlight: {
+          active: false,
+          battery: nextProgress?.battery ?? DEFAULT_MAX_BATTERY,
+          maxBattery: nextProgress?.maxBattery ?? DEFAULT_MAX_BATTERY,
+        },
+      });
       setSavedBaseline(null);
       runTimerRef.current?.reset(0);
       setSpecialCameraState(null);
@@ -1903,9 +1918,10 @@ export default function GameplayScreen({
         currentSandboxConfig?.seed !== null &&
         currentSandboxConfig?.seed !== undefined
       ) {
-        saveSandboxConfigAsync(resetPlan.sandboxConfig).catch(() => {});
         if (typeof onSandboxConfigUpdate === 'function') {
           onSandboxConfigUpdate(resetPlan.sandboxConfig);
+        } else {
+          saveSandboxConfigAsync(resetPlan.sandboxConfig).catch(() => {});
         }
       }
 
@@ -2501,12 +2517,16 @@ export default function GameplayScreen({
 
   const cleanupGameplayExitState = useCallback(() => {
     cancelActiveLevelTransition();
+    viewportBridgeRef.current?.cancelSpawnSequence?.();
+    viewportBridgeRef.current?.cancelExtractionSequence?.();
     stopElevatorCues?.({ immediate: true });
     stopEnemyAudio?.({ immediate: true });
     clearAudioSubtitles?.('gameplay_exit');
     clearNotifications();
     touchRouter.resetAll();
     resetAllControlInputs();
+    viewportBridgeRef.current?.resetMovementInput?.();
+    viewportBridgeRef.current?.resetCameraGesture?.();
     viewportBridgeRef.current?.setWeaponAiming?.(false);
     clearWeaponFeedback();
     stopPauseAmbience();
@@ -2514,6 +2534,7 @@ export default function GameplayScreen({
     autosaveContext?.markSessionBoundary?.({ resetCheckpointHistory: true });
     pendingRestartRunIdRef.current = null;
     setPendingRestartRunId(null);
+    setSpecialCameraState(null);
     setPauseSnapshot(null);
     setIsPauseMenuOpen(false);
   }, [
@@ -2530,6 +2551,8 @@ export default function GameplayScreen({
   ]);
 
   const handleExitToMenu = useCallback(() => {
+    if (hasExitedRef.current) return;
+    hasExitedRef.current = true;
     cleanupGameplayExitState();
     if (typeof onExitToMenu === 'function') {
       onExitToMenu();
@@ -2537,6 +2560,8 @@ export default function GameplayScreen({
   }, [cleanupGameplayExitState, onExitToMenu]);
 
   const handleReturnToSandbox = useCallback(() => {
+    if (hasExitedRef.current) return;
+    hasExitedRef.current = true;
     cleanupGameplayExitState();
     if (typeof onReturnToSandbox === 'function') {
       onReturnToSandbox();
@@ -4614,6 +4639,11 @@ export default function GameplayScreen({
           onReady={handleViewportReady}
           onContextLost={handleViewportContextLost}
           onError={handleViewportError}
+          onReturnToSandbox={
+            effectiveIsSandbox && typeof onReturnToSandbox === 'function'
+              ? handleReturnToSandbox
+              : null
+          }
           onExitToMenu={handleExitToMenu}
         />
 
@@ -5323,6 +5353,7 @@ export default function GameplayScreen({
         currentLevel={sessionProgress?.currentLevel ?? initialLevel}
         cumulativeScore={sessionProgress?.cumulativeScore ?? 0}
         isSandbox={effectiveIsSandbox}
+        isBusy={isPendingRestart}
         objectivesEnabled={sessionProgress?.objectivesEnabled !== false}
         onAdvanceLevel={handleAdvanceLevel}
         onReplayLevel={handleRestart}

@@ -793,6 +793,7 @@ export const LevelCompleteModal = memo(function LevelCompleteModal({
   currentLevel = 1,
   cumulativeScore = 0,
   isSandbox = false,
+  isBusy = false,
   objectivesEnabled = true,
   onAdvanceLevel = null,
   onReplayLevel = null,
@@ -899,6 +900,7 @@ export const LevelCompleteModal = memo(function LevelCompleteModal({
                 variant="primary"
                 size="md"
                 onPress={onAdvanceLevel}
+                disabled={isBusy}
                 testID="victory-next-level-btn"
               >
                 {`Next Level (${level + 1})`}
@@ -909,6 +911,7 @@ export const LevelCompleteModal = memo(function LevelCompleteModal({
               variant={isSandbox ? 'primary' : 'secondary'}
               size="md"
               onPress={onReplayLevel}
+              disabled={isBusy}
               testID="victory-replay-btn"
             >
               {isSandbox ? 'Restart (Same Seed)' : 'Replay Level'}
@@ -919,6 +922,7 @@ export const LevelCompleteModal = memo(function LevelCompleteModal({
                 variant="secondary"
                 size="md"
                 onPress={onRestartNewSeed}
+                disabled={isBusy}
                 testID="victory-restart-new-seed-btn"
               >
                 Restart (New Seed)
@@ -930,6 +934,7 @@ export const LevelCompleteModal = memo(function LevelCompleteModal({
                 variant="secondary"
                 size="md"
                 onPress={onReturnToSandbox}
+                disabled={isBusy}
                 testID="victory-sandbox-config-btn"
               >
                 Sandbox Config
@@ -940,6 +945,7 @@ export const LevelCompleteModal = memo(function LevelCompleteModal({
               variant="ghost"
               size="md"
               onPress={onMainMenu}
+              disabled={isBusy}
               testID="victory-main-menu-btn"
             >
               Main Menu
