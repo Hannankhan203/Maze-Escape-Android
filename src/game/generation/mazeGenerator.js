@@ -523,7 +523,10 @@ export function generateMaze(options = {}) {
     collectibleConfig,
   });
 
-  const hazards = Array.isArray(safeOptions.hazards) ? safeOptions.hazards : [];
+  const hazards =
+    !sandboxConfig && Array.isArray(safeOptions.hazards)
+      ? safeOptions.hazards
+      : [];
   const hasExplicitHidingSpots = Array.isArray(safeOptions.hidingSpots);
   const hasExplicitEnemies = Array.isArray(safeOptions.enemies);
   const enemiesPlaceholder = hasExplicitEnemies ? safeOptions.enemies : [];
