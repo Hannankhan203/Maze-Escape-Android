@@ -19,6 +19,7 @@ import {
 } from './ElevatorAudioController';
 import { EnvironmentalFurnitureSfxController } from './EnvironmentalFurnitureSfxController';
 import { HidingSpotSfxController } from './HidingSpotSfxController';
+import { EnemySfxController } from './EnemySfxController';
 import { AudioEngineContext } from './useAudioEngine';
 
 const DEFAULT_SETTINGS = Object.freeze({
@@ -103,6 +104,7 @@ export function AudioEngineProvider({
   const elevatorAudioRef = useRef(null);
   const furnitureSfxRef = useRef(null);
   const hidingSfxRef = useRef(null);
+  const enemySfxRef = useRef(null);
   const subtitleListenersRef = useRef(new Set());
   const subtitleClearListenersRef = useRef(new Set());
   const subtitleSeqRef = useRef(0);
@@ -311,6 +313,29 @@ export function AudioEngineProvider({
     return hidingSfxRef.current;
   }, [emitAudioSubtitle]);
 
+  const getEnemySfxController = useCallback(() => {
+    if (!enemySfxRef.current) {
+      const sfxCtrl = new EnemySfxController(
+        {
+          master: audioSettingsRef.current.master,
+          effects: audioSettingsRef.current.effects,
+          muted: audioSettingsRef.current.muted,
+        },
+        {
+          onSubtitle: emitAudioSubtitle,
+        }
+      );
+      if (
+        isAppBackgroundedRef.current ||
+        (AppState.currentState || 'active') !== 'active'
+      ) {
+        sfxCtrl.handleAppBackground();
+      }
+      enemySfxRef.current = sfxCtrl;
+    }
+    return enemySfxRef.current;
+  }, [emitAudioSubtitle]);
+
   // React to SettingsContext audio changes (local hydration, cloud hydration, user edits, sign-out)
   useEffect(() => {
     if (!settingsContext?.audio) {
@@ -374,6 +399,13 @@ export function AudioEngineProvider({
         muted: nextMix.muted,
       });
     }
+    if (enemySfxRef.current) {
+      enemySfxRef.current.setVolumeSettings({
+        master: nextMix.master,
+        effects: nextMix.effects,
+        muted: nextMix.muted,
+      });
+    }
   }, [settingsContext?.audio]);
 
   // Android foreground/background AppState lifecycle management
@@ -390,6 +422,7 @@ export function AudioEngineProvider({
       elevatorAudioRef.current?.handleAppBackground();
       furnitureSfxRef.current?.handleAppBackground();
       hidingSfxRef.current?.handleAppBackground();
+      enemySfxRef.current?.handleAppBackground();
       if (isMountedRef.current) {
         setIsPauseAmbiencePlaying(false);
       }
@@ -405,6 +438,7 @@ export function AudioEngineProvider({
         elevatorAudioRef.current?.handleAppBackground();
         furnitureSfxRef.current?.handleAppBackground();
         hidingSfxRef.current?.handleAppBackground();
+        enemySfxRef.current?.handleAppBackground();
         if (isMountedRef.current) {
           setIsPauseAmbiencePlaying(false);
         }
@@ -417,6 +451,7 @@ export function AudioEngineProvider({
         elevatorAudioRef.current?.handleAppForeground();
         furnitureSfxRef.current?.handleAppForeground();
         hidingSfxRef.current?.handleAppForeground();
+        enemySfxRef.current?.handleAppForeground();
         if (isMountedRef.current) {
           setIsPauseAmbiencePlaying(
             Boolean(pauseControllerRef.current?.isRunning())
@@ -469,6 +504,10 @@ export function AudioEngineProvider({
       if (hidingSfxRef.current) {
         hidingSfxRef.current.dispose();
         hidingSfxRef.current = null;
+      }
+      if (enemySfxRef.current) {
+        enemySfxRef.current.dispose();
+        enemySfxRef.current = null;
       }
     };
   }, []);
@@ -584,6 +623,13 @@ export function AudioEngineProvider({
       }
       if (hidingSfxRef.current) {
         hidingSfxRef.current.setVolumeSettings({
+          master: nextMix.master,
+          effects: nextMix.effects,
+          muted: nextMix.muted,
+        });
+      }
+      if (enemySfxRef.current) {
+        enemySfxRef.current.setVolumeSettings({
           master: nextMix.master,
           effects: nextMix.effects,
           muted: nextMix.muted,
@@ -707,6 +753,58 @@ export function AudioEngineProvider({
     [getHidingSfxController]
   );
 
+  const stepEnemyAudio = useCallback(
+    (framePayload = {}) => {
+      const sfxCtrl = getEnemySfxController();
+      sfxCtrl.setVolumeSettings({
+        master: audioSettingsRef.current.master,
+        effects: audioSettingsRef.current.effects,
+        muted: audioSettingsRef.current.muted,
+      });
+      sfxCtrl.stepEnemiesFrame(framePayload);
+    },
+    [getEnemySfxController]
+  );
+
+  const playEnemyAudioEvent = useCallback(
+    (eventPayload = {}) => {
+      if (eventPayload?.action === 'stop' && !enemySfxRef.current) {
+        return false;
+      }
+      if (eventPayload?.action === 'reset' && !enemySfxRef.current) {
+        return false;
+      }
+      const sfxCtrl = getEnemySfxController();
+      sfxCtrl.setVolumeSettings({
+        master: audioSettingsRef.current.master,
+        effects: audioSettingsRef.current.effects,
+        muted: audioSettingsRef.current.muted,
+      });
+      return sfxCtrl.handleEnemyEvent(eventPayload);
+    },
+    [getEnemySfxController]
+  );
+
+  const stopEnemyAudio = useCallback((options = {}) => {
+    if (!enemySfxRef.current) return;
+    enemySfxRef.current.stopAll(options);
+  }, []);
+
+  const pauseEnemyAudio = useCallback(() => {
+    if (!enemySfxRef.current) return;
+    enemySfxRef.current.pause();
+  }, []);
+
+  const resumeEnemyAudio = useCallback(() => {
+    if (!enemySfxRef.current) return;
+    enemySfxRef.current.resume();
+  }, []);
+
+  const resetEnemyAudio = useCallback(() => {
+    if (!enemySfxRef.current) return;
+    enemySfxRef.current.resetForMaze();
+  }, []);
+
   const subscribeSubtitles = useCallback((listener) => {
     if (typeof listener !== 'function') return () => {};
     subtitleListenersRef.current.add(listener);
@@ -753,6 +851,12 @@ export function AudioEngineProvider({
       resumeElevatorAudio,
       playFurnitureCue,
       playHidingAudioEvent,
+      stepEnemyAudio,
+      playEnemyAudioEvent,
+      stopEnemyAudio,
+      pauseEnemyAudio,
+      resumeEnemyAudio,
+      resetEnemyAudio,
       emitAudioSubtitle,
       clearAudioSubtitles,
       subscribeSubtitles,
@@ -780,6 +884,12 @@ export function AudioEngineProvider({
       resumeElevatorAudio,
       playFurnitureCue,
       playHidingAudioEvent,
+      stepEnemyAudio,
+      playEnemyAudioEvent,
+      stopEnemyAudio,
+      pauseEnemyAudio,
+      resumeEnemyAudio,
+      resetEnemyAudio,
       emitAudioSubtitle,
       clearAudioSubtitles,
       subscribeSubtitles,

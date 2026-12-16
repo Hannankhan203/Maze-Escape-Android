@@ -447,6 +447,12 @@ export default function GameplayScreen({
     resumeElevatorAudio,
     playFurnitureCue,
     playHidingAudioEvent,
+    stepEnemyAudio,
+    playEnemyAudioEvent,
+    stopEnemyAudio,
+    pauseEnemyAudio,
+    resumeEnemyAudio,
+    resetEnemyAudio,
     emitAudioSubtitle,
     clearAudioSubtitles,
     subtitleFeed,
@@ -1667,6 +1673,7 @@ export default function GameplayScreen({
   const handleRestart = useCallback(() => {
     cancelActiveLevelTransition();
     stopElevatorCues?.({ immediate: true });
+    resetEnemyAudio?.();
     touchRouter.resetAll();
     resetAllControlInputs();
     viewportBridgeRef.current?.setWeaponAiming?.(false);
@@ -1728,6 +1735,7 @@ export default function GameplayScreen({
     clearNotifications,
     clearWeaponFeedback,
     resetAllControlInputs,
+    resetEnemyAudio,
     stopElevatorCues,
     touchRouter,
   ]);
@@ -2058,6 +2066,7 @@ export default function GameplayScreen({
 
       cancelActiveLevelTransition();
       stopElevatorCues?.({ immediate: true });
+      resetEnemyAudio?.();
       touchRouter.resetAll();
       resetAllControlInputs();
       viewportBridgeRef.current?.setWeaponAiming?.(false);
@@ -2141,6 +2150,7 @@ export default function GameplayScreen({
       clearNotifications,
       clearWeaponFeedback,
       resetAllControlInputs,
+      resetEnemyAudio,
       stopElevatorCues,
       touchRouter,
     ]
@@ -2242,6 +2252,7 @@ export default function GameplayScreen({
   const handleExitToMenu = useCallback(() => {
     cancelActiveLevelTransition();
     stopElevatorCues?.({ immediate: true });
+    stopEnemyAudio?.({ immediate: true });
     clearNotifications();
     touchRouter.resetAll();
     resetAllControlInputs();
@@ -2262,6 +2273,7 @@ export default function GameplayScreen({
     onExitToMenu,
     resetAllControlInputs,
     stopElevatorCues,
+    stopEnemyAudio,
     stopPauseAmbience,
     touchRouter,
   ]);
@@ -2574,6 +2586,49 @@ export default function GameplayScreen({
     [playHidingAudioEvent]
   );
 
+  const handleEnemyAudioFrame = useCallback(
+    (framePayload) => {
+      if (!framePayload || typeof framePayload !== 'object') {
+        return;
+      }
+      const paused = Boolean(
+        isPauseMenuOpenRef.current ||
+          isExternalOverlayOpenRef.current ||
+          !isAppActiveRef.current ||
+          isGameOverRef.current ||
+          hasWonRef.current
+      );
+      if (paused) return;
+      stepEnemyAudio?.(framePayload);
+    },
+    [stepEnemyAudio]
+  );
+
+  const handleEnemyAudioEvent = useCallback(
+    (audioPayload) => {
+      if (!audioPayload || typeof audioPayload !== 'object') {
+        return;
+      }
+      if (audioPayload.action === 'stop' || audioPayload.action === 'reset') {
+        playEnemyAudioEvent?.(audioPayload);
+        return;
+      }
+      const paused = Boolean(
+        isPauseMenuOpenRef.current ||
+          isExternalOverlayOpenRef.current ||
+          !isAppActiveRef.current ||
+          isGameOverRef.current ||
+          hasWonRef.current
+      );
+      if (paused) return;
+      playEnemyAudioEvent?.({
+        ...audioPayload,
+        paused: false,
+      });
+    },
+    [playEnemyAudioEvent]
+  );
+
   const handlePlayerDamage = useCallback(
     (payload) => {
       if (!payload || hasWonRef.current || isGameOverRef.current) return;
@@ -2724,7 +2779,8 @@ export default function GameplayScreen({
     staminaHudRef.current = resetStamina;
     topRightVitalsRef.current?.setStamina(resetStamina);
     setWeaponHud(buildInitialWeaponHud());
-  }, [clearWeaponFeedback, resetAllControlInputs, touchRouter]);
+    stopEnemyAudio?.({ immediate: true });
+  }, [clearWeaponFeedback, resetAllControlInputs, stopEnemyAudio, touchRouter]);
 
   const handleViewportError = useCallback(
     (error) => {
@@ -2734,6 +2790,7 @@ export default function GameplayScreen({
       setPendingRestartRunId(null);
       cancelActiveLevelTransition(error);
       stopElevatorCues?.({ immediate: true });
+      stopEnemyAudio?.({ immediate: true });
       touchRouter.resetAll();
       resetAllControlInputs();
       clearWeaponFeedback();
@@ -2762,6 +2819,7 @@ export default function GameplayScreen({
       onViewportError,
       resetAllControlInputs,
       stopElevatorCues,
+      stopEnemyAudio,
       touchRouter,
     ]
   );
@@ -2983,6 +3041,23 @@ export default function GameplayScreen({
     }
   }, [isElevatorAudioPaused, pauseElevatorAudio, resumeElevatorAudio]);
 
+  const isEnemyAudioPaused = Boolean(
+    isPauseMenuOpen ||
+      isExternalOverlayOpen ||
+      !isAppActive ||
+      isGameOver ||
+      hasWon ||
+      isSequenceActive ||
+      levelTransitionActive
+  );
+  useEffect(() => {
+    if (isEnemyAudioPaused) {
+      pauseEnemyAudio?.();
+    } else {
+      resumeEnemyAudio?.();
+    }
+  }, [isEnemyAudioPaused, pauseEnemyAudio, resumeEnemyAudio]);
+
   // Synchronize Pause Menu ambience and retry pending cloud settings sync on Pause open.
   useEffect(() => {
     if (!isPauseScreenVisible) {
@@ -3083,6 +3158,7 @@ export default function GameplayScreen({
       }
       clearLevelTransitionTimers();
       stopElevatorCues?.({ immediate: true });
+      stopEnemyAudio?.({ immediate: true });
       clearNotifications();
       touchRouter.resetAll();
       resetAllControlInputs();
@@ -3092,6 +3168,7 @@ export default function GameplayScreen({
       clearNotifications,
       resetAllControlInputs,
       stopElevatorCues,
+      stopEnemyAudio,
       touchRouter,
     ]
   );
@@ -4231,6 +4308,8 @@ export default function GameplayScreen({
           onElevatorAudioEvent={handleElevatorAudioEvent}
           onFurnitureCue={handleFurnitureCue}
           onHidingAudioEvent={handleHidingAudioEvent}
+          onEnemyAudioFrame={handleEnemyAudioFrame}
+          onEnemyAudioEvent={handleEnemyAudioEvent}
           onPlayerDamage={handlePlayerDamage}
           onHidingDenied={handleHidingDenied}
           onMazeSwapped={handleMazeSwapped}

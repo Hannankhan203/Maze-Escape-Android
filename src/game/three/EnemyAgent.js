@@ -1223,10 +1223,12 @@ export class EnemyAgent {
     this.stunTimer = 0;
     this.isStunned = false;
     this._preStunState = null;
+    this._lastStunEventId = 0;
 
     this.timeSlowTimer = 0;
     this.isTimeSlowed = false;
     this.speedMultiplier = 1.0;
+    this._effectiveSpeedMultiplier = 1.0;
 
     this.incapacitationTimer = 0;
     this.incapacitationDuration = 0;
@@ -1437,6 +1439,7 @@ export class EnemyAgent {
     }
     this.stunTimer = Math.max(this.stunTimer, safeDur);
     this.isStunned = true;
+    this._lastStunEventId = (this._lastStunEventId || 0) + 1;
     this.attackTimer = 0;
     this.hasDealtDamageInAttack = false;
     this._activeAttackVariation = null;
@@ -3787,6 +3790,7 @@ export class EnemyAgent {
       this.speedMultiplier,
       withinTimeFragment ? TIME_FRAGMENT_SPEED_MULTIPLIER : 1.0
     );
+    this._effectiveSpeedMultiplier = effectiveSpeedMult;
     const timeSlowedFlag = Boolean(this.isTimeSlowed || withinTimeFragment);
     const scaledDelta = dt * effectiveSpeedMult;
 

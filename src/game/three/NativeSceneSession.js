@@ -289,6 +289,14 @@ export class NativeSceneSession {
       typeof options.onHidingAudioEvent === 'function'
         ? options.onHidingAudioEvent
         : null;
+    this._onEnemyAudioFrame =
+      typeof options.onEnemyAudioFrame === 'function'
+        ? options.onEnemyAudioFrame
+        : null;
+    this._onEnemyAudioEvent =
+      typeof options.onEnemyAudioEvent === 'function'
+        ? options.onEnemyAudioEvent
+        : null;
     this._onPlayerDamage =
       typeof options.onPlayerDamage === 'function'
         ? options.onPlayerDamage
@@ -677,6 +685,16 @@ export class NativeSceneSession {
       particlesEnabled: false,
       reducedMotion: false,
       highContrast: false,
+    };
+    this._enemyAudioListenerPosScratch = { x: 0, y: 0, z: 0 };
+    this._enemyAudioFrameScratch = {
+      dt: 0,
+      nowMs: 0,
+      listenerPos: this._enemyAudioListenerPosScratch,
+      maze: null,
+      enemies: null,
+      attackHits: null,
+      recoveredEnemies: null,
     };
     this._fpWeaponPayloadScratch = {
       weaponState: WEAPON_STATES.EMPTY_HANDS,
@@ -1701,6 +1719,15 @@ export class NativeSceneSession {
       this._onHidingAudioEvent(payload);
     } catch {
       // Isolate hiding-spot audio listener errors from simulation loop.
+    }
+  }
+
+  _emitEnemyAudioEvent(payload) {
+    if (this.isDisposed || !this._onEnemyAudioEvent || !payload) return;
+    try {
+      this._onEnemyAudioEvent(payload);
+    } catch {
+      // Isolate enemy audio listener errors from simulation loop.
     }
   }
 
@@ -3411,6 +3438,14 @@ export class NativeSceneSession {
         reason: denialInfo.reason,
         message: denialInfo.message,
       });
+      this._emitEnemyAudioEvent({
+        action: 'hiding_denied',
+        reason: denialInfo.reason,
+        spotType: resolvedSpot?.type || null,
+        worldPos: resolvedSpot?.worldPos || playerPos || null,
+        listenerPos: playerPos || null,
+        maze: this.mazeSceneData?.maze ?? null,
+      });
       if (this._onHidingDenied) {
         try {
           this._onHidingDenied(denialResult);
@@ -3696,6 +3731,17 @@ export class NativeSceneSession {
         remainingSec: durationSec,
         impactPos: { x: point.x, y: point.y, z: point.z },
         incapacitatedEnemies: snapshots,
+      });
+      const playerPos = this.playerController?.getPosition?.(
+        this._currPlayerPosScratch
+      );
+      this._emitEnemyAudioEvent({
+        action: 'incapacitated',
+        enemyId: enemy.id ?? null,
+        enemyType,
+        worldPos: enemy.worldPos || point,
+        listenerPos: playerPos || point,
+        maze: this.mazeSceneData?.maze ?? null,
       });
     } else {
       this._emitWeaponFeedback(FLARE_FEEDBACK_TYPES.HIT, {
@@ -6257,6 +6303,7 @@ export class NativeSceneSession {
       } else {
         this._emitElevatorAudioEvent({ action: 'clear_pending' });
       }
+      this._emitEnemyAudioEvent({ action: 'stop', immediate: true });
       this.playerController?.setIgnorePropColliders?.(false);
       this._syncMovementLockToController();
       this.resetMovementInput();
@@ -7417,6 +7464,32 @@ export class NativeSceneSession {
 
       this._syncIncapacitatedEnemiesToHud(false);
       this._enforceMidEntryRevenantThreatCancellation();
+
+      if (
+        this._onEnemyAudioFrame &&
+        !this._paused &&
+        !this._isGameOver &&
+        !this._hasWon
+      ) {
+        const frame = this._enemyAudioFrameScratch;
+        const lPos = frame.listenerPos;
+        if (playerWorldPos) {
+          lPos.x = playerWorldPos.x || 0;
+          lPos.y = playerWorldPos.y || 0;
+          lPos.z = playerWorldPos.z || 0;
+        }
+        frame.dt = dt;
+        frame.nowMs = nowMilliseconds();
+        frame.maze = maze;
+        frame.enemies = enemyManager.getEnemies?.() || null;
+        frame.attackHits = enemyResult?.attackHits || null;
+        frame.recoveredEnemies = enemyResult?.recoveredEnemies || null;
+        try {
+          this._onEnemyAudioFrame(frame);
+        } catch {
+          // Isolate enemy audio frame consumer errors from simulation loop.
+        }
+      }
     }
 
     if (extractionAltitudeY > 0 || this._shaftDarknessApplied) {
@@ -7578,6 +7651,7 @@ export class NativeSceneSession {
     this.playerController?.setIgnorePropColliders?.(false);
     this.setWeaponAiming(false);
     this.resetMovementInput();
+    this._emitEnemyAudioEvent({ action: 'stop', immediate: true });
   }
 
   /**
@@ -7749,6 +7823,7 @@ export class NativeSceneSession {
       this._externalEnemyManager = null;
       this._pendingRestoredIncapacitatedEnemies = null;
       this._lastIncapacitatedSyncKey = '';
+      this._emitEnemyAudioEvent({ action: 'reset' });
       this._mazeGenerationToken += 1;
       this._inLockedExitZone = false;
       this._lastLockedExitAttemptMs = 0;
@@ -8647,8 +8722,11 @@ export class NativeSceneSession {
     this._onExtractionSequenceChange = null;
     this._onExtractionComplete = null;
     this._onElevatorAudioEvent = null;
+    this._emitEnemyAudioEvent({ action: 'stop', immediate: true });
     this._onFurnitureCue = null;
     this._onHidingAudioEvent = null;
+    this._onEnemyAudioFrame = null;
+    this._onEnemyAudioEvent = null;
     this._onPlayerDamage = null;
     this._onHidingDenied = null;
     this._soundEvent = null;
@@ -8661,6 +8739,15 @@ export class NativeSceneSession {
     this._pendingRestoredIncapacitatedEnemies = null;
     this._enemyPlayerContextScratch = null;
     this._enemyRuntimeOptsScratch = null;
+    this._enemyAudioListenerPosScratch = null;
+    if (this._enemyAudioFrameScratch) {
+      this._enemyAudioFrameScratch.listenerPos = null;
+      this._enemyAudioFrameScratch.maze = null;
+      this._enemyAudioFrameScratch.enemies = null;
+      this._enemyAudioFrameScratch.attackHits = null;
+      this._enemyAudioFrameScratch.recoveredEnemies = null;
+      this._enemyAudioFrameScratch = null;
+    }
     this._flareEyePosScratch = null;
     this._flareCamRayStartScratch = null;
     this._flareCamRayEndScratch = null;
