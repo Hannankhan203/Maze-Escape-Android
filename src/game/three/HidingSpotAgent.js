@@ -402,6 +402,14 @@ export class HidingSpotAgent {
       concealedYawOffset = -0.22;
     } else if (this.type === HIDING_SPOT_TYPES.STORAGE_SHELVES) {
       concealedYawOffset = 0.24;
+    } else if (this.type === HIDING_SPOT_TYPES.WALL_ALCOVE) {
+      concealedYawOffset = Number.isFinite(placement.concealedYawOffset)
+        ? placement.concealedYawOffset
+        : 0;
+    } else if (this.type === HIDING_SPOT_TYPES.HEAVY_INDUSTRIAL_CURTAINS) {
+      concealedYawOffset = Number.isFinite(placement.concealedYawOffset)
+        ? placement.concealedYawOffset
+        : 0;
     }
 
     const concealedBodyYaw = normalizeAngleSigned(facingOutwardYaw + concealedYawOffset);
@@ -468,9 +476,15 @@ export class HidingSpotAgent {
 
     const crouchWeight = crouched
       ? 1.0
-      : this.type === HIDING_SPOT_TYPES.MACHINERY_HIDING
-        ? 0.52
-        : 0;
+      : Number.isFinite(placement.crouchWeight)
+        ? placement.crouchWeight
+        : this.type === HIDING_SPOT_TYPES.MACHINERY_HIDING
+          ? 0.52
+          : this.type === HIDING_SPOT_TYPES.WALL_ALCOVE
+            ? 0.25
+            : this.type === HIDING_SPOT_TYPES.HEAVY_INDUSTRIAL_CURTAINS
+              ? 0.15
+              : 0;
 
     let clearance = null;
     if (this.type === HIDING_SPOT_TYPES.PIPE_CRAWLSPACE) {
@@ -513,6 +527,51 @@ export class HidingSpotAgent {
         climbEdgeLocal: { ...climbLocal },
         climbEdgeWorld: toWorld(climbLocal),
         mustClimbToEnter: true,
+        standingAllowed: true,
+      };
+    } else if (this.type === HIDING_SPOT_TYPES.WALL_ALCOVE) {
+      const recessDepth = Number.isFinite(ud?.recessDepth)
+        ? ud.recessDepth
+        : placement.recessDepth || 0.32;
+      const openingWidth = Number.isFinite(ud?.alcoveOpeningWidth)
+        ? ud.alcoveOpeningWidth
+        : placement.openingWidth || 1.07;
+      const pillarSpanWidth = Number.isFinite(ud?.pillarSpanWidth)
+        ? ud.pillarSpanWidth
+        : placement.pillarSpanWidth || 1.16;
+      const lintelHeight = Number.isFinite(ud?.lintelHeight)
+        ? ud.lintelHeight
+        : placement.lintelHeight || 2.15;
+      const thresholdHeight = Number.isFinite(ud?.thresholdHeight)
+        ? ud.thresholdHeight
+        : placement.thresholdHeight || 0.04;
+      clearance = {
+        recessDepth,
+        backWallLocalZ: placement.backWallLocalZ ?? -0.29,
+        openingWidth,
+        pillarSpanWidth,
+        lintelHeight,
+        thresholdHeight,
+        mustCrouchToEnter: false,
+        standingAllowed: true,
+      };
+    } else if (this.type === HIDING_SPOT_TYPES.HEAVY_INDUSTRIAL_CURTAINS) {
+      const curtainPlaneLocal = ud?.curtainPlaneLocal ||
+        placement.curtainPlaneLocal || { x: 0, y: 2.22, z: 0.18 };
+      clearance = {
+        curtainRailY: Number.isFinite(ud?.curtainRailY)
+          ? ud.curtainRailY
+          : placement.curtainRailY || 2.24,
+        clearSpanWidth: Number.isFinite(ud?.clearSpanWidth)
+          ? ud.clearSpanWidth
+          : placement.clearSpanWidth || 1.44,
+        stripCount: placement.stripCount || 6,
+        stripWidth: placement.stripWidth || 0.2,
+        curtainPlaneLocal: { ...curtainPlaneLocal },
+        curtainPlaneWorld: toWorld(curtainPlaneLocal),
+        concealedPeepSweep: placement.concealedPeepSweep ?? 0.14,
+        tpCutawayOpacity: placement.tpCutawayOpacity ?? 0.35,
+        mustCrouchToEnter: false,
         standingAllowed: true,
       };
     }

@@ -23,7 +23,8 @@ import {
 /**
  * Pure JavaScript procedural PBR DataTexture and tiered material helpers for
  * THE ABYSS Android Hiding Spots (`metal_cupboard`, `elevated_platform`,
- * `pipe_crawlspace`, `machinery_hiding`, and shared industrial surface families).
+ * `pipe_crawlspace`, `machinery_hiding`, `wall_alcove`,
+ * `heavy_industrial_curtains`, and shared industrial surface families).
  *
  * Strictly mobile-safe for Expo / Hermes / expo-gl:
  * - Zero `CanvasTexture` / DOM 2D canvas dependencies
@@ -63,6 +64,7 @@ const HIDING_TEXTURE_FAMILIES = Object.freeze([
   'copperBrass',
   'heavyVinyl',
   'canvasTarp',
+  'concreteWall',
 ]);
 
 const hidingTexturePool = new Map();
@@ -343,6 +345,31 @@ function createFamilyBuilder(family, spec) {
           const rough = clamp(0.88 + (1 - weave) * 0.06 + (dust - 0.5) * 0.06, 0.72, 0.98);
           const bump = clamp(0.45 + weave * 0.34 + (dust - 0.5) * 0.1, 0.18, 0.92);
           writePixel(p, lum, lum * 0.99, lum * 0.96, rough, bump);
+        } else if (family === 'concreteWall') {
+          // Poured dark architectural concrete with formwork seams, aggregate pits, and damp streaks
+          const macro = samplePeriodicFbm(u, v, 4, 3, 9901);
+          const aggregate = samplePeriodicFbm(u, v, 14, 3, 10007);
+          const dampStreak = samplePeriodicFbm(u, v * 0.5, 6, 2, 10111, 0.35);
+          const formBand = Math.abs(((v * 3) % 1) - 0.5);
+          const formSeam = formBand < 0.025 ? 0.14 : 0;
+          const pit = smoothstep(0.68, 0.92, aggregate) * 0.18;
+          const damp = smoothstep(0.6, 0.9, dampStreak) * 0.14;
+          const lum = clamp(
+            0.88 + (macro - 0.5) * 0.14 + (aggregate - 0.5) * 0.1 - pit - formSeam - damp,
+            0.48,
+            1.0
+          );
+          const rough = clamp(
+            0.88 + pit * 0.35 - damp * 0.5 + (macro - 0.5) * 0.08,
+            0.72,
+            0.98
+          );
+          const bump = clamp(
+            0.54 + (macro - 0.5) * 0.18 + (aggregate - 0.5) * 0.16 - pit * 0.65 - formSeam * 0.8,
+            0.12,
+            0.92
+          );
+          writePixel(p, lum * 0.98, lum, lum * 1.03, rough, bump);
         } else {
           // matteLiner: non-slip ribbed rubber deck pad / acoustic interior liner
           const ribU = Math.abs(((u * 12) % 1) - 0.5);

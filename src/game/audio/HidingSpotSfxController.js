@@ -5,11 +5,14 @@
  * `expo-audio` (with Web Audio fallback for web preview), following the same
  * zero-external-asset architecture used by `EnvironmentalFurnitureSfxController`.
  *
- * P03–P04 Scope:
+ * P03–P05 Scope:
  * - Procedural mechanical cues for `metal_cupboard`, `elevated_platform`,
  *   `pipe_crawlspace` (vinyl/canvas curtain rustle, track ring clink, pressurized
- *   steam hiss), and `machinery_hiding` (cam-latch click, armored door swing/slam,
- *   compressor steam vent & turbine knock), plus `hide_denied` and subtitle helpers.
+ *   steam hiss), `machinery_hiding` (cam-latch click, armored door swing/slam,
+ *   compressor steam vent & turbine knock), `wall_alcove` (acoustic brush,
+ *   concrete foot scrape), and `heavy_industrial_curtains` (heavy PVC strip
+ *   rustle, brass grommet ring slide, overhead track rail clatter), plus
+ *   `hide_denied` and subtitle helpers.
  */
 
 import { Platform } from 'react-native';
@@ -480,6 +483,144 @@ export const HIDING_CUE_SPECS = Object.freeze({
         deterministicNoise(i, 197) * 0.16) *
       expEnv(t, 0.02, 9.2),
   },
+  alcove_enter: {
+    duration: 0.3,
+    gainScale: 0.44,
+    render: (t, i) => {
+      const clothBrush =
+        deterministicNoise(i, 211) *
+        (0.2 + 0.1 * Math.sin(2 * Math.PI * 14 * t)) *
+        expEnv(t, 0.018, 9.5);
+      const stepT = t - 0.08;
+      const concreteStep =
+        stepT > 0
+          ? (Math.sin(2 * Math.PI * (128 - stepT * 140) * stepT) * 0.34 +
+              deterministicNoise(i, 223) * 0.16) *
+            expEnv(stepT, 0.004, 17)
+          : 0;
+      return clothBrush + concreteStep;
+    },
+  },
+  alcove_exit: {
+    duration: 0.28,
+    gainScale: 0.44,
+    render: (t, i) => {
+      const scuff =
+        deterministicNoise(i, 227) * 0.2 * expEnv(t, 0.01, 12) +
+        Math.sin(2 * Math.PI * (142 - t * 150) * t) *
+          0.3 *
+          expEnv(t, 0.004, 18);
+      const railTapT = t - 0.06;
+      const railTap =
+        railTapT > 0
+          ? Math.sin(2 * Math.PI * 520 * railTapT) *
+            0.12 *
+            expEnv(railTapT, 0.002, 24)
+          : 0;
+      return scuff + railTap;
+    },
+  },
+  alcove_forced_exit: {
+    duration: 0.38,
+    gainScale: 0.62,
+    render: (t, i) => {
+      const concreteScrape =
+        (deterministicNoise(i, 233) * 0.42 +
+          Math.sin(2 * Math.PI * (175 - t * 210) * t) * 0.52) *
+        expEnv(t, 0.003, 12);
+      const grabClankT = t - 0.07;
+      const grabClank =
+        grabClankT > 0
+          ? (Math.sin(2 * Math.PI * 640 * grabClankT) * 0.22 +
+              Math.sin(2 * Math.PI * 1020 * grabClankT) * 0.12) *
+            expEnv(grabClankT, 0.002, 19)
+          : 0;
+      return concreteScrape + grabClank;
+    },
+  },
+  alcove_warning: {
+    duration: 0.28,
+    gainScale: 0.34,
+    render: (t, i) =>
+      (Math.sin(2 * Math.PI * 114 * t) * 0.3 +
+        Math.sin(2 * Math.PI * 228 * t) * 0.14 +
+        deterministicNoise(i, 239) * 0.14) *
+      expEnv(t, 0.02, 9.5),
+  },
+  curtains_enter: {
+    duration: 0.34,
+    gainScale: 0.48,
+    render: (t, i) => {
+      const pvcRustle =
+        deterministicNoise(i, 241) *
+        (0.28 + 0.16 * Math.sin(2 * Math.PI * 19 * t)) *
+        expEnv(t, 0.018, 7.2);
+      const ringSlide =
+        (Math.sin(2 * Math.PI * 1180 * t) * 0.14 +
+          Math.sin(2 * Math.PI * 1740 * t) * 0.09) *
+        expEnv(t, 0.002, 24);
+      const stepT = t - 0.11;
+      const step =
+        stepT > 0
+          ? Math.sin(2 * Math.PI * (116 - stepT * 120) * stepT) *
+            0.3 *
+            expEnv(stepT, 0.004, 17)
+          : 0;
+      return pvcRustle + ringSlide + step;
+    },
+  },
+  curtains_exit: {
+    duration: 0.32,
+    gainScale: 0.48,
+    render: (t, i) => {
+      const stripPart =
+        deterministicNoise(i, 251) *
+        (0.28 + 0.18 * Math.sin(2 * Math.PI * 23 * t)) *
+        expEnv(t, 0.014, 7.8);
+      const ringClink =
+        (Math.sin(2 * Math.PI * 1340 * t) * 0.16 +
+          Math.sin(2 * Math.PI * 1980 * t) * 0.11) *
+        expEnv(t, 0.002, 21);
+      const stepT = t - 0.12;
+      const footStep =
+        stepT > 0
+          ? Math.sin(2 * Math.PI * (130 - stepT * 135) * stepT) *
+            0.32 *
+            expEnv(stepT, 0.003, 18)
+          : 0;
+      return stripPart + ringClink + footStep;
+    },
+  },
+  curtains_forced_exit: {
+    duration: 0.4,
+    gainScale: 0.64,
+    render: (t, i) => {
+      const stripThrash =
+        deterministicNoise(i, 257) * 0.46 * expEnv(t, 0.004, 7.0);
+      const railClatter =
+        (Math.sin(2 * Math.PI * 1480 * t) * 0.24 +
+          Math.sin(2 * Math.PI * 2210 * t) * 0.16 +
+          Math.sin(2 * Math.PI * 760 * t) * 0.2) *
+        expEnv(t, 0.002, 16);
+      const thudT = t - 0.09;
+      const thud =
+        thudT > 0
+          ? Math.sin(2 * Math.PI * (155 - thudT * 190) * thudT) *
+            0.48 *
+            expEnv(thudT, 0.003, 14)
+          : 0;
+      return stripThrash + railClatter + thud;
+    },
+  },
+  curtains_warning: {
+    duration: 0.3,
+    gainScale: 0.34,
+    render: (t, i) =>
+      (deterministicNoise(i, 263) *
+        (0.22 + 0.1 * Math.sin(2 * Math.PI * 12 * t)) +
+        Math.sin(2 * Math.PI * 136 * t) * 0.22) *
+      expEnv(t, 0.024, 8.2),
+  },
   hide_denied: {
     duration: 0.2,
     gainScale: 0.46,
@@ -530,6 +671,20 @@ export function resolveHidingCueKey(event = {}) {
     if (action === 'exit') return 'machinery_exit';
     if (action === 'forced_exit') return 'machinery_forced_exit';
     if (action === 'warning') return 'machinery_warning';
+  }
+
+  if (spotType === HIDING_SPOT_TYPES.WALL_ALCOVE) {
+    if (action === 'enter') return 'alcove_enter';
+    if (action === 'exit') return 'alcove_exit';
+    if (action === 'forced_exit') return 'alcove_forced_exit';
+    if (action === 'warning') return 'alcove_warning';
+  }
+
+  if (spotType === HIDING_SPOT_TYPES.HEAVY_INDUSTRIAL_CURTAINS) {
+    if (action === 'enter') return 'curtains_enter';
+    if (action === 'exit') return 'curtains_exit';
+    if (action === 'forced_exit') return 'curtains_forced_exit';
+    if (action === 'warning') return 'curtains_warning';
   }
 
   return null;

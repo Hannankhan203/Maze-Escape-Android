@@ -1853,7 +1853,7 @@ export function buildMazeScene(
         isReset: true,
       });
 
-      // 6b. Hiding-Spot Manager & Archetype Meshes (P03–P04: metal_cupboard, elevated_platform, pipe_crawlspace, machinery_hiding)
+      // 6b. Hiding-Spot Manager & Archetype Meshes (P03–P05: metal_cupboard, elevated_platform, pipe_crawlspace, machinery_hiding, wall_alcove, heavy_industrial_curtains)
       parts.hidingSpotManager = new HidingSpotManager(null, {
         qualityPreset: activeQualityPreset,
         meshFactory: buildHidingSpotMesh,

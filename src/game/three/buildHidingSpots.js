@@ -36,6 +36,8 @@ export const SUPPORTED_HIDING_SPOT_MESH_TYPES = Object.freeze(
     HIDING_SPOT_TYPES.ELEVATED_PLATFORM,
     HIDING_SPOT_TYPES.PIPE_CRAWLSPACE,
     HIDING_SPOT_TYPES.MACHINERY_HIDING,
+    HIDING_SPOT_TYPES.WALL_ALCOVE,
+    HIDING_SPOT_TYPES.HEAVY_INDUSTRIAL_CURTAINS,
   ])
 );
 
@@ -75,6 +77,12 @@ const NO_SHADOW_PART_PREFIXES = [
   'machinery-latch-escutcheon',
   'machinery-panel-latch',
   'machinery-door-interior-handle',
+  'alcove-flange-',
+  'alcove-grab-',
+  'alcove-threshold',
+  'curtain-bracket-',
+  'curtain-ring-',
+  'curtain-weight-',
 ];
 
 function isNonSilhouetteShadowDetail(name) {
@@ -1293,11 +1301,316 @@ function buildMachineryHiding(root, userData, qualityPreset) {
   ];
 }
 
+/**
+ * Archetype 5: Recessed Wall Alcove (`wall_alcove`)
+ * Deep steel-and-concrete shadow portal (`1.48m` lintel, `0.32m` back recess at
+ * `Z = -0.32m`), acoustic back liner pad, poured-concrete flanking pillars,
+ * internal steel I-flanges, brass grab rails, hooded overhead status bulkhead,
+ * and low-profile threshold plate.
+ */
+function buildWallAlcove(root, userData, qualityPreset) {
+  const concreteMat = getPooledHidingMaterial(
+    'matte',
+    HIDING_SPOT_PALETTE.concreteDark,
+    0.92,
+    0.08,
+    { qualityPreset, family: 'concreteWall', bumpScale: 0.016, envMapIntensity: 0.25 }
+  );
+  const beamMat = getPooledHidingMaterial(
+    'metal',
+    HIDING_SPOT_PALETTE.darkSteel,
+    0.72,
+    0.62,
+    { qualityPreset, family: 'structuralIron', bumpScale: 0.014 }
+  );
+  const padMat = getPooledHidingMaterial(
+    'matte',
+    HIDING_SPOT_PALETTE.acousticDark,
+    0.95,
+    0.05,
+    { qualityPreset, family: 'matteLiner', bumpScale: 0.014, envMapIntensity: 0.18 }
+  );
+  const grabMat = getPooledHidingMaterial(
+    'metal',
+    HIDING_SPOT_PALETTE.copperBrass,
+    0.48,
+    0.7,
+    { qualityPreset, family: 'copperBrass', bumpScale: 0.011 }
+  );
+  const indicatorMat = createEmissiveIndicatorMat(
+    qualityPreset,
+    HIDING_SPOT_PALETTE.indicatorReady,
+    0.8
+  );
+
+  // Deep steel & concrete shadow portal surround with extended back recess (Z: -0.32)
+  addBoxPart(root, 1.36, 2.26, 0.06, 0, 1.13, -0.32, padMat, {
+    name: 'alcove-back-padding',
+  });
+  addBoxPart(root, 0.16, 2.3, 0.58, -0.66, 1.15, -0.11, concreteMat, {
+    name: 'alcove-left-pillar',
+  });
+  addBoxPart(root, 0.16, 2.3, 0.58, 0.66, 1.15, -0.11, concreteMat, {
+    name: 'alcove-right-pillar',
+  });
+  addBoxPart(root, 1.48, 0.22, 0.62, 0, 2.26, -0.04, beamMat, {
+    name: 'alcove-lintel',
+  });
+  addBoxPart(root, 1.24, 0.04, 0.56, 0, 0.02, -0.04, beamMat, {
+    name: 'alcove-threshold',
+  });
+
+  // Internal side steel I-flanges & grab handles extending deeper into recess
+  addBoxPart(root, 0.05, 2.08, 0.48, -0.56, 1.1, -0.06, beamMat, {
+    name: 'alcove-flange-l',
+  });
+  addBoxPart(root, 0.05, 2.08, 0.48, 0.56, 1.1, -0.06, beamMat, {
+    name: 'alcove-flange-r',
+  });
+  addCylPart(root, 0.02, 0.02, 0.72, 8, -0.48, 1.15, 0.02, grabMat, {
+    name: 'alcove-grab-l',
+  });
+  addCylPart(root, 0.02, 0.02, 0.72, 8, 0.48, 1.15, 0.02, grabMat, {
+    name: 'alcove-grab-r',
+  });
+
+  // Hooded overhead bulkhead light housing
+  addBoxPart(root, 0.36, 0.1, 0.18, 0, 2.11, 0.14, beamMat, {
+    name: 'alcove-hood',
+  });
+  const indicatorMesh = addBoxPart(
+    root,
+    0.24,
+    0.04,
+    0.08,
+    0,
+    2.07,
+    0.14,
+    indicatorMat,
+    {
+      name: 'hiding-indicator',
+      castShadow: false,
+    }
+  );
+
+  userData.indicatorMesh = indicatorMesh;
+  userData.indicatorMat = indicatorMat;
+  userData.entryLocal = { x: 0, y: 0, z: 0.92 };
+  userData.exitLocal = { x: 0, y: 0, z: 0.92 };
+  userData.approachLocal = { x: 0, y: 0, z: 0.92 };
+  userData.thresholdLocal = { x: 0, y: 0, z: 0.22 };
+  userData.interiorLocal = { x: 0, y: 0, z: -0.12 };
+  userData.deckY = 0;
+  userData.concealedYawOffset = 0;
+  userData.suppressVerticalGrounding = false;
+  userData.recessDepth = 0.32;
+  userData.alcoveOpeningWidth = 1.07;
+  userData.pillarSpanWidth = 1.16;
+  userData.lintelHeight = 2.15;
+  userData.thresholdHeight = 0.04;
+  userData.materials = [concreteMat, beamMat, padMat, grabMat, indicatorMat];
+  userData.materialBindings = [
+    { mat: concreteMat, family: 'concreteWall', bumpScale: 0.016 },
+    { mat: beamMat, family: 'structuralIron', bumpScale: 0.014 },
+    { mat: padMat, family: 'matteLiner', bumpScale: 0.014 },
+    { mat: grabMat, family: 'copperBrass', bumpScale: 0.011 },
+  ];
+}
+
+/**
+ * Archetype 6: Heavy Industrial Curtains (`heavy_industrial_curtains`)
+ * Overhead tubular steel gantry track (`1.62m` wide at `Y = 2.24m`, `Z = 0.18m`),
+ * wall-mounted brackets & side stanchion posts, 6 articulated weighted PVC
+ * strip panels (`0.20m` wide on `0.24m` center pitch) with brass grommet rings
+ * and per-instance cutaway vinyl materials.
+ */
+function buildHeavyIndustrialCurtains(root, userData, qualityPreset) {
+  const railMat = getPooledHidingMaterial(
+    'metal',
+    HIDING_SPOT_PALETTE.midSteel,
+    0.65,
+    0.68,
+    { qualityPreset, family: 'paintedSteel', bumpScale: 0.012 }
+  );
+  const grommetMat = getPooledHidingMaterial(
+    'metal',
+    HIDING_SPOT_PALETTE.copperBrass,
+    0.45,
+    0.75,
+    { qualityPreset, family: 'copperBrass', bumpScale: 0.011 }
+  );
+  const weightMat = getPooledHidingMaterial(
+    'metal',
+    HIDING_SPOT_PALETTE.darkSteel,
+    0.75,
+    0.6,
+    { qualityPreset, family: 'structuralIron', bumpScale: 0.014 }
+  );
+  const indicatorMat = createEmissiveIndicatorMat(
+    qualityPreset,
+    HIDING_SPOT_PALETTE.indicatorReady,
+    0.82
+  );
+
+  // Dedicated per-instance curtain strip materials so third-person cutaway opacity
+  // never mutates pooled materials or Pipe Crawlspace curtains.
+  const vinylMat = createHidingSpotInstanceMaterial(
+    {
+      color: HIDING_SPOT_PALETTE.heavyVinyl,
+      roughness: 0.86,
+      metalness: 0.12,
+      envMapIntensity: 0.25,
+      family: 'heavyVinyl',
+      bumpScale: 0.014,
+    },
+    qualityPreset
+  );
+  const vinylAltMat = createHidingSpotInstanceMaterial(
+    {
+      color: HIDING_SPOT_PALETTE.acousticDark,
+      roughness: 0.9,
+      metalness: 0.1,
+      envMapIntensity: 0.25,
+      family: 'heavyVinyl',
+      bumpScale: 0.014,
+    },
+    qualityPreset
+  );
+
+  // Overhead tubular gantry rail + end posts
+  addBoxPart(root, 0.08, 2.26, 0.08, -0.76, 1.13, 0.12, railMat, {
+    name: 'curtain-post-l',
+  });
+  addBoxPart(root, 0.08, 2.26, 0.08, 0.76, 1.13, 0.12, railMat, {
+    name: 'curtain-post-r',
+  });
+  addBoxPart(root, 0.06, 0.06, 0.44, -0.76, 2.24, -0.06, railMat, {
+    name: 'curtain-bracket-l',
+  });
+  addBoxPart(root, 0.06, 0.06, 0.44, 0.76, 2.24, -0.06, railMat, {
+    name: 'curtain-bracket-r',
+  });
+  addCylPart(root, 0.032, 0.032, 1.62, 10, 0, 2.24, 0.18, railMat, {
+    name: 'curtain-track-rod',
+    rz: Math.PI / 2,
+  });
+
+  // 6 suspended weighted strip curtains along track (0.24m center spacing, 0.20m strip width)
+  const stripCount = 6;
+  const stripSpan = 1.44;
+  const stripWidth = 0.2;
+  const curtainStrips = [];
+  const curtainCutawayMeshes = [];
+  const curtainCutawayPanelMeshes = [];
+
+  for (let i = 0; i < stripCount; i += 1) {
+    const sx = -stripSpan * 0.5 + (i + 0.5) * (stripSpan / stripCount);
+    const sideSign = i < stripCount / 2 ? -1 : 1;
+    const distFromCenterIndex = sideSign < 0 ? 2 - i : i - 3;
+    const sweepWeight =
+      distFromCenterIndex === 0 ? 1.0 : distFromCenterIndex === 1 ? 0.72 : 0.44;
+
+    const stripPivot = new THREE.Group();
+    stripPivot.name = `curtain-strip-${i}`;
+    stripPivot.position.set(sx, 2.22, 0.18 + (i % 2 === 0 ? 0.012 : -0.012));
+    stripPivot.userData = {
+      baseX: sx,
+      index: i,
+      sideSign,
+      sweepWeight,
+    };
+    root.add(stripPivot);
+
+    addCylPart(stripPivot, 0.042, 0.042, 0.04, 8, 0, 0, 0, grommetMat, {
+      name: `curtain-ring-${i}`,
+      rz: Math.PI / 2,
+    });
+    const panelMesh = addBoxPart(
+      stripPivot,
+      stripWidth,
+      2.06,
+      0.024,
+      0,
+      -1.06,
+      0,
+      i % 2 === 0 ? vinylMat : vinylAltMat,
+      { name: `curtain-panel-${i}` }
+    );
+    curtainCutawayMeshes.push(panelMesh);
+    curtainCutawayPanelMeshes.push(panelMesh);
+
+    const weightMesh = addBoxPart(
+      stripPivot,
+      stripWidth * 0.96,
+      0.05,
+      0.032,
+      0,
+      -2.07,
+      0,
+      weightMat,
+      { name: `curtain-weight-${i}` }
+    );
+    curtainCutawayMeshes.push(weightMesh);
+    curtainStrips.push(stripPivot);
+  }
+
+  const indicatorMesh = addBoxPart(
+    root,
+    0.06,
+    0.06,
+    0.06,
+    -0.76,
+    1.95,
+    0.18,
+    indicatorMat,
+    {
+      name: 'hiding-indicator',
+      castShadow: false,
+    }
+  );
+
+  userData.curtainStrips = curtainStrips;
+  userData.curtainCutawayMaterials = [vinylMat, vinylAltMat];
+  userData.curtainCutawayMeshes = curtainCutawayMeshes;
+  userData.curtainCutawayPanelMeshes = curtainCutawayPanelMeshes;
+  userData.curtainCutawayOpacity = 1;
+  userData.indicatorMesh = indicatorMesh;
+  userData.indicatorMat = indicatorMat;
+  userData.entryLocal = { x: 0, y: 0, z: 0.98 };
+  userData.exitLocal = { x: 0, y: 0, z: 0.98 };
+  userData.approachLocal = { x: 0, y: 0, z: 0.98 };
+  userData.thresholdLocal = { x: 0, y: 0, z: 0.24 };
+  userData.interiorLocal = { x: 0, y: 0, z: -0.16 };
+  userData.curtainPlaneLocal = { x: 0, y: 2.22, z: 0.18 };
+  userData.deckY = 0;
+  userData.curtainRailY = 2.24;
+  userData.clearSpanWidth = stripSpan;
+  userData.concealedYawOffset = 0;
+  userData.suppressVerticalGrounding = false;
+  userData.materials = [
+    railMat,
+    grommetMat,
+    vinylMat,
+    vinylAltMat,
+    weightMat,
+    indicatorMat,
+  ];
+  userData.materialBindings = [
+    { mat: railMat, family: 'paintedSteel', bumpScale: 0.012 },
+    { mat: grommetMat, family: 'copperBrass', bumpScale: 0.011 },
+    { mat: weightMat, family: 'structuralIron', bumpScale: 0.014 },
+    { mat: vinylMat, family: 'heavyVinyl', bumpScale: 0.014 },
+    { mat: vinylAltMat, family: 'heavyVinyl', bumpScale: 0.014 },
+  ];
+}
+
 const BUILDERS = {
   [HIDING_SPOT_TYPES.METAL_CUPBOARD]: buildMetalCupboard,
   [HIDING_SPOT_TYPES.ELEVATED_PLATFORM]: buildElevatedPlatform,
   [HIDING_SPOT_TYPES.PIPE_CRAWLSPACE]: buildPipeCrawlspace,
   [HIDING_SPOT_TYPES.MACHINERY_HIDING]: buildMachineryHiding,
+  [HIDING_SPOT_TYPES.WALL_ALCOVE]: buildWallAlcove,
+  [HIDING_SPOT_TYPES.HEAVY_INDUSTRIAL_CURTAINS]: buildHeavyIndustrialCurtains,
 };
 
 export function isHidingSpotMeshSupported(type) {
@@ -1318,8 +1631,9 @@ function resolveQualityPresetArg(input) {
 
 /**
  * Builds the Three.js scene sub-tree for a supported hiding-spot archetype.
- * Returns `null` cleanly for unimplemented P05–P06 archetypes so P02 metadata
- * and placement remain intact without creating fake placeholders.
+ * Returns `null` cleanly for unimplemented P06 archetypes (`floor_hatch`,
+ * `storage_shelves`) so P02 metadata and placement remain intact without
+ * creating fake placeholders.
  */
 export function buildHidingSpotMesh(spec, options = {}) {
   const type = spec?.type;
@@ -1352,6 +1666,7 @@ export function buildHidingSpotMesh(spec, options = {}) {
     latchPivot: null,
     flywheelPivot: null,
     crawlCurtainStrips: null,
+    curtainStrips: null,
     doorCutawayMaterials: null,
     doorCutawayMeshes: null,
     doorCutawayOpacity: 1,
@@ -1545,6 +1860,54 @@ export function updateHidingSpotVisualState(
   }
 
   if (
+    type === HIDING_SPOT_TYPES.HEAVY_INDUSTRIAL_CURTAINS &&
+    Array.isArray(ud.curtainStrips)
+  ) {
+    const scale = reducedMotion ? 0.25 : 1.0;
+    const rightSweep = Number.isFinite(curtainSweepRight)
+      ? Math.max(-0.2, Math.min(1.2, curtainSweepRight))
+      : safeOpen;
+    const leftSweep = Number.isFinite(curtainSweepLeft)
+      ? Math.max(-0.2, Math.min(1.2, curtainSweepLeft))
+      : safeOpen;
+    const forwardPush = Number.isFinite(curtainForwardPush)
+      ? Math.max(-0.25, Math.min(1.2, curtainForwardPush))
+      : safeOpen * 0.35;
+    const pendulumAngle = Number.isFinite(curtainPendulum) ? curtainPendulum : 0;
+
+    for (let i = 0; i < ud.curtainStrips.length; i += 1) {
+      const strip = ud.curtainStrips[i];
+      if (!strip) continue;
+      const baseX = Number.isFinite(strip.userData?.baseX)
+        ? strip.userData.baseX
+        : strip.position.x;
+      const sideSign = strip.userData?.sideSign || 1;
+      const sweepWeight = strip.userData?.sweepWeight || 0.75;
+      const sideSweep = sideSign > 0 ? rightSweep : leftSweep;
+      const draft =
+        (safeSwayAmp * 0.24 + (occupied ? 0.012 : 0.008)) *
+        scale *
+        Math.sin(safeSwayPhase + i * 0.85);
+      strip.position.x = baseX + sideSign * sideSweep * sweepWeight * 0.1;
+      strip.rotation.z =
+        sideSign * sideSweep * sweepWeight * 0.286 + draft * 0.35;
+      strip.rotation.x =
+        -forwardPush * sweepWeight * 0.22 -
+        pendulumAngle * (0.45 + 0.35 * sweepWeight) +
+        draft * (i % 2 === 0 ? 0.35 : -0.25);
+    }
+
+    if (Array.isArray(ud.curtainCutawayMaterials)) {
+      ud.curtainCutawayOpacity = applyCutawayMaterialsAndMeshes(
+        ud.curtainCutawayMaterials,
+        ud.curtainCutawayMeshes,
+        curtainCutawayOpacity,
+        ud._qualityAllowCast !== false
+      );
+    }
+  }
+
+  if (
     (type === HIDING_SPOT_TYPES.METAL_CUPBOARD ||
       type === HIDING_SPOT_TYPES.MACHINERY_HIDING) &&
     Array.isArray(ud.doorCutawayMaterials)
@@ -1694,7 +2057,8 @@ export function syncHidingSpotQuality(
     isCurtainCutawayTranslucent ||
     ud.indicatorMesh ||
     ud.doorPivot ||
-    ud.flywheelPivot
+    ud.flywheelPivot ||
+    ud.curtainStrips
   ) {
     updateHidingSpotVisualState(root, {
       openProgress: ud._lastOpenProgress ?? 0,
