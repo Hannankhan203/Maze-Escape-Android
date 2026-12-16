@@ -1435,3 +1435,148 @@ export function hasLineOfSightInMaze(x0, z0, x1, z1, maze) {
 
   return row === endRow && col === endCol;
 }
+
+/**
+ * Authoritative safety margin added to an agent's physical collision radius
+ * for navigation planning. Accounts for segment-sampling chord tolerances and
+ * continuous movement integration so the planner never approves a passage
+ * narrower than physical collision can traverse.
+ */
+export const NAV_CLEARANCE_MARGIN = 0.02;
+
+/**
+ * Segment sampling interval (meters) for swept-circle corridor clearance checks.
+ */
+export const NAV_SEGMENT_SAMPLE_STEP = 0.16;
+
+/**
+ * Computes the authoritative navigation clearance radius for an agent given its
+ * physical collision radius.
+ */
+export function getNavigationClearanceRadius(
+  physicalRadius = PLAYER_RADIUS,
+  margin = NAV_CLEARANCE_MARGIN
+) {
+  const safeRadius = Number.isFinite(physicalRadius)
+    ? Math.max(0.05, physicalRadius)
+    : PLAYER_RADIUS;
+  const safeMargin = Number.isFinite(margin)
+    ? Math.max(0, margin)
+    : NAV_CLEARANCE_MARGIN;
+  return safeRadius + safeMargin;
+}
+
+/**
+ * Authoritative point clearance test matching `resolveGridCollision` against
+ * walkable `maze.grid` walls and active Android `propColliders` (`propCollisionIndex`).
+ */
+export function isPointClearInMaze(
+  x,
+  z,
+  maze,
+  clearanceRadius = PLAYER_RADIUS,
+  options = null
+) {
+  if (!maze?.grid || !Number.isFinite(x) || !Number.isFinite(z)) {
+    return false;
+  }
+
+  const ignoreProps = options?.ignoreProps === true || options?.ignorePropColliders === true;
+  const resolvedPropColliders = ignoreProps
+    ? null
+    : options && options.propColliders !== undefined
+      ? options.propColliders
+      : maze.propColliders || null;
+
+  return isPositionClear(x, z, maze, clearanceRadius, {
+    ...(options || {}),
+    ignorePropColliders: ignoreProps,
+    propColliders: resolvedPropColliders,
+    allowStepOver:
+      options?.allowStepOver !== undefined
+        ? Boolean(options.allowStepOver)
+        : Boolean(options?.ignoreTraversable),
+    includeEnemyOnly:
+      options?.includeEnemyOnly === true || options?.actorType === 'enemy',
+  });
+}
+
+/**
+ * Authoritative swept-circle segment clearance test against maze walls and
+ * active prop colliders.
+ */
+export function isSegmentClearInMaze(
+  fromPos,
+  toPos,
+  maze,
+  clearanceRadius = PLAYER_RADIUS,
+  options = null
+) {
+  if (
+    !maze?.grid ||
+    !fromPos ||
+    !toPos ||
+    !Number.isFinite(fromPos.x) ||
+    !Number.isFinite(fromPos.z) ||
+    !Number.isFinite(toPos.x) ||
+    !Number.isFinite(toPos.z)
+  ) {
+    return false;
+  }
+
+  if (!hasLineOfSightInMaze(fromPos.x, fromPos.z, toPos.x, toPos.z, maze)) {
+    return false;
+  }
+
+  const r = Number.isFinite(clearanceRadius)
+    ? Math.max(0, clearanceRadius)
+    : PLAYER_RADIUS;
+  if (r <= 1e-4) {
+    return true;
+  }
+
+  const dx = toPos.x - fromPos.x;
+  const dz = toPos.z - fromPos.z;
+  const dist = Math.hypot(dx, dz);
+  if (dist < 1e-4) {
+    return isPointClearInMaze(toPos.x, toPos.z, maze, r, options);
+  }
+
+  const step =
+    options && Number.isFinite(options.step) && options.step > 0
+      ? options.step
+      : NAV_SEGMENT_SAMPLE_STEP;
+  const steps = Math.max(1, Math.ceil(dist / step));
+  const ux = dx / dist;
+  const uz = dz / dist;
+
+  const startGraceRadius =
+    options &&
+    Number.isFinite(options.startGraceRadius) &&
+    options.startGraceRadius > 0 &&
+    options.startGraceRadius < r
+      ? options.startGraceRadius
+      : null;
+  const startGraceDist =
+    options &&
+    Number.isFinite(options.startGraceDist) &&
+    options.startGraceDist > 0
+      ? options.startGraceDist
+      : 0.18;
+
+  for (let i = 0; i <= steps; i += 1) {
+    const d = i === steps ? dist : Math.min(dist, i * step);
+    const cx = fromPos.x + ux * d;
+    const cz = fromPos.z + uz * d;
+    const sampleRadius =
+      startGraceRadius !== null && i < steps && d <= startGraceDist
+        ? startGraceRadius
+        : r;
+    if (!isPointClearInMaze(cx, cz, maze, sampleRadius, options)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+

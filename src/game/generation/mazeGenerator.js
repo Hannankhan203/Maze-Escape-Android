@@ -26,6 +26,8 @@ import {
   normalizeLevel,
   selectCollectibleCategoriesForLevel,
   allocateCollectibleQuantitiesForLevel,
+  selectEnemiesForLevel,
+  allocateEnemyQuantitiesForLevel,
   selectHidingSpotTypesForLevel,
   allocateHidingSpotQuantitiesForLevel,
   coordinateHazardAndHidingCapacity,
@@ -44,6 +46,7 @@ import {
   placeHidingSpotsWithReport,
   resolveFloorHatchCutouts,
 } from './hidingSpotPlacement';
+import { placeEnemiesWithReport } from './enemyPlacement';
 
 const CARVE_DIRS = [
   { row: -2, col: 0 },
@@ -289,7 +292,8 @@ export function generateMaze(options = {}) {
 
   const hazards = Array.isArray(safeOptions.hazards) ? safeOptions.hazards : [];
   const hasExplicitHidingSpots = Array.isArray(safeOptions.hidingSpots);
-  const enemies = Array.isArray(safeOptions.enemies) ? safeOptions.enemies : [];
+  const hasExplicitEnemies = Array.isArray(safeOptions.enemies);
+  const enemiesPlaceholder = hasExplicitEnemies ? safeOptions.enemies : [];
 
   const baseMaze = {
     id: `maze-L${level}-${rows}x${cols}-${seed}`,
@@ -451,7 +455,7 @@ export function generateMaze(options = {}) {
       hazards,
       keycards,
       collectibles,
-      enemies,
+      enemies: enemiesPlaceholder,
       hidingConfig,
       hidingSpotSelection,
       hidingSpotAllocation,
@@ -493,6 +497,79 @@ export function generateMaze(options = {}) {
     ? hidingResult.hidingSpots
     : [];
   const floorHatchCutouts = resolveFloorHatchCutouts(hidingSpots);
+
+  const enemyConfig =
+    safeOptions.enemyConfig ??
+    safeOptions.enemyProgression ??
+    safeOptions.progressionConfig?.enemies ??
+    safeOptions.progressionConfig?.enemyConfig ??
+    safeOptions.progressionConfig?.enemyProgression ??
+    undefined;
+  const enemiesEnabled =
+    safeOptions.enemiesEnabled !== false && enemyConfig?.enabled !== false;
+
+  const enemySelection = selectEnemiesForLevel({
+    level,
+    baseSeed: resolvedBaseSeed ?? undefined,
+    seed,
+    enemyConfig,
+  });
+
+  const enemyAllocation = allocateEnemyQuantitiesForLevel({
+    level,
+    baseSeed: resolvedBaseSeed ?? undefined,
+    seed,
+    rows,
+    cols,
+    walkableCount: validation.reachableCount,
+    selection: enemySelection,
+    enemyConfig,
+  });
+
+  let enemyResult;
+  if (hasExplicitEnemies) {
+    enemyResult = placeEnemiesWithReport(baseMaze, {
+      ...(safeOptions.enemyOptions || {}),
+      hazards,
+      keycards,
+      collectibles,
+      hidingSpots,
+      enemySelection,
+      enemyAllocation: { ...enemyAllocation, roster: [] },
+      placements: safeOptions.enemies,
+      ...(enemyConfig ? { enemyConfig } : {}),
+    });
+  } else if (enemiesEnabled) {
+    enemyResult = placeEnemiesWithReport(baseMaze, {
+      ...(safeOptions.enemyOptions || {}),
+      hazards,
+      keycards,
+      collectibles,
+      hidingSpots,
+      enemySelection,
+      enemyAllocation,
+      ...(enemyConfig ? { enemyConfig } : {}),
+    });
+  } else {
+    enemyResult = {
+      enemies: [],
+      report: {
+        level,
+        seed,
+        placementSeed: 'enemies-disabled',
+        requestedTotal: 0,
+        placedTotal: 0,
+        missingTotal: 0,
+        requestedByType: {},
+        placedByType: {},
+        missingByType: {},
+        fullySatisfied: true,
+        failures: [],
+      },
+    };
+  }
+  const enemies = Array.isArray(enemyResult.enemies) ? enemyResult.enemies : [];
+  const enemyPlacementReport = enemyResult.report;
 
   const flareAmmoResult = placeFlareAmmoPickupsWithReport(baseMaze, {
     level,
@@ -707,6 +784,9 @@ export function generateMaze(options = {}) {
     keycards,
     collectibles,
     hidingSpots,
+    enemySelection,
+    enemyAllocation,
+    enemyPlacementReport,
     enemies,
   };
 }

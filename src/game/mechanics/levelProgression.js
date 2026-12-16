@@ -30,6 +30,7 @@ import {
   MIN_HIDING_SPOT_INSTANCES_PER_TYPE,
   isValidHidingSpotType,
 } from './hidingConfig';
+import { getEnemyArchetypeConfig } from '../generation/enemyPlacement';
 
 export const DEFAULT_INITIAL_LEVEL = 1;
 export const INITIAL_BASE_SEED = 409217;
@@ -816,6 +817,26 @@ export function getLevelConfig(
     collectibleConfig: collectibleConfigOverrides,
   });
 
+  const enemyConfig =
+    progressionConfig?.enemies ??
+    progressionConfig?.enemyConfig ??
+    progressionConfig?.enemyProgression;
+  const enemySelection = selectEnemiesForLevel({
+    level: normalizedLevel,
+    seed,
+    baseSeed: normalizedBase,
+    enemyConfig,
+  });
+  const enemyAllocation = allocateEnemyQuantitiesForLevel({
+    level: normalizedLevel,
+    seed,
+    baseSeed: normalizedBase,
+    rows: dimensions.rows,
+    cols: dimensions.cols,
+    selection: enemySelection,
+    enemyConfig,
+  });
+
   const hidingSpotConfig =
     progressionConfig?.hidingSpots ??
     progressionConfig?.hidingSpotConfig ??
@@ -866,6 +887,20 @@ export function getLevelConfig(
       range:
         collectibleAllocation.categoryRanges[KEYCARD_COLLECTIBLE_TYPE] || null,
     },
+    enemySelection,
+    enemyAllocation,
+    enemyAllocationSummary: {
+      category: 'enemy',
+      allocatedCount: enemyAllocation.targetCount,
+      roster: enemyAllocation.roster,
+      archetypeCounts: enemyAllocation.archetypeCounts,
+    },
+    enemyAiSummary: {
+      level: normalizedLevel,
+      wraith: getEnemyArchetypeConfig('wraith', normalizedLevel, enemyConfig),
+      phantom: getEnemyArchetypeConfig('phantom', normalizedLevel, enemyConfig),
+      revenant: getEnemyArchetypeConfig('revenant', normalizedLevel, enemyConfig),
+    },
     hidingSpotSelection,
     hidingSpotAllocation,
     hidingSpotAllocationSummary: {
@@ -878,6 +913,356 @@ export function getLevelConfig(
       wasCapacityCapped: hidingSpotAllocation.wasCapacityCapped,
     },
     hazardHidingCapacityPlan,
+  };
+}
+
+export const ENEMY_PROGRESSION_SCHEDULE = Object.freeze([
+  Object.freeze({
+    minLevel: 1,
+    maxLevel: 3,
+    archetypes: ['wraith', 'phantom'],
+    selectionMode: 'single_deterministic',
+    maxArchetypes: 1,
+    minCount: 2,
+    maxCount: 3,
+  }),
+  Object.freeze({
+    minLevel: 4,
+    maxLevel: 5,
+    archetypes: ['wraith', 'phantom'],
+    minCount: 3,
+    maxCount: 4,
+  }),
+  Object.freeze({
+    minLevel: 6,
+    maxLevel: 7,
+    archetypes: ['wraith', 'phantom'],
+    minCount: 4,
+    maxCount: 4,
+  }),
+  Object.freeze({
+    minLevel: 8,
+    maxLevel: 10,
+    archetypes: ['wraith', 'phantom'],
+    minCount: 4,
+    maxCount: 5,
+  }),
+  Object.freeze({
+    minLevel: 11,
+    maxLevel: 15,
+    archetypes: ['wraith', 'phantom', 'revenant'],
+    minCount: 6,
+    maxCount: 9,
+  }),
+  Object.freeze({
+    minLevel: 16,
+    maxLevel: 20,
+    archetypes: ['wraith', 'phantom', 'revenant'],
+    minCount: 8,
+    maxCount: 11,
+  }),
+  Object.freeze({
+    minLevel: 21,
+    maxLevel: 25,
+    archetypes: ['wraith', 'phantom', 'revenant'],
+    minCount: 10,
+    maxCount: 13,
+  }),
+  Object.freeze({
+    minLevel: 26,
+    maxLevel: 50,
+    archetypes: ['wraith', 'phantom', 'revenant'],
+    minCount: 12,
+    maxCount: 18,
+  }),
+  Object.freeze({
+    minLevel: 51,
+    maxLevel: Infinity,
+    archetypes: ['wraith', 'phantom', 'revenant'],
+    minCount: 16,
+    maxCount: 24,
+  }),
+]);
+
+export const DEFAULT_ENEMY_PROGRESSION_CONFIG = Object.freeze({
+  schedule: ENEMY_PROGRESSION_SCHEDULE,
+  maxTotalEnemies: 24,
+  maxWalkableOccupancyRatio: 0.22,
+});
+
+export function resolveEnemyProgressionConfig(overrides = {}) {
+  const src = overrides && typeof overrides === 'object' ? overrides : {};
+  const allowEmpty = Boolean(src.allowEmpty);
+  const availableArchetypes = Array.isArray(src.availableArchetypes)
+    ? Array.from(
+        new Set(
+          src.availableArchetypes.filter(
+            (t) => typeof t === 'string' && t.trim().length > 0
+          )
+        )
+      )
+    : null;
+  return {
+    allowEmpty,
+    availableArchetypes,
+    schedule:
+      Array.isArray(src.schedule) && src.schedule.length > 0
+        ? src.schedule
+        : ENEMY_PROGRESSION_SCHEDULE,
+    maxTotalEnemies:
+      Number.isFinite(src.maxTotalEnemies) && src.maxTotalEnemies >= 1
+        ? Math.floor(src.maxTotalEnemies)
+        : DEFAULT_ENEMY_PROGRESSION_CONFIG.maxTotalEnemies,
+    maxWalkableOccupancyRatio:
+      typeof src.maxWalkableOccupancyRatio === 'number' &&
+      Number.isFinite(src.maxWalkableOccupancyRatio) &&
+      src.maxWalkableOccupancyRatio > 0 &&
+      src.maxWalkableOccupancyRatio <= 1
+        ? src.maxWalkableOccupancyRatio
+        : DEFAULT_ENEMY_PROGRESSION_CONFIG.maxWalkableOccupancyRatio,
+    perArchetypeQuantities:
+      src.perArchetypeQuantities && typeof src.perArchetypeQuantities === 'object'
+        ? src.perArchetypeQuantities
+        : null,
+  };
+}
+
+export function selectEnemiesForLevel(params = {}) {
+  const { safeParams, normLevel, resolvedSeed } = resolveSeedAndLevel(params);
+  const cfg = resolveEnemyProgressionConfig(
+    safeParams.enemyConfig ?? safeParams.enemyProgression
+  );
+  const scheduleTier =
+    cfg.schedule.find(
+      (tier) =>
+        normLevel >= (tier.minLevel ?? 1) &&
+        normLevel <= (tier.maxLevel ?? Infinity)
+    ) || cfg.schedule[cfg.schedule.length - 1];
+
+  const hasExplicitPool = Boolean(
+    cfg.allowEmpty && cfg.availableArchetypes !== null
+  );
+  const pool = hasExplicitPool
+    ? [...cfg.availableArchetypes]
+    : [...(scheduleTier.archetypes || ['wraith', 'phantom', 'revenant'])];
+  const selectionSeed = `enemy-selection:level:${normLevel}:seed:${resolvedSeed}`;
+
+  const pickSingle =
+    !hasExplicitPool &&
+    pool.length > 1 &&
+    (scheduleTier.maxArchetypes === 1 ||
+      scheduleTier.selectionMode === 'single_deterministic');
+
+  const archetypes = pickSingle
+    ? shuffleWithRng(pool, createRng(selectionSeed)).slice(0, 1)
+    : pool;
+
+  return {
+    level: normLevel,
+    seed: resolvedSeed,
+    selectionSeed,
+    archetypes,
+    candidateArchetypes: pool,
+    isSingleArchetypeIntro: pickSingle,
+    hasRevenant: archetypes.includes('revenant'),
+  };
+}
+
+export function allocateEnemyQuantitiesForLevel(params = {}) {
+  const { safeParams, normLevel, resolvedSeed } = resolveSeedAndLevel(params);
+  const cfg = resolveEnemyProgressionConfig(
+    safeParams.enemyConfig ?? safeParams.enemyProgression
+  );
+  const selection = safeParams.selection || selectEnemiesForLevel(params);
+
+  const scheduleTier =
+    cfg.schedule.find(
+      (tier) =>
+        normLevel >= (tier.minLevel ?? 1) &&
+        normLevel <= (tier.maxLevel ?? Infinity)
+    ) || cfg.schedule[cfg.schedule.length - 1];
+
+  const allocationSeed = `enemy-allocation:level:${normLevel}:seed:${resolvedSeed}`;
+  const rng = createRng(allocationSeed);
+
+  const estimatedWalkable = estimateMazeWalkableCells(
+    safeParams.rows,
+    safeParams.cols,
+    safeParams.walkableCount
+  );
+  const capacityCap = Math.max(
+    selection.archetypes.length,
+    Math.min(
+      cfg.maxTotalEnemies,
+      Math.floor(estimatedWalkable * cfg.maxWalkableOccupancyRatio)
+    )
+  );
+
+  const archetypes = selection.archetypes;
+  const minC = scheduleTier.minCount ?? 2;
+  const maxC = scheduleTier.maxCount ?? 3;
+  let targetCount =
+    minC >= maxC ? minC : minC + Math.floor(rng() * (maxC - minC + 1));
+
+  let wasCapacityCapped = false;
+  if (targetCount > capacityCap) {
+    targetCount = Math.max(selection.archetypes.length, capacityCap);
+    wasCapacityCapped = true;
+  }
+
+  const counts = {};
+  for (const a of archetypes) {
+    counts[a] = 0;
+  }
+
+  const perArchetype =
+    cfg.perArchetypeQuantities ||
+    safeParams.enemyConfig?.perArchetypeQuantities ||
+    safeParams.perArchetypeQuantities ||
+    null;
+  if (cfg.allowEmpty && archetypes.length === 0) {
+    return {
+      level: normLevel,
+      seed: resolvedSeed,
+      allocationSeed,
+      archetypes: [],
+      targetCount: 0,
+      archetypeCounts: {},
+      roster: [],
+      capacityCap: 0,
+      wasCapacityCapped: false,
+    };
+  }
+  if (perArchetype && typeof perArchetype === 'object') {
+    const customCounts = {};
+    let customTarget = 0;
+    for (const a of archetypes) {
+      const q =
+        perArchetype[a] !== undefined && perArchetype[a] !== null
+          ? Math.max(0, Math.floor(Number(perArchetype[a]) || 0))
+          : 1;
+      customCounts[a] = q;
+      customTarget += q;
+    }
+    const maxSafe = Math.min(
+      cfg.maxTotalEnemies,
+      Math.max(0, estimatedWalkable - 4)
+    );
+    let capped = false;
+    if (customTarget > maxSafe) {
+      capped = true;
+      while (customTarget > maxSafe) {
+        let trimmed = false;
+        for (
+          let i = archetypes.length - 1;
+          i >= 0 && customTarget > maxSafe;
+          i -= 1
+        ) {
+          const a = archetypes[i];
+          if (customCounts[a] > 0) {
+            customCounts[a] -= 1;
+            customTarget -= 1;
+            trimmed = true;
+          }
+        }
+        if (!trimmed) break;
+      }
+    }
+    const rosterList = [];
+    for (const a of archetypes) {
+      const c = customCounts[a] || 0;
+      for (let i = 0; i < c; i += 1) {
+        rosterList.push(a);
+      }
+    }
+    return {
+      level: normLevel,
+      seed: resolvedSeed,
+      allocationSeed,
+      archetypes: [...archetypes],
+      targetCount: customTarget,
+      archetypeCounts: customCounts,
+      roster: rosterList,
+      capacityCap: maxSafe,
+      wasCapacityCapped: capped,
+    };
+  }
+
+  if (!selection.hasRevenant) {
+    if (archetypes.length === 1) {
+      counts[archetypes[0]] = targetCount;
+    } else if (archetypes.length > 1) {
+      const startOffset = Math.floor(rng() * archetypes.length);
+      for (let i = 0; i < targetCount; i += 1) {
+        const type = archetypes[(startOffset + i) % archetypes.length];
+        counts[type] = (counts[type] || 0) + 1;
+      }
+    }
+  } else {
+    const nonRevenantPool = archetypes.filter((a) => a !== 'revenant');
+    if (nonRevenantPool.length === 0) {
+      counts.revenant = targetCount;
+    } else if (normLevel >= 11 && normLevel <= 15) {
+      const revenantCount = targetCount >= 8 ? 2 : 1;
+      counts.revenant = revenantCount;
+      const rem = targetCount - revenantCount;
+      const orderedNonRev = nonRevenantPool.includes('phantom')
+        ? ['phantom', ...nonRevenantPool.filter((a) => a !== 'phantom')]
+        : nonRevenantPool;
+      for (let i = 0; i < rem; i += 1) {
+        const type = orderedNonRev[i % orderedNonRev.length];
+        counts[type] = (counts[type] || 0) + 1;
+      }
+    } else {
+      let revenantCount = Math.max(1, Math.floor(targetCount * 0.3));
+      if (revenantCount >= targetCount) {
+        revenantCount = Math.max(1, targetCount - 2);
+      }
+      counts.revenant = revenantCount;
+      const rem = targetCount - revenantCount;
+      const orderedNonRev = nonRevenantPool.includes('phantom')
+        ? ['phantom', ...nonRevenantPool.filter((a) => a !== 'phantom')]
+        : nonRevenantPool;
+      for (let i = 0; i < rem; i += 1) {
+        const type = orderedNonRev[i % orderedNonRev.length];
+        counts[type] = (counts[type] || 0) + 1;
+      }
+    }
+  }
+
+  if (targetCount >= archetypes.length) {
+    for (const a of archetypes) {
+      if ((counts[a] || 0) === 0) {
+        const maxType = Object.keys(counts).reduce(
+          (max, k) => (counts[k] > counts[max] ? k : max),
+          archetypes[0]
+        );
+        if (counts[maxType] > 1) {
+          counts[maxType] -= 1;
+          counts[a] += 1;
+        }
+      }
+    }
+  }
+
+  const rosterList = [];
+  for (const a of archetypes) {
+    const c = counts[a] || 0;
+    for (let i = 0; i < c; i += 1) {
+      rosterList.push(a);
+    }
+  }
+
+  return {
+    level: normLevel,
+    seed: resolvedSeed,
+    allocationSeed,
+    archetypes: [...archetypes],
+    targetCount,
+    archetypeCounts: counts,
+    roster: rosterList,
+    capacityCap,
+    wasCapacityCapped,
   };
 }
 
