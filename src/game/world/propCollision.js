@@ -33,12 +33,13 @@ export const NON_BLOCKING_PROP_TYPES = Object.freeze(
   new Set(['electrical_panel', 'debris_pile'])
 );
 
-export const VISION_BLOCKING_PROP_TYPES = Object.freeze(
+export const VISION_OCCLUSION_MIN_HEIGHT = 1.25;
+
+export const TALL_VISION_BLOCKING_PROP_TYPES = Object.freeze(
   new Set([
     'filing_cabinet',
     'storage_locker',
     'storage_shelf',
-    'industrial_barrel',
     'wooden_crate',
     'hiding_metal_cupboard',
     'hiding_machinery_hiding',
@@ -46,6 +47,98 @@ export const VISION_BLOCKING_PROP_TYPES = Object.freeze(
     'hiding_storage_shelves',
   ])
 );
+
+export const OPEN_OR_LOW_VISION_PROP_TYPES = Object.freeze(
+  new Set([
+    'desk_broken',
+    'chair_broken',
+    'chair_overturned',
+    'filing_cabinet_overturned',
+    'industrial_barrel',
+    'toolbox',
+    'electrical_panel',
+    'debris_pile',
+    'hiding_pipe_crawlspace',
+    'hiding_elevated_platform',
+    'hiding_wall_alcove',
+    'hiding_floor_hatch',
+  ])
+);
+
+// Keep legacy alias exported for callers expecting VISION_BLOCKING_PROP_TYPES.
+export const VISION_BLOCKING_PROP_TYPES = TALL_VISION_BLOCKING_PROP_TYPES;
+
+const DEFAULT_PROP_HEIGHTS = Object.freeze({
+  desk_broken: 0.76,
+  chair_broken: 0.85,
+  chair_overturned: 0.56,
+  filing_cabinet: 1.38,
+  filing_cabinet_overturned: 0.54,
+  storage_locker: 1.92,
+  storage_shelf: 2.0,
+  industrial_barrel: 0.92,
+  wooden_crate: 1.26,
+  toolbox: 0.28,
+  hiding_metal_cupboard: 2.05,
+  hiding_machinery_hiding: 1.85,
+  hiding_storage_shelves: 1.9,
+  hiding_pipe_crawlspace: 0.95,
+  hiding_elevated_platform: 1.88,
+  hiding_heavy_industrial_curtains: 2.24,
+});
+
+export function resolveColliderHeight(propType, rawHeight = null, scale = 1) {
+  if (Number.isFinite(rawHeight) && rawHeight > 0) {
+    return rawHeight;
+  }
+  const base = propType ? DEFAULT_PROP_HEIGHTS[propType] : undefined;
+  if (Number.isFinite(base) && base > 0) {
+    return base * (Number.isFinite(scale) && scale > 0 ? scale : 1);
+  }
+  return null;
+}
+
+export function resolveColliderBlocksVision(
+  propType,
+  rawHeight,
+  rawBlocksVision,
+  scale = 1
+) {
+  if (typeof rawBlocksVision === 'boolean') {
+    return rawBlocksVision;
+  }
+  if (Number.isFinite(rawHeight) && rawHeight > 0) {
+    return rawHeight >= VISION_OCCLUSION_MIN_HEIGHT;
+  }
+  if (propType && TALL_VISION_BLOCKING_PROP_TYPES.has(propType)) {
+    return true;
+  }
+  if (propType && OPEN_OR_LOW_VISION_PROP_TYPES.has(propType)) {
+    return false;
+  }
+  const inferredHeight = resolveColliderHeight(propType, null, scale);
+  return inferredHeight !== null && inferredHeight >= VISION_OCCLUSION_MIN_HEIGHT;
+}
+
+export function doesColliderBlockVision(
+  col,
+  minVisionHeight = VISION_OCCLUSION_MIN_HEIGHT
+) {
+  if (!col || col.enabled === false || col.traversable) return false;
+  if (typeof col.blocksVision === 'boolean') {
+    if (!col.blocksVision) return false;
+    if (Number.isFinite(col.height) && col.height < minVisionHeight) {
+      return false;
+    }
+    return true;
+  }
+  if (Number.isFinite(col.height)) {
+    return col.height >= minVisionHeight;
+  }
+  return Boolean(
+    col.propType && TALL_VISION_BLOCKING_PROP_TYPES.has(col.propType)
+  );
+}
 
 const DEFAULT_FALLBACK_HALF_EXTENTS = Object.freeze({
   desk_broken: Object.freeze({ halfW: 0.68, halfD: 0.36 }),
@@ -170,7 +263,7 @@ export function buildEnvironmentalPropColliderDescriptors(maze) {
     const scale = Number(prop.scale) > 0 ? Number(prop.scale) : 1;
     const cosY = Math.cos(propYaw);
     const sinY = Math.sin(propYaw);
-    const blocksVision = VISION_BLOCKING_PROP_TYPES.has(prop.type);
+    const defaultHeight = resolveColliderHeight(prop.type, prop.height, scale);
 
     const shapes =
       Array.isArray(prop.shapes) && prop.shapes.length > 0
@@ -192,6 +285,17 @@ export function buildEnvironmentalPropColliderDescriptors(maze) {
       const lz = Number(sh.z) || 0;
       const cx = px + (lx * cosY + lz * sinY) * scale;
       const cz = pz + (-lx * sinY + lz * cosY) * scale;
+      const shapeHeight = resolveColliderHeight(
+        prop.type,
+        Number.isFinite(sh.height) ? sh.height * scale : defaultHeight,
+        1
+      );
+      const shapeBlocksVision = resolveColliderBlocksVision(
+        prop.type,
+        shapeHeight,
+        sh.blocksVision ?? prop.blocksVision,
+        scale
+      );
 
       if (sh.shape === COLLIDER_KIND_CIRCLE && Number.isFinite(sh.radius)) {
         const desc = syncColliderWorldBounds({
@@ -207,8 +311,9 @@ export function buildEnvironmentalPropColliderDescriptors(maze) {
           cx,
           cz,
           radius: Math.max(0.06, sh.radius * scale),
+          height: shapeHeight,
           enabled: true,
-          blocksVision,
+          blocksVision: shapeBlocksVision,
           isDynamic: false,
           _visitStamp: 0,
           _bucketCells: null,
@@ -233,8 +338,9 @@ export function buildEnvironmentalPropColliderDescriptors(maze) {
           yaw,
           localHalfW,
           localHalfD,
+          height: shapeHeight,
           enabled: true,
-          blocksVision,
+          blocksVision: shapeBlocksVision,
           isDynamic: false,
           _visitStamp: 0,
           _bucketCells: null,
@@ -420,10 +526,19 @@ export function registerDynamicCollider(index, spec) {
 
   const isCircle =
     spec.shape === COLLIDER_KIND_CIRCLE || spec.kind === COLLIDER_KIND_CIRCLE;
+  const height = resolveColliderHeight(spec.propType, spec.height, 1);
+  const blocksVision = resolveColliderBlocksVision(
+    spec.propType,
+    height,
+    spec.blocksVision,
+    1
+  );
   const desc = syncColliderWorldBounds({
     id: spec.id,
     ownerId: spec.ownerId || spec.propId || spec.id,
     propId: spec.propId || spec.ownerId || spec.id,
+    spotId: spec.spotId || null,
+    spotType: spec.spotType || null,
     propType: spec.propType || 'furniture_dynamic',
     category: spec.category || 'furniture',
     shape: isCircle ? COLLIDER_KIND_CIRCLE : COLLIDER_KIND_OBB,
@@ -440,9 +555,10 @@ export function registerDynamicCollider(index, spec) {
       ? spec.localHalfD
       : Number(spec.halfD) || 0.25,
     radius: Number.isFinite(spec.radius) ? spec.radius : undefined,
+    height,
     enabled: spec.enabled !== false,
     enemyOnly: Boolean(spec.enemyOnly),
-    blocksVision: Boolean(spec.blocksVision),
+    blocksVision,
     allowCorridorBlock: Boolean(spec.allowCorridorBlock),
     traversable: Boolean(spec.traversable),
     stepHeight: Number.isFinite(spec.stepHeight) ? spec.stepHeight : 0,
@@ -482,6 +598,9 @@ export function updateDynamicCollider(index, id, patch) {
     desc.localHalfD = patch.halfD;
   }
   if (Number.isFinite(patch.radius)) desc.radius = patch.radius;
+  if (Number.isFinite(patch.height)) {
+    desc.height = patch.height > 0 ? patch.height : null;
+  }
   if (typeof patch.propType === 'string') desc.propType = patch.propType;
   if (typeof patch.category === 'string') desc.category = patch.category;
   if (typeof patch.enabled === 'boolean') desc.enabled = patch.enabled;
@@ -972,3 +1091,249 @@ export function validatePropColliderPlacement(maze, spec, options = {}) {
 }
 
 export const validateHazardColliderPlacement = validatePropColliderPlacement;
+
+function segmentIntersectsOBB(x0, z0, x1, z1, col) {
+  const ux = Number.isFinite(col.ux) ? col.ux : 1;
+  const uz = Number.isFinite(col.uz) ? col.uz : 0;
+  const vx = Number.isFinite(col.vx) ? col.vx : 0;
+  const vz = Number.isFinite(col.vz) ? col.vz : 1;
+
+  const dx0 = x0 - col.cx;
+  const dz0 = z0 - col.cz;
+  const dx1 = x1 - col.cx;
+  const dz1 = z1 - col.cz;
+
+  const lx0 = dx0 * ux + dz0 * uz;
+  const lz0 = dx0 * vx + dz0 * vz;
+  const lx1 = dx1 * ux + dz1 * uz;
+  const lz1 = dx1 * vx + dz1 * vz;
+
+  const rawHw = Number.isFinite(col.localHalfW)
+    ? col.localHalfW
+    : Number.isFinite(col.halfW)
+      ? col.halfW
+      : 0.25;
+  const rawHd = Number.isFinite(col.localHalfD)
+    ? col.localHalfD
+    : Number.isFinite(col.halfD)
+      ? col.halfD
+      : 0.25;
+  const hw = Math.max(0.01, rawHw - 0.01);
+  const hd = Math.max(0.01, rawHd - 0.01);
+  const dx = lx1 - lx0;
+  const dz = lz1 - lz0;
+
+  let tMin = 0;
+  let tMax = 1;
+
+  if (Math.abs(dx) < 1e-8) {
+    if (lx0 < -hw || lx0 > hw) return false;
+  } else {
+    const invD = 1 / dx;
+    let t1 = (-hw - lx0) * invD;
+    let t2 = (hw - lx0) * invD;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    if (t1 > tMin) tMin = t1;
+    if (t2 < tMax) tMax = t2;
+    if (tMin > tMax) return false;
+  }
+
+  if (Math.abs(dz) < 1e-8) {
+    if (lz0 < -hd || lz0 > hd) return false;
+  } else {
+    const invD = 1 / dz;
+    let t1 = (-hd - lz0) * invD;
+    let t2 = (hd - lz0) * invD;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    if (t1 > tMin) tMin = t1;
+    if (t2 < tMax) tMax = t2;
+    if (tMin > tMax) return false;
+  }
+
+  // Only block when the obstacle lies strictly between origin (t=0) and
+  // target (t=1), avoiding false positives from adjacent props overlapping the anchor.
+  return tMin > 0.02 && tMax < 0.95 && tMax - tMin > 0.02;
+}
+
+function segmentIntersectsCircle(x0, z0, x1, z1, col) {
+  const dx = x1 - x0;
+  const dz = z1 - z0;
+  const lenSq = dx * dx + dz * dz;
+  if (lenSq < 1e-10) return false;
+  const fx = x0 - col.cx;
+  const fz = z0 - col.cz;
+  const r = Math.max(0.01, (Number(col.radius) || 0.25) - 0.01);
+  const b = 2 * (fx * dx + fz * dz);
+  const c = fx * fx + fz * fz - r * r;
+  const disc = b * b - 4 * lenSq * c;
+  if (disc <= 0) return false;
+  const sqrtDisc = Math.sqrt(disc);
+  const inv2a = 0.5 / lenSq;
+  const tMin = (-b - sqrtDisc) * inv2a;
+  const tMax = (-b + sqrtDisc) * inv2a;
+  return tMin > 0.02 && tMax < 0.95 && tMax - tMin > 0.02;
+}
+
+/**
+ * Checks whether the straight 2D line segment from `(x0, z0)` to `(x1, z1)` is
+ * free of unrelated enabled solid prop/hazard colliders in `propColliders`.
+ * Skips colliders owned by `ignoreOwnerId` and low step-over `traversable` obstacles.
+ */
+export function hasUnobstructedPropLineOfSight(
+  x0,
+  z0,
+  x1,
+  z1,
+  propColliders,
+  options = null
+) {
+  if (!propColliders) {
+    return true;
+  }
+  const hasBuckets =
+    Array.isArray(propColliders.buckets) &&
+    propColliders.rows > 0 &&
+    propColliders.cols > 0;
+  const overflow = Array.isArray(propColliders.overflow)
+    ? propColliders.overflow
+    : [];
+  if (!hasBuckets && overflow.length === 0) {
+    return true;
+  }
+  if (
+    !Number.isFinite(x0) ||
+    !Number.isFinite(z0) ||
+    !Number.isFinite(x1) ||
+    !Number.isFinite(z1)
+  ) {
+    return false;
+  }
+
+  const dx = x1 - x0;
+  const dz = z1 - z0;
+  if (dx * dx + dz * dz < 1e-10) {
+    return true;
+  }
+
+  const ignoreOwnerId = options?.ignoreOwnerId ?? null;
+  const includeEnemyOnly = Boolean(options?.includeEnemyOnly);
+  const visionOnly = Boolean(options?.visionOnly);
+  const minVisionHeight = Number.isFinite(options?.minVisionHeight)
+    ? options.minVisionHeight
+    : VISION_OCCLUSION_MIN_HEIGHT;
+  const minX = x0 < x1 ? x0 : x1;
+  const maxX = x0 > x1 ? x0 : x1;
+  const minZ = z0 < z1 ? z0 : z1;
+  const maxZ = z0 > z1 ? z0 : z1;
+  const stamp = (propColliders.visitSeq = (propColliders.visitSeq || 0) + 1);
+
+  const blocksSegment = (col) => {
+    if (!col || col.enabled === false || col.traversable) return false;
+    if (col.enemyOnly && !includeEnemyOnly) return false;
+    if (visionOnly && !doesColliderBlockVision(col, minVisionHeight)) {
+      return false;
+    }
+    if (
+      ignoreOwnerId &&
+      (col.ownerId === ignoreOwnerId ||
+        col.propId === ignoreOwnerId ||
+        col.spotId === ignoreOwnerId)
+    ) {
+      return false;
+    }
+    if (
+      maxX < col.minX ||
+      minX > col.maxX ||
+      maxZ < col.minZ ||
+      minZ > col.maxZ
+    ) {
+      return false;
+    }
+    const isCircle =
+      col.shape === COLLIDER_KIND_CIRCLE || col.kind === COLLIDER_KIND_CIRCLE;
+    if (isCircle) {
+      return segmentIntersectsCircle(x0, z0, x1, z1, col);
+    }
+    return segmentIntersectsOBB(x0, z0, x1, z1, col);
+  };
+
+  if (hasBuckets) {
+    const minCol = clamp(
+      Math.floor((minX - propColliders.originX) / CELL_SIZE),
+      0,
+      propColliders.cols - 1
+    );
+    const maxCol = clamp(
+      Math.floor((maxX - propColliders.originX) / CELL_SIZE),
+      0,
+      propColliders.cols - 1
+    );
+    const minRow = clamp(
+      Math.floor((minZ - propColliders.originZ) / CELL_SIZE),
+      0,
+      propColliders.rows - 1
+    );
+    const maxRow = clamp(
+      Math.floor((maxZ - propColliders.originZ) / CELL_SIZE),
+      0,
+      propColliders.rows - 1
+    );
+
+    const { cols, buckets } = propColliders;
+    for (let r = minRow; r <= maxRow; r += 1) {
+      const rowOffset = r * cols;
+      for (let c = minCol; c <= maxCol; c += 1) {
+        const bucket = buckets[rowOffset + c];
+        if (!bucket || bucket.length === 0) continue;
+        for (let i = 0; i < bucket.length; i += 1) {
+          const col = bucket[i];
+          if (!col || col._visitStamp === stamp) continue;
+          col._visitStamp = stamp;
+          if (blocksSegment(col)) {
+            return false;
+          }
+        }
+      }
+    }
+  }
+
+  for (let i = 0; i < overflow.length; i += 1) {
+    const col = overflow[i];
+    if (!col || col._visitStamp === stamp) continue;
+    col._visitStamp = stamp;
+    if (blocksSegment(col)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/**
+ * Checks whether eye-level visual line-of-sight from `(x0, z0)` to `(x1, z1)` is
+ * unobstructed by solid tall props/enclosures in `propColliders`.
+ * Low props (crates, desks, chairs, barrels, toolboxes, traversable debris) and
+ * open-frame racks do not block vision, keeping melee and vision rules separate.
+ */
+export function hasUnobstructedPropVisionLineOfSight(
+  x0,
+  z0,
+  x1,
+  z1,
+  propColliders,
+  options = null
+) {
+  if (!propColliders) return true;
+  return hasUnobstructedPropLineOfSight(x0, z0, x1, z1, propColliders, {
+    ...(options || {}),
+    visionOnly: true,
+  });
+}

@@ -139,7 +139,15 @@ export class HidingInteractionCoordinator {
       return { handled: false, action: null, reason: 'unsupported_spot_type' };
     }
 
-    return ctrl.startEntry(spot, options);
+    const spottedEntering =
+      options?.spottedEntering !== undefined
+        ? Boolean(options.spottedEntering)
+        : Boolean(this.bridge._wasPlayerSpottedEnteringHiding?.(spot));
+
+    return ctrl.startEntry(spot, {
+      ...options,
+      spottedEntering,
+    });
   }
 
   startExit(options = {}) {

@@ -12,6 +12,7 @@ import {
   createHidingSpotRecord,
 } from '../mechanics/hidingSpotModel';
 import { hasLineOfSightInMaze } from '../world/gridCollision';
+import { resolveColliderHeight } from '../world/propCollision';
 import {
   DEFAULT_RENDER_QUALITY_PRESET,
   normalizeQualityPreset,
@@ -209,6 +210,12 @@ export class HidingSpotAgent {
       ? Boolean(this.isOccupied || this._colliderSuppressed)
       : false;
 
+    const height = resolveColliderHeight(
+      this.collisionMetadata.propType,
+      colSpec.height,
+      1
+    );
+
     return [
       {
         id: this.collisionMetadata.id,
@@ -228,6 +235,7 @@ export class HidingSpotAgent {
         localHalfW: this.collisionMetadata.localHalfW,
         localHalfD: this.collisionMetadata.localHalfD,
         yaw: this.wallYaw,
+        height,
         enabled,
         enemyOnly,
         blocksVision: Boolean(colSpec.blocksVision),
@@ -1032,6 +1040,28 @@ export class HidingSpotAgent {
       spottedEntering: this.spottedEntering,
       subtitle: enterSubtitle,
     };
+  }
+
+  markCompromised({ spottedEntering = false } = {}) {
+    if (this.isDisposed || !this.isOccupied) {
+      return false;
+    }
+    const prevWarning = this.warning;
+    this.compromised = true;
+    if (spottedEntering) {
+      this.spottedEntering = true;
+    }
+    this.exposure = 1.0;
+    this.warning = true;
+    this._syncRuntimeSnapshot();
+    this._pushVisualState();
+    if (!prevWarning) {
+      this._emitAudioEvent('warning', {
+        subtitle: this.config?.subtitles?.warning || null,
+        soundRange: 3.2,
+      });
+    }
+    return true;
   }
 
   exit({ forced = false, cooldownSec = 0.35 } = {}) {

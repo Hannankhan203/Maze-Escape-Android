@@ -284,8 +284,17 @@ export class HidingControllerEngineBridge {
   }
 
   get enemyManager() {
-    // P08 scope: no EnemyManager on Android yet
     return this.session?.enemyManager || null;
+  }
+
+  get _activeEffects() {
+    return this.session?._gameplayState?.activeEffects || null;
+  }
+
+  get health() {
+    return Number.isFinite(this.session?._gameplayState?.health)
+      ? this.session._gameplayState.health
+      : 100;
   }
 
   get isGameOver() {
@@ -404,7 +413,6 @@ export class HidingControllerEngineBridge {
   }
 
   _tryHandleHidingDenial(spot, options = {}) {
-    void options;
     if (!spot || spot.isDisposed) {
       return { handled: false, action: null, reason: 'invalid_spot' };
     }
@@ -417,6 +425,12 @@ export class HidingControllerEngineBridge {
           action: null,
           reason: typeof blocked === 'string' ? blocked : blocked.reason || 'blocked',
         };
+      }
+    }
+    if (typeof this.session?._tryHandleHidingDenial === 'function') {
+      const sessionDenial = this.session._tryHandleHidingDenial(spot, options);
+      if (sessionDenial) {
+        return sessionDenial;
       }
     }
     if (mgr && typeof mgr._entryValidator === 'function' && !options?.bypassThreatValidation) {
@@ -440,17 +454,31 @@ export class HidingControllerEngineBridge {
     return null;
   }
 
-  _wasPlayerSpottedEnteringHiding() {
-    // Reserved for P08 enemy sight integration
+  _wasPlayerSpottedEnteringHiding(targetSpot = null) {
+    const resolvedSpot =
+      targetSpot ||
+      this._coordinator?.getActiveSpot?.() ||
+      this.hidingSpotManager?.getActiveSpot?.() ||
+      null;
+    if (typeof this.session?._wasPlayerSpottedEnteringHiding === 'function') {
+      return Boolean(this.session._wasPlayerSpottedEnteringHiding(resolvedSpot));
+    }
     return false;
   }
 
-  _notifyEnemiesOnHidingExit() {
-    // Reserved for P08 enemy alert integration
+  _notifyEnemiesOnHidingExit(spot = null, options = {}) {
+    const resolvedSpot =
+      spot ||
+      this._coordinator?.getActiveSpot?.() ||
+      this.hidingSpotManager?.getActiveSpot?.() ||
+      null;
+    if (typeof this.session?._notifyEnemiesOnHidingExit === 'function') {
+      this.session._notifyEnemiesOnHidingExit(resolvedSpot, options);
+    }
   }
 
-  emitSound() {
-    // Reserved for P08 enemy hearing integration
+  emitSound(position = null, range = 5.5, duration = 0.6, meta = null) {
+    return this.session?.emitSound?.(position, range, duration, meta) || null;
   }
 
   /**

@@ -2567,6 +2567,46 @@ export default function GameplayScreen({
     [playHidingAudioEvent]
   );
 
+  const handlePlayerDamage = useCallback(
+    (payload) => {
+      if (!payload || hasWonRef.current || isGameOverRef.current) return;
+      const damage = Math.max(0, Number(payload.damage) || 0);
+      if (damage <= 0) return;
+
+      const action = {
+        type: 'DAMAGE_PLAYER',
+        damage,
+        enemyId: payload.enemyId || null,
+      };
+      const current = flushPendingAbilityTick();
+      const nextProgress = gameReducer(current, action);
+      dispatchProgress(action);
+      if (nextProgress !== current) {
+        sessionProgressRef.current = nextProgress;
+        if (nextProgress.lastEvent?.type === 'warding_charm_absorbed') {
+          playCueWithSubtitle('warding_charm');
+          triggerAbilityHaptic(touchHapticsEnabled);
+          if (nextProgress.lastEvent?.message) {
+            pushToast(
+              nextProgress.lastEvent.message,
+              'info',
+              2400,
+              'warding_charm_absorbed'
+            );
+          }
+        } else {
+          triggerRejectedHaptic(touchHapticsEnabled);
+        }
+      }
+    },
+    [
+      flushPendingAbilityTick,
+      playCueWithSubtitle,
+      pushToast,
+      touchHapticsEnabled,
+    ]
+  );
+
   const handlePlayerCellChange = useCallback((cell) => {
     if (!cell || !Number.isInteger(cell.row) || !Number.isInteger(cell.col)) {
       return;
@@ -4123,6 +4163,7 @@ export default function GameplayScreen({
           onElevatorAudioEvent={handleElevatorAudioEvent}
           onFurnitureCue={handleFurnitureCue}
           onHidingAudioEvent={handleHidingAudioEvent}
+          onPlayerDamage={handlePlayerDamage}
           onMazeSwapped={handleMazeSwapped}
           onReady={handleViewportReady}
           onContextLost={handleViewportContextLost}

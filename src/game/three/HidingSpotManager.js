@@ -437,6 +437,7 @@ export class HidingSpotManager {
             enabled: Boolean(spec.enabled),
             enemyOnly: Boolean(spec.enemyOnly),
             blocksVision: Boolean(spec.blocksVision),
+            height: Number.isFinite(spec.height) ? spec.height : undefined,
           });
           if (res) changed = true;
         }
@@ -572,6 +573,13 @@ export class HidingSpotManager {
     });
   }
 
+  markSpotCompromised(spotId = null, options = {}) {
+    if (this.isDisposed) return false;
+    const spot = spotId ? this.spots.get(spotId) : this.getActiveSpot();
+    if (!spot || !spot.isOccupied) return false;
+    return spot.markCompromised(options);
+  }
+
   getEnemyPerceptionContext(flashlightActive = false) {
     const active = this.getActiveSpot();
     if (!active || !active.isOccupied) {
@@ -591,6 +599,15 @@ export class HidingSpotManager {
       noiseDamping: status.noiseDamping,
       closeDiscoveryRadius: status.closeDiscoveryRadius,
       verticalElevation: status.verticalElevation || 0,
+      warning: Boolean(status.warning),
+      hidePlayerMesh: Boolean(active.config?.hidePlayerMesh),
+      blocksVision: Boolean(active.staticConfig?.capabilities?.blocksVision),
+      openProgress: Number.isFinite(active._openProgress)
+        ? active._openProgress
+        : 0,
+      worldPos: active.worldPos ? { ...active.worldPos } : null,
+      entryAnchor: active.entryAnchor ? { ...active.entryAnchor } : null,
+      interiorAnchor: active.interiorAnchor ? { ...active.interiorAnchor } : null,
     };
   }
 
@@ -660,6 +677,8 @@ export class HidingSpotManager {
       this.rootGroup.parent.remove(this.rootGroup);
     }
     this._onAudioEvent = null;
+    this._entryBlocker = null;
+    this._entryValidator = null;
     this.scene = null;
     this.maze = null;
     return true;
