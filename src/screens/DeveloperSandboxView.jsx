@@ -2,7 +2,6 @@ import React, { useCallback, useMemo, useState } from 'react';
 import {
   Pressable,
   ScrollView,
-  Share,
   StyleSheet,
   Text,
   TextInput,
@@ -25,10 +24,7 @@ import {
   SANDBOX_PRESETS,
   applySandboxPreset,
   createDefaultSandboxConfig,
-  exportSandboxConfigJson,
   getSandboxConfigSummary,
-  getSandboxExportFilename,
-  importSandboxConfigJson,
   resetSandboxConfig,
   setSandboxAllowFallback,
   setSandboxSeed,
@@ -119,7 +115,6 @@ function resolveInitialTab(candidate) {
  * navigation architecture:
  *  - Deterministic seed control + Randomize / Auto modes
  *  - 11 Testing Presets (with replacement confirmation for custom edits)
- *  - JSON Import / Export + Share workflow with strict schema validation
  *  - Category views for Enemies, Hiding Spots (including isolated launch),
  *    Collectibles, Environmental Objects & Interactive Elements, Player & Controls
  *    (read-only mirror + Settings deep-link), and accurate Hazards unsupported notice
@@ -154,10 +149,6 @@ export default function DeveloperSandboxView({
 
   const [isPresetsModalOpen, setIsPresetsModalOpen] = useState(false);
   const [pendingPreset, setPendingPreset] = useState(null);
-  const [isJsonModalOpen, setIsJsonModalOpen] = useState(false);
-  const [jsonText, setJsonText] = useState('');
-  const [jsonFeedback, setJsonFeedback] = useState(null);
-  const [pendingImport, setPendingImport] = useState(null);
   const [isResetModalOpen, setIsResetModalOpen] = useState(false);
 
   const effectiveSourceConfig = sandboxConfig || internalConfig;
@@ -318,120 +309,6 @@ export default function DeveloperSandboxView({
     commitConfigResult(result);
   }, [isBusy, normalizedConfig, commitConfigResult]);
 
-  const handleOpenJsonModal = useCallback(() => {
-    setJsonText(exportSandboxConfigJson(normalizedConfig));
-    setPendingImport(null);
-    setJsonFeedback(null);
-    setIsJsonModalOpen(true);
-  }, [normalizedConfig]);
-
-  const handleCloseJsonModal = useCallback(() => {
-    setPendingImport(null);
-    setJsonFeedback(null);
-    setIsJsonModalOpen(false);
-  }, []);
-
-  const handleRefreshExportJson = useCallback(() => {
-    setJsonText(exportSandboxConfigJson(normalizedConfig));
-    setPendingImport(null);
-    setJsonFeedback({
-      type: 'success',
-      messages: ['Exported current Sandbox configuration to JSON preview.'],
-    });
-  }, [normalizedConfig]);
-
-  const handleShareJson = useCallback(async () => {
-    const payload = exportSandboxConfigJson(normalizedConfig);
-    const filename = getSandboxExportFilename(normalizedConfig);
-    setJsonText(payload);
-    try {
-      await Share.share({
-        message: payload,
-        title: filename,
-      });
-      setJsonFeedback({
-        type: 'success',
-        messages: [`Opened system share sheet for "${filename}".`],
-      });
-    } catch {
-      setJsonFeedback({
-        type: 'info',
-        messages: [
-          'System share was cancelled or unavailable. You can select and copy the JSON payload directly below.',
-        ],
-      });
-    }
-  }, [normalizedConfig]);
-
-  const handleValidateJsonImport = useCallback(() => {
-    const result = importSandboxConfigJson(jsonText, normalizedConfig);
-    if (!result.success) {
-      setPendingImport(null);
-      setJsonFeedback({
-        type: 'error',
-        messages:
-          result.errors?.length > 0
-            ? result.errors
-            : [result.error || 'Invalid Sandbox JSON configuration.'],
-      });
-      return;
-    }
-
-    const incomingSummary = getSandboxConfigSummary(result.config);
-    setPendingImport({
-      config: result.config,
-      summary: incomingSummary,
-      warnings: Array.isArray(result.warnings) ? result.warnings : [],
-      notices: Array.isArray(result.notices) ? result.notices : [],
-    });
-    setJsonFeedback({
-      type: 'info',
-      messages: [
-        'JSON schema validated. Review the summary below and confirm to replace the active configuration.',
-      ],
-    });
-  }, [jsonText, normalizedConfig]);
-
-  const handleConfirmJsonImport = useCallback(() => {
-    if (!pendingImport?.config) return;
-    const postCheck = validateSandboxConfig(pendingImport.config);
-    if (!postCheck.valid) {
-      setPendingImport(null);
-      setJsonFeedback({
-        type: 'error',
-        messages: postCheck.errors,
-      });
-      return;
-    }
-
-    setSeedDraft(null);
-    setSeedValidationError(null);
-    setPendingImport(null);
-    setIsJsonModalOpen(false);
-    commitConfigResult(
-      {
-        config: postCheck.config,
-        notices: [
-          `Imported Sandbox configuration (${
-            postCheck.config.seed
-              ? `Seed: ${postCheck.config.seed}`
-              : 'Seed: Auto'
-          }).`,
-          ...(pendingImport.notices || []),
-        ],
-      },
-      pendingImport.warnings || []
-    );
-  }, [pendingImport, commitConfigResult]);
-
-  const handleCancelJsonImport = useCallback(() => {
-    setPendingImport(null);
-    setJsonFeedback({
-      type: 'info',
-      messages: ['Import cancelled; active Sandbox configuration was preserved.'],
-    });
-  }, []);
-
   const handleConfirmReset = useCallback(() => {
     setIsResetModalOpen(false);
     setSeedDraft(null);
@@ -556,15 +433,6 @@ export default function DeveloperSandboxView({
                 testID="sandbox-open-presets-btn"
               >
                 {`Preset: ${activePresetMeta.label}`}
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={isBusy}
-                onPress={handleOpenJsonModal}
-                testID="sandbox-open-json-btn"
-              >
-                Import / Export JSON
               </Button>
               <Button
                 variant="danger"
@@ -1160,143 +1028,6 @@ export default function DeveloperSandboxView({
             })}
           </View>
         )}
-      </Modal>
-
-      {/* JSON Import / Export Modal */}
-      <Modal
-        visible={visible && isJsonModalOpen}
-        onClose={handleCloseJsonModal}
-        title="IMPORT / EXPORT JSON"
-        subtitle={`Schema v${normalizedConfig.version} · Portable Sandbox Configuration`}
-        size="lg"
-        testID="sandbox-json-modal"
-      >
-        <View style={styles.jsonModalBody}>
-          <View style={styles.jsonActionRow}>
-            <Button
-              variant="secondary"
-              size="sm"
-              onPress={handleRefreshExportJson}
-              testID="sandbox-json-export-btn"
-            >
-              Export Current
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              onPress={handleShareJson}
-              testID="sandbox-json-share-btn"
-            >
-              Share / Save JSON
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              onPress={handleValidateJsonImport}
-              testID="sandbox-json-import-btn"
-            >
-              Validate &amp; Import
-            </Button>
-          </View>
-
-          <Text style={styles.jsonInputLabel}>
-            Copy exported JSON or paste a valid Schema v1 payload below:
-          </Text>
-          <TextInput
-            value={jsonText}
-            onChangeText={(text) => {
-              setJsonText(text);
-              if (pendingImport) {
-                setPendingImport(null);
-              }
-            }}
-            multiline
-            selectTextOnFocus
-            autoCapitalize="none"
-            autoCorrect={false}
-            textAlignVertical="top"
-            placeholder="Paste Sandbox JSON configuration here..."
-            placeholderTextColor={COLORS.textPlaceholder}
-            accessibilityLabel="Sandbox Configuration JSON"
-            testID="sandbox-json-input"
-            style={styles.jsonTextInput}
-          />
-
-          {pendingImport ? (
-            <View
-              style={styles.confirmBox}
-              testID="sandbox-json-import-confirm"
-            >
-              <Text style={styles.confirmTitle}>
-                Replace Active Sandbox Configuration?
-              </Text>
-              <Text style={styles.confirmCopy}>
-                Seed:{' '}
-                {pendingImport.config.seed
-                  ? `Locked (${pendingImport.config.seed})`
-                  : 'Auto'}{' '}
-                · Enabled: {pendingImport.summary.totalEnabled}/
-                {pendingImport.summary.totalItems} · Explicit Spawns:{' '}
-                {pendingImport.summary.totalConfiguredSpawnCount} · Exit Gate:{' '}
-                {pendingImport.summary.objectivesEnabled
-                  ? 'Keycard Locked'
-                  : 'Unlocked'}
-              </Text>
-              {pendingImport.warnings.length > 0 ? (
-                <Text style={styles.calloutWarningText}>
-                  {pendingImport.warnings.join(' ')}
-                </Text>
-              ) : null}
-              <View style={styles.confirmActions}>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onPress={handleCancelJsonImport}
-                  testID="sandbox-json-cancel-confirm-btn"
-                >
-                  Cancel
-                </Button>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  onPress={handleConfirmJsonImport}
-                  testID="sandbox-json-apply-confirm-btn"
-                >
-                  Confirm &amp; Apply
-                </Button>
-              </View>
-            </View>
-          ) : null}
-
-          {jsonFeedback ? (
-            <View
-              style={[
-                styles.callout,
-                jsonFeedback.type === 'error'
-                  ? styles.calloutError
-                  : jsonFeedback.type === 'success'
-                    ? styles.calloutInfo
-                    : styles.calloutWarning,
-              ]}
-              testID="sandbox-json-feedback"
-            >
-              {jsonFeedback.messages.map((msg, idx) => (
-                <Text
-                  key={`json-fb-${idx}`}
-                  style={
-                    jsonFeedback.type === 'error'
-                      ? styles.calloutErrorText
-                      : jsonFeedback.type === 'success'
-                        ? styles.calloutInfoText
-                        : styles.calloutWarningText
-                  }
-                >
-                  {msg}
-                </Text>
-              ))}
-            </View>
-          ) : null}
-        </View>
       </Modal>
 
       {/* Reset Configuration Confirmation Modal */}
@@ -1951,34 +1682,6 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
     gap: SPACING[2],
     marginTop: 4,
-  },
-  jsonModalBody: {
-    gap: SPACING[3],
-  },
-  jsonActionRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: SPACING[2],
-  },
-  jsonInputLabel: {
-    fontFamily: FONT_FAMILIES.mono.regular,
-    fontSize: 11.5,
-    color: COLORS.textSecondary,
-    includeFontPadding: false,
-  },
-  jsonTextInput: {
-    minHeight: 180,
-    maxHeight: 280,
-    padding: SPACING[3],
-    borderRadius: RADII.sm,
-    borderWidth: 1,
-    borderColor: COLORS.borderStone,
-    backgroundColor: COLORS.bgChamber,
-    fontFamily: FONT_FAMILIES.mono.regular,
-    fontSize: 11.5,
-    lineHeight: 16,
-    color: COLORS.textPrimary,
   },
   resetModalFooter: {
     width: '100%',
