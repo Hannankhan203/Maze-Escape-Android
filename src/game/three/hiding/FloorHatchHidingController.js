@@ -1824,7 +1824,7 @@ export class FloorHatchHidingController {
       if (this._phaseElapsed >= this._phaseDuration) {
         this._finishExitSequence();
       }
-      return this._setUpdateResult(true);
+      return this._setUpdateResult(this.isActive());
     }
 
     return this._setUpdateResult(false);

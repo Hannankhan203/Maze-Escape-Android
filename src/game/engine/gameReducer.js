@@ -230,6 +230,11 @@ export function createReplayLevelAction(state, options = {}) {
     ...(options?.guardRunId && Number.isInteger(state?.runId)
       ? { expectedRunId: state.runId }
       : {}),
+    ...(options?.maze && typeof options.maze === 'object'
+      ? { maze: options.maze }
+      : {}),
+    ...(options?.seed !== undefined ? { seed: options.seed } : {}),
+    ...(options?.baseSeed !== undefined ? { baseSeed: options.baseSeed } : {}),
     ...(options?.objectivesEnabled !== undefined
       ? { objectivesEnabled: options.objectivesEnabled !== false }
       : {}),
@@ -782,9 +787,30 @@ function applyReplayLevelTransition(state, action = {}, options = {}) {
     ? resolvePreservedFlareState(state, action)
     : resolveInitialFlareState(action);
 
+  const nextMaze =
+    action?.maze &&
+    typeof action.maze === 'object' &&
+    Array.isArray(action.maze.grid)
+      ? action.maze
+      : state.maze;
+  const nextSeed =
+    action?.seed !== undefined
+      ? action.seed
+      : nextMaze?.seed !== undefined
+        ? nextMaze.seed
+        : state.seed;
+  const nextBaseSeed =
+    action?.baseSeed !== undefined
+      ? action.baseSeed
+      : nextMaze?.baseSeed !== undefined
+        ? nextMaze.baseSeed
+        : state.baseSeed !== undefined
+          ? state.baseSeed
+          : nextSeed;
+
   return buildStateFromMaze(
-    state.maze,
-    state.seed,
+    nextMaze,
+    nextSeed,
     (state.eventCounter || 0) + 1,
     {
       currentLevel,
@@ -793,7 +819,7 @@ function applyReplayLevelTransition(state, action = {}, options = {}) {
         currentLevel,
         Number(state.highestLevelReached) || currentLevel
       ),
-      baseSeed: state.baseSeed !== undefined ? state.baseSeed : state.seed,
+      baseSeed: nextBaseSeed,
       objectivesEnabled:
         action?.objectivesEnabled !== undefined
           ? action.objectivesEnabled !== false
@@ -810,7 +836,7 @@ function applyReplayLevelTransition(state, action = {}, options = {}) {
       isSandbox: Boolean(state.isSandbox),
       gameMode: state.isSandbox ? GAME_MODES.SANDBOX : GAME_MODES.STANDARD,
       sandboxConfig: state.isSandbox
-        ? (state.sandboxConfig ?? state.maze?.sandboxConfig ?? null)
+        ? (state.sandboxConfig ?? nextMaze?.sandboxConfig ?? null)
         : null,
       sandboxPayload: state.isSandbox ? (state.sandboxPayload ?? null) : null,
     }

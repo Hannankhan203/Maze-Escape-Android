@@ -1665,7 +1665,9 @@ export class NativeSceneSession {
 
   _isMovementLocked() {
     return Boolean(
-      this.isSequenceProtected() ||
+      this._isGameOver ||
+        this._hasWon ||
+        this.isSequenceProtected() ||
         this._hidingCoordinator?.isBlockingMovement?.() ||
         (this._hidingInteraction?.active &&
           this._hidingInteraction.lockMovement) ||
@@ -7276,7 +7278,9 @@ export class NativeSceneSession {
       } else {
         const input = this._readEffectiveMovementInput();
         const basis = this.cameraRig.getMovementBasis(this._movementBasisScratch);
-        this._playerUpdateOptionsScratch.movementLocked = this._isMovementLocked();
+        const movementLocked = this._isMovementLocked();
+        this.playerController?.setMovementLocked?.(movementLocked);
+        this._playerUpdateOptionsScratch.movementLocked = movementLocked;
         this.playerController?.setIgnorePropColliders?.(false);
         moveResult = this.playerController.update(
           dt,
