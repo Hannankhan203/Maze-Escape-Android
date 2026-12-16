@@ -67,6 +67,11 @@ function smoothstep01(t) {
   return c * c * (3 - 2 * c);
 }
 
+function snapOut01(t, power = 2.2) {
+  const c = clampUnit(t);
+  return 1 - Math.pow(1 - c, power);
+}
+
 function createEmptyPose() {
   return {
     uYOffset: 0,
@@ -177,55 +182,896 @@ const ARCHETYPE_REST_ATTACK_POSES = {
   }),
 };
 
-function makeVariation(id, enemyType, { windup, strike, follow }) {
+function buildVariation(id, enemyType, label, cfg) {
   const rest = ARCHETYPE_REST_ATTACK_POSES[enemyType] || ARCHETYPE_REST_ATTACK_POSES[ENEMY_TYPES.WRAITH];
   return Object.freeze({
     id,
     enemyType,
-    windup: buildPose(rest, windup),
-    strike: buildPose(rest, strike),
-    follow: buildPose(rest, follow),
+    label,
+    windupRatio: cfg.windupRatio ?? 0.54,
+    followRatio: cfg.followRatio ?? 0.3,
+    strikePower: cfg.strikePower ?? 2.35,
+    poses: Object.freeze({
+      windup: buildPose(rest, cfg.windup),
+      impact: buildPose(rest, cfg.impact),
+      follow: buildPose(rest, cfg.follow),
+      recover: buildPose(rest, cfg.recover || null),
+    }),
   });
 }
 
 export const ENEMY_ATTACK_VARIATIONS = Object.freeze({
   [ENEMY_TYPES.WRAITH]: Object.freeze([
-    makeVariation('wraith_rake', ENEMY_TYPES.WRAITH, {
-      windup: { uYOffset: 0.05, uRx: 0.14, uRy: -0.28, rArmRx: -0.45, rArmRz: 0.55, rElbRx: 0.72, lArmRx: 0.42 },
-      strike: { uYOffset: -0.06, uRx: -0.42, uRy: 0.36, rArmRx: 1.48, rArmRz: -0.18, rElbRx: 0.18, rWrRx: 0.35, lArmRx: -0.15 },
-      follow: { uYOffset: -0.02, uRx: -0.22, uRy: 0.12, rArmRx: 0.85, rElbRx: 0.45 },
+    buildVariation('wraith_dual_rising_strike', ENEMY_TYPES.WRAITH, 'Dual-Hand Rising Strike', {
+      windupRatio: 0.54,
+      followRatio: 0.32,
+      strikePower: 2.1,
+      windup: {
+        uYOffset: -0.035,
+        uRx: 0.05,
+        uRz: -0.04,
+        lowerRobeRx: -0.04,
+        nRx: 0.02,
+        hRx: 0.12,
+        hRz: 0.16,
+        lArmRx: -0.58,
+        lArmRz: -0.34,
+        rArmRx: -0.64,
+        rArmRz: 0.34,
+        lElbRx: 1.02,
+        rElbRx: 1.08,
+        lWrRx: -0.28,
+        lWrRz: -0.1,
+        rWrRx: -0.3,
+        rWrRz: 0.1,
+        lLegRx: -0.08,
+        rLegRx: -0.1,
+      },
+      impact: {
+        uYOffset: 0.065,
+        uRx: -0.34,
+        uRz: 0.04,
+        lowerRobeRx: -0.26,
+        nRx: -0.24,
+        hRx: 0.22,
+        hRz: -0.12,
+        lArmRx: 1.46,
+        lArmRz: 0.1,
+        rArmRx: 1.54,
+        rArmRz: -0.1,
+        lElbRx: 0.22,
+        rElbRx: 0.2,
+        lWrRx: 0.42,
+        lWrRz: 0.12,
+        rWrRx: 0.44,
+        rWrRz: -0.12,
+        lLegRx: -0.34,
+        rLegRx: -0.3,
+      },
+      follow: {
+        uYOffset: 0.095,
+        uRx: -0.24,
+        lowerRobeRx: -0.2,
+        nRx: -0.18,
+        hRx: 0.16,
+        hRz: -0.06,
+        lArmRx: 1.88,
+        lArmRz: -0.16,
+        rArmRx: 1.94,
+        rArmRz: 0.16,
+        lElbRx: 0.34,
+        rElbRx: 0.32,
+        lWrRx: 0.22,
+        rWrRx: 0.24,
+        lLegRx: -0.24,
+        rLegRx: -0.22,
+      },
     }),
-    makeVariation('wraith_twin_pounce', ENEMY_TYPES.WRAITH, {
-      windup: { uYOffset: 0.08, uRx: 0.16, lArmRx: -0.42, lArmRz: -0.48, rArmRx: -0.42, rArmRz: 0.48, lElbRx: 0.8, rElbRx: 0.8 },
-      strike: { uYOffset: -0.08, uRx: -0.48, lArmRx: 1.52, lArmRz: 0.14, rArmRx: 1.52, rArmRz: -0.14, lElbRx: 0.15, rElbRx: 0.15 },
-      follow: { uYOffset: -0.03, uRx: -0.24, lArmRx: 0.75, rArmRx: 0.75 },
+    buildVariation('wraith_single_hand_slash', ENEMY_TYPES.WRAITH, 'Single-Hand Slash', {
+      windupRatio: 0.5,
+      followRatio: 0.3,
+      strikePower: 2.5,
+      windup: {
+        uYOffset: 0.025,
+        uRx: -0.12,
+        uRy: -0.46,
+        uRz: -0.12,
+        lowerRobeRx: -0.12,
+        lowerRobeRz: -0.12,
+        nRx: -0.06,
+        nRy: 0.22,
+        hRx: 0.1,
+        hRy: 0.2,
+        hRz: 0.14,
+        lArmRx: -0.36,
+        lArmRz: -0.26,
+        rArmRx: 0.94,
+        rArmRy: 0.56,
+        rArmRz: 0.92,
+        lElbRx: 0.84,
+        rElbRx: 0.44,
+        lWrRx: -0.22,
+        rWrRx: 0.18,
+        rWrRy: 0.35,
+        lLegRx: -0.18,
+        rLegRx: -0.12,
+      },
+      impact: {
+        uYOffset: 0.01,
+        uRx: -0.32,
+        uRy: 0.32,
+        uRz: 0.1,
+        lowerRobeRx: -0.22,
+        lowerRobeRz: 0.14,
+        nRx: -0.18,
+        nRy: -0.16,
+        hRx: 0.18,
+        hRy: -0.14,
+        hRz: -0.16,
+        lArmRx: -0.44,
+        lArmRz: -0.32,
+        rArmRx: 1.44,
+        rArmRy: 0.64,
+        rArmRz: -0.14,
+        lElbRx: 0.72,
+        rElbRx: 0.14,
+        rElbRy: 0.25,
+        lWrRx: -0.18,
+        rWrRx: 0.36,
+        rWrRy: 0.45,
+        rWrRz: -0.22,
+        lLegRx: -0.28,
+        rLegRx: -0.34,
+      },
+      follow: {
+        uYOffset: -0.015,
+        uRx: -0.26,
+        uRy: 0.56,
+        uRz: 0.14,
+        lowerRobeRx: -0.18,
+        lowerRobeRz: 0.18,
+        nRx: -0.16,
+        nRy: -0.28,
+        hRx: 0.14,
+        hRy: -0.22,
+        hRz: -0.12,
+        lArmRx: -0.32,
+        lArmRz: -0.24,
+        rArmRx: 1.12,
+        rArmRy: 0.48,
+        rArmRz: -0.78,
+        lElbRx: 0.62,
+        rElbRx: 0.24,
+        rWrRx: 0.2,
+        rWrRz: -0.28,
+        lLegRx: -0.2,
+        rLegRx: -0.24,
+      },
+    }),
+    buildVariation('wraith_overhead_strike', ENEMY_TYPES.WRAITH, 'Overhead Strike', {
+      windupRatio: 0.56,
+      followRatio: 0.3,
+      strikePower: 2.35,
+      windup: {
+        uYOffset: 0.055,
+        uRx: 0.12,
+        uRz: 0.02,
+        lowerRobeRx: 0.04,
+        nRx: 0.06,
+        hRx: -0.06,
+        hRz: -0.1,
+        lArmRx: 2.08,
+        lArmRz: -0.22,
+        rArmRx: 2.12,
+        rArmRz: 0.22,
+        lElbRx: 0.72,
+        rElbRx: 0.74,
+        lWrRx: -0.26,
+        rWrRx: -0.26,
+        lLegRx: -0.02,
+        rLegRx: -0.04,
+      },
+      impact: {
+        uYOffset: -0.045,
+        uRx: -0.44,
+        uRz: 0,
+        lowerRobeRx: -0.32,
+        nRx: -0.26,
+        hRx: 0.26,
+        hRz: 0.08,
+        lArmRx: 0.66,
+        lArmRz: 0.06,
+        rArmRx: 0.68,
+        rArmRz: -0.06,
+        lElbRx: 0.2,
+        rElbRx: 0.2,
+        lWrRx: 0.44,
+        rWrRx: 0.44,
+        lLegRx: -0.36,
+        rLegRx: -0.32,
+      },
+      follow: {
+        uYOffset: -0.065,
+        uRx: -0.36,
+        lowerRobeRx: -0.26,
+        nRx: -0.22,
+        hRx: 0.2,
+        lArmRx: 0.18,
+        lArmRz: -0.08,
+        rArmRx: 0.2,
+        rArmRz: 0.08,
+        lElbRx: 0.3,
+        rElbRx: 0.3,
+        lWrRx: 0.3,
+        rWrRx: 0.3,
+        lLegRx: -0.26,
+        rLegRx: -0.24,
+      },
+    }),
+    buildVariation('wraith_reaching_lunge', ENEMY_TYPES.WRAITH, 'Reaching Lunge', {
+      windupRatio: 0.52,
+      followRatio: 0.28,
+      strikePower: 2.6,
+      windup: {
+        uYOffset: -0.06,
+        uRx: -0.22,
+        uRy: -0.36,
+        uRz: -0.06,
+        lowerRobeRx: -0.1,
+        nRx: -0.12,
+        nRy: 0.18,
+        hRx: 0.2,
+        hRy: 0.18,
+        lArmRx: 0.16,
+        lArmRz: -0.2,
+        rArmRx: -0.46,
+        rArmRz: 0.22,
+        lElbRx: 0.78,
+        rElbRx: 1.32,
+        lWrRx: -0.1,
+        rWrRx: -0.24,
+        lLegRx: -0.14,
+        rLegRx: -0.18,
+      },
+      impact: {
+        uYOffset: 0.02,
+        uRx: -0.5,
+        uRy: 0.42,
+        uRz: 0.08,
+        lowerRobeRx: -0.34,
+        nRx: -0.24,
+        nRy: -0.22,
+        hRx: 0.34,
+        hRy: -0.2,
+        hRz: -0.08,
+        lArmRx: -0.52,
+        lArmRz: -0.28,
+        rArmRx: 1.56,
+        rArmRz: -0.04,
+        lElbRx: 0.48,
+        rElbRx: 0.08,
+        lWrRx: -0.2,
+        rWrRx: 0.16,
+        lLegRx: -0.42,
+        rLegRx: -0.36,
+      },
+      follow: {
+        uYOffset: 0.03,
+        uRx: -0.38,
+        uRy: 0.26,
+        uRz: 0.04,
+        lowerRobeRx: -0.24,
+        nRx: -0.18,
+        nRy: -0.12,
+        hRx: 0.24,
+        hRy: -0.12,
+        lArmRx: -0.28,
+        lArmRz: -0.18,
+        rArmRx: 1.24,
+        rArmRz: 0.12,
+        lElbRx: 0.44,
+        rElbRx: 0.26,
+        rWrRx: 0.36,
+        lLegRx: -0.28,
+        rLegRx: -0.26,
+      },
     }),
   ]),
   [ENEMY_TYPES.PHANTOM]: Object.freeze([
-    makeVariation('phantom_cross_slash', ENEMY_TYPES.PHANTOM, {
-      windup: { uYOffset: -0.04, uRx: 0.12, uRy: 0.34, lArmRx: -0.35, lArmRz: -0.52, rArmRx: -0.42, rArmRz: 0.56, lElbRx: 0.7, rElbRx: 0.78 },
-      strike: { uYOffset: 0.03, uRx: -0.44, uRy: -0.32, lArmRx: 1.46, lArmRz: 0.24, rArmRx: 1.52, rArmRz: -0.24, lElbRx: 0.2, rElbRx: 0.2 },
-      follow: { uYOffset: 0.0, uRx: -0.25, uRy: -0.1, lArmRx: 0.72, rArmRx: 0.82 },
+    buildVariation('phantom_single_hand_rake', ENEMY_TYPES.PHANTOM, 'Single-Hand Rake', {
+      windupRatio: 0.52,
+      followRatio: 0.3,
+      strikePower: 2.35,
+      windup: {
+        uYOffset: -0.015,
+        uRx: -0.08,
+        uRy: 0.38,
+        uRz: 0.12,
+        nRx: -0.06,
+        nRy: -0.16,
+        nRz: 0.12,
+        hRx: 0.08,
+        hRy: -0.18,
+        hRz: -0.18,
+        lArmRx: -0.22,
+        lArmRy: -0.36,
+        lArmRz: -0.82,
+        rArmRx: 0.22,
+        rArmRz: 0.1,
+        lElbRx: 0.92,
+        rElbRx: 0.86,
+        lWrRx: -0.26,
+        rWrRx: 0.12,
+        lLegRx: 0.2,
+        rLegRx: -0.18,
+        lKneeRx: -0.32,
+        rKneeRx: -0.18,
+      },
+      impact: {
+        uYOffset: -0.032,
+        uRx: -0.36,
+        uRy: -0.36,
+        uRz: -0.16,
+        nRx: -0.22,
+        nRy: 0.18,
+        nRz: 0.04,
+        hRx: 0.22,
+        hRy: 0.16,
+        hRz: 0.12,
+        lArmRx: 1.38,
+        lArmRy: -0.3,
+        lArmRz: 0.18,
+        rArmRx: -0.18,
+        rArmRz: 0.2,
+        lElbRx: 0.2,
+        rElbRx: 0.74,
+        lWrRx: 0.42,
+        lWrRz: 0.18,
+        rWrRx: 0.05,
+        lLegRx: -0.12,
+        rLegRx: 0.22,
+        lKneeRx: -0.2,
+        rKneeRx: -0.34,
+      },
+      follow: {
+        uYOffset: -0.02,
+        uRx: -0.28,
+        uRy: -0.48,
+        uRz: -0.12,
+        nRx: -0.18,
+        nRy: 0.22,
+        hRx: 0.16,
+        hRy: 0.2,
+        lArmRx: 0.82,
+        lArmRy: -0.18,
+        lArmRz: 0.62,
+        rArmRx: 0.02,
+        rArmRz: 0.14,
+        lElbRx: 0.34,
+        rElbRx: 0.64,
+        lWrRx: 0.32,
+        lWrRz: 0.24,
+        lLegRx: -0.08,
+        rLegRx: 0.16,
+        lKneeRx: -0.18,
+        rKneeRx: -0.26,
+      },
     }),
-    makeVariation('phantom_frenzy_lunge', ENEMY_TYPES.PHANTOM, {
-      windup: { uYOffset: -0.06, uRx: 0.08, uRy: -0.38, lArmRx: 0.32, rArmRx: -0.58, rArmRz: 0.46, rElbRx: 0.88, hRx: 0.25 },
-      strike: { uYOffset: 0.04, uRx: -0.5, uRy: 0.42, rArmRx: 1.58, rArmRz: -0.18, rElbRx: 0.14, lArmRx: 0.95 },
-      follow: { uYOffset: -0.01, uRx: -0.28, uRy: 0.14, rArmRx: 0.68, lArmRx: 0.65 },
+    buildVariation('phantom_dual_hand_lunge', ENEMY_TYPES.PHANTOM, 'Dual-Hand Lunge', {
+      windupRatio: 0.54,
+      followRatio: 0.3,
+      strikePower: 2.5,
+      windup: {
+        uYOffset: -0.042,
+        uRx: -0.24,
+        uRy: 0.02,
+        uRz: -0.04,
+        nRx: -0.1,
+        nRy: -0.03,
+        hRx: 0.22,
+        hRz: -0.14,
+        lArmRx: -0.78,
+        lArmRz: -0.28,
+        rArmRx: -0.72,
+        rArmRz: 0.28,
+        lElbRx: 0.96,
+        rElbRx: 1.04,
+        lWrRx: -0.28,
+        rWrRx: -0.28,
+        lLegRx: 0.34,
+        rLegRx: 0.26,
+        lKneeRx: -0.5,
+        rKneeRx: -0.44,
+      },
+      impact: {
+        uYOffset: -0.01,
+        uRx: -0.46,
+        uRy: -0.06,
+        uRz: 0.04,
+        nRx: -0.24,
+        nRy: -0.03,
+        hRx: 0.32,
+        hRz: 0.06,
+        lArmRx: 1.48,
+        lArmRz: 0.08,
+        rArmRx: 1.52,
+        rArmRz: -0.08,
+        lElbRx: 0.14,
+        rElbRx: 0.14,
+        lWrRx: 0.44,
+        rWrRx: 0.44,
+        lLegRx: 0.16,
+        rLegRx: -0.28,
+        lKneeRx: -0.28,
+        rKneeRx: -0.12,
+      },
+      follow: {
+        uYOffset: -0.028,
+        uRx: -0.34,
+        uRy: 0.04,
+        nRx: -0.18,
+        hRx: 0.2,
+        lArmRx: 1.02,
+        lArmRz: -0.12,
+        rArmRx: 1.06,
+        rArmRz: 0.12,
+        lElbRx: 0.42,
+        rElbRx: 0.48,
+        lWrRx: 0.22,
+        rWrRx: 0.24,
+        lLegRx: 0.12,
+        rLegRx: -0.18,
+        lKneeRx: -0.22,
+        rKneeRx: -0.14,
+      },
+    }),
+    buildVariation('phantom_overhead_rake', ENEMY_TYPES.PHANTOM, 'Overhead Rake', {
+      windupRatio: 0.56,
+      followRatio: 0.3,
+      strikePower: 2.3,
+      windup: {
+        uYOffset: 0.02,
+        uRx: 0.1,
+        uRy: -0.12,
+        uRz: -0.16,
+        nRx: 0.04,
+        nRy: 0.04,
+        nRz: 0.14,
+        hRx: -0.06,
+        hRz: -0.24,
+        lArmRx: 2.16,
+        lArmRz: -0.28,
+        rArmRx: 2.32,
+        rArmRz: 0.24,
+        lElbRx: 0.68,
+        rElbRx: 0.72,
+        lWrRx: -0.26,
+        rWrRx: -0.24,
+        lLegRx: 0.1,
+        rLegRx: -0.08,
+        lKneeRx: -0.18,
+        rKneeRx: -0.12,
+      },
+      impact: {
+        uYOffset: -0.04,
+        uRx: -0.44,
+        uRy: 0.08,
+        uRz: 0.08,
+        nRx: -0.24,
+        hRx: 0.28,
+        hRz: 0.06,
+        lArmRx: 0.8,
+        lArmRz: 0.04,
+        rArmRx: 0.84,
+        rArmRz: -0.04,
+        lElbRx: 0.28,
+        rElbRx: 0.3,
+        lWrRx: 0.46,
+        rWrRx: 0.46,
+        lLegRx: 0.22,
+        rLegRx: -0.2,
+        lKneeRx: -0.34,
+        rKneeRx: -0.24,
+      },
+      follow: {
+        uYOffset: -0.045,
+        uRx: -0.36,
+        uRy: 0.06,
+        nRx: -0.2,
+        hRx: 0.18,
+        lArmRx: 0.2,
+        lArmRz: -0.1,
+        rArmRx: 0.26,
+        rArmRz: 0.1,
+        lElbRx: 0.38,
+        rElbRx: 0.44,
+        lWrRx: 0.3,
+        rWrRx: 0.32,
+        lLegRx: 0.16,
+        rLegRx: -0.14,
+        lKneeRx: -0.26,
+        rKneeRx: -0.18,
+      },
+    }),
+    buildVariation('phantom_cross_body_swipe', ENEMY_TYPES.PHANTOM, 'Cross-Body Swipe', {
+      windupRatio: 0.5,
+      followRatio: 0.32,
+      strikePower: 2.45,
+      windup: {
+        uYOffset: -0.018,
+        uRx: -0.16,
+        uRy: 0.44,
+        uRz: -0.12,
+        nRx: -0.1,
+        nRy: -0.2,
+        hRx: 0.14,
+        hRy: -0.2,
+        hRz: 0.1,
+        lArmRx: -0.42,
+        lArmRz: -0.22,
+        rArmRx: 0.86,
+        rArmRy: -0.38,
+        rArmRz: -0.62,
+        lElbRx: 0.72,
+        rElbRx: 0.92,
+        lWrRx: -0.18,
+        rWrRx: 0.08,
+        rWrRy: -0.32,
+        lLegRx: -0.12,
+        rLegRx: 0.22,
+        lKneeRx: -0.2,
+        rKneeRx: -0.34,
+      },
+      impact: {
+        uYOffset: -0.025,
+        uRx: -0.34,
+        uRy: -0.28,
+        uRz: 0.12,
+        nRx: -0.2,
+        nRy: 0.14,
+        hRx: 0.24,
+        hRy: 0.14,
+        hRz: -0.18,
+        lArmRx: -0.22,
+        lArmRz: -0.16,
+        rArmRx: 1.38,
+        rArmRy: 0.36,
+        rArmRz: 0.14,
+        lElbRx: 0.62,
+        rElbRx: 0.18,
+        rWrRx: 0.38,
+        rWrRy: 0.28,
+        rWrRz: 0.22,
+        lLegRx: 0.18,
+        rLegRx: -0.18,
+        lKneeRx: -0.28,
+        rKneeRx: -0.2,
+      },
+      follow: {
+        uYOffset: -0.012,
+        uRx: -0.24,
+        uRy: -0.48,
+        uRz: 0.14,
+        nRx: -0.16,
+        nRy: 0.22,
+        hRx: 0.18,
+        hRy: 0.22,
+        lArmRx: -0.1,
+        lArmRz: -0.12,
+        rArmRx: 1.04,
+        rArmRy: 0.42,
+        rArmRz: 0.86,
+        lElbRx: 0.54,
+        rElbRx: 0.16,
+        rWrRx: 0.24,
+        rWrRz: 0.28,
+        lLegRx: 0.12,
+        rLegRx: -0.12,
+        lKneeRx: -0.22,
+        rKneeRx: -0.16,
+      },
     }),
   ]),
   [ENEMY_TYPES.REVENANT]: Object.freeze([
-    makeVariation('revenant_heavy_cleave', ENEMY_TYPES.REVENANT, {
-      windup: { uYOffset: 0.06, uRx: 0.18, uRy: -0.32, rArmRx: -0.78, rArmRz: 0.42, lArmRx: -0.55, lArmRz: -0.35, rElbRx: 0.65, hRx: 0.24 },
-      strike: { uYOffset: -0.09, uRx: -0.52, uRy: 0.38, rArmRx: 1.62, rArmRz: -0.22, lArmRx: 1.38, lArmRz: 0.16, rElbRx: 0.16, lElbRx: 0.2 },
-      follow: { uYOffset: -0.04, uRx: -0.28, uRy: 0.16, rArmRx: 0.88, lArmRx: 0.72 },
+    buildVariation('revenant_heavy_overhead_smash', ENEMY_TYPES.REVENANT, 'Heavy Overhead Smash', {
+      windupRatio: 0.56,
+      followRatio: 0.3,
+      strikePower: 2.25,
+      windup: {
+        uYOffset: 0.03,
+        uRx: -0.03,
+        uRz: 0.06,
+        nRx: -0.06,
+        hRx: 0.16,
+        hRz: 0.22,
+        lArmRx: 1.72,
+        lArmRz: -0.32,
+        rArmRx: 1.72,
+        rArmRz: 0.32,
+        lElbRx: 0.54,
+        rElbRx: 0.54,
+        lWrRx: -0.26,
+        rWrRx: -0.26,
+        lLegRx: -0.1,
+        rLegRx: -0.09,
+      },
+      impact: {
+        uYOffset: -0.05,
+        uRx: -0.42,
+        uRz: 0,
+        nRx: -0.3,
+        hRx: 0.24,
+        hRz: -0.02,
+        lArmRx: 0.44,
+        lArmRz: -0.06,
+        rArmRx: 0.44,
+        rArmRz: 0.07,
+        lElbRx: 0.24,
+        rElbRx: 0.24,
+        lWrRx: 0.38,
+        rWrRx: 0.38,
+        lLegRx: -0.34,
+        rLegRx: -0.3,
+      },
+      follow: {
+        uYOffset: -0.07,
+        uRx: -0.46,
+        uRz: 0.015,
+        nRx: -0.26,
+        hRx: 0.2,
+        lArmRx: 0.18,
+        lArmRz: -0.09,
+        rArmRx: 0.18,
+        rArmRz: 0.1,
+        lElbRx: 0.36,
+        rElbRx: 0.36,
+        lWrRx: 0.28,
+        rWrRx: 0.28,
+        lLegRx: -0.26,
+        rLegRx: -0.24,
+      },
     }),
-    makeVariation('revenant_reaping_sweep', ENEMY_TYPES.REVENANT, {
-      windup: { uYOffset: 0.04, uRx: 0.12, uRy: 0.44, lArmRx: -0.45, lArmRz: -0.68, rArmRx: 0.32, lElbRx: 0.6 },
-      strike: { uYOffset: -0.06, uRx: -0.42, uRy: -0.48, lArmRx: 1.54, lArmRz: 0.32, rArmRx: 1.25, lElbRx: 0.18 },
-      follow: { uYOffset: -0.02, uRx: -0.22, uRy: -0.18, lArmRx: 0.78, rArmRx: 0.68 },
+    buildVariation('revenant_one_arm_hammer_strike', ENEMY_TYPES.REVENANT, 'One-Arm Hammer Strike', {
+      windupRatio: 0.56,
+      followRatio: 0.3,
+      strikePower: 2.4,
+      windup: {
+        uYOffset: 0.035,
+        uRx: 0.02,
+        uRy: -0.34,
+        uRz: 0.11,
+        nRx: -0.08,
+        nRy: 0.18,
+        nRz: -0.12,
+        hRx: 0.12,
+        hRy: 0.16,
+        hRz: 0.18,
+        lArmRx: -0.42,
+        lArmRz: -0.34,
+        rArmRx: 1.82,
+        rArmRy: -0.12,
+        rArmRz: 0.42,
+        lElbRx: 0.62,
+        rElbRx: 0.68,
+        lWrRx: -0.12,
+        rWrRx: -0.24,
+        lLegRx: -0.12,
+        rLegRx: -0.18,
+      },
+      impact: {
+        uYOffset: -0.055,
+        uRx: -0.42,
+        uRy: 0.26,
+        uRz: -0.12,
+        nRx: -0.28,
+        nRy: -0.14,
+        nRz: -0.04,
+        hRx: 0.26,
+        hRy: -0.12,
+        hRz: -0.04,
+        lArmRx: -0.14,
+        lArmRz: -0.22,
+        rArmRx: 0.44,
+        rArmRz: -0.06,
+        lElbRx: 0.56,
+        rElbRx: 0.26,
+        rWrRx: 0.42,
+        lLegRx: -0.32,
+        rLegRx: -0.24,
+      },
+      follow: {
+        uYOffset: -0.065,
+        uRx: -0.44,
+        uRy: 0.34,
+        uRz: -0.1,
+        nRx: -0.24,
+        nRy: -0.18,
+        hRx: 0.2,
+        hRy: -0.16,
+        lArmRx: 0.02,
+        lArmRz: -0.16,
+        rArmRx: 0.14,
+        rArmRz: -0.14,
+        lElbRx: 0.48,
+        rElbRx: 0.38,
+        rWrRx: 0.3,
+        lLegRx: -0.24,
+        rLegRx: -0.2,
+      },
+    }),
+    buildVariation('revenant_wide_horizontal_sweep', ENEMY_TYPES.REVENANT, 'Wide Horizontal Sweep', {
+      windupRatio: 0.52,
+      followRatio: 0.32,
+      strikePower: 2.45,
+      windup: {
+        uYOffset: -0.015,
+        uRx: -0.14,
+        uRy: 0.52,
+        uRz: 0.1,
+        nRx: -0.12,
+        nRy: -0.26,
+        hRx: 0.12,
+        hRy: -0.24,
+        hRz: 0.18,
+        lArmRx: 1.04,
+        lArmRy: -0.58,
+        lArmRz: -0.94,
+        rArmRx: -0.32,
+        rArmRz: 0.26,
+        lElbRx: 0.42,
+        rElbRx: 0.84,
+        lWrRx: 0.18,
+        lWrRy: -0.36,
+        lLegRx: -0.18,
+        rLegRx: -0.12,
+      },
+      impact: {
+        uYOffset: -0.03,
+        uRx: -0.32,
+        uRy: -0.16,
+        uRz: -0.06,
+        nRx: -0.22,
+        nRy: 0.08,
+        hRx: 0.2,
+        hRy: 0.08,
+        hRz: 0.06,
+        lArmRx: 1.36,
+        lArmRy: -0.44,
+        lArmRz: 0.08,
+        rArmRx: -0.42,
+        rArmRz: 0.32,
+        lElbRx: 0.16,
+        lElbRy: -0.22,
+        rElbRx: 0.68,
+        lWrRx: 0.34,
+        lWrRy: -0.32,
+        lWrRz: 0.2,
+        lLegRx: -0.3,
+        rLegRx: -0.34,
+      },
+      follow: {
+        uYOffset: -0.02,
+        uRx: -0.26,
+        uRy: -0.56,
+        uRz: -0.1,
+        nRx: -0.18,
+        nRy: 0.28,
+        hRx: 0.16,
+        hRy: 0.26,
+        lArmRx: 1.1,
+        lArmRy: -0.34,
+        lArmRz: 0.76,
+        rArmRx: -0.22,
+        rArmRz: 0.22,
+        lElbRx: 0.26,
+        rElbRx: 0.56,
+        lWrRx: 0.22,
+        lWrRz: 0.26,
+        lLegRx: -0.22,
+        rLegRx: -0.26,
+      },
+    }),
+    buildVariation('revenant_two_hand_forward_smash', ENEMY_TYPES.REVENANT, 'Two-Hand Forward Smash', {
+      windupRatio: 0.54,
+      followRatio: 0.3,
+      strikePower: 2.5,
+      windup: {
+        uYOffset: -0.04,
+        uRx: 0.14,
+        uRz: 0.02,
+        nRx: -0.24,
+        hRx: 0.18,
+        hRz: 0.08,
+        lArmRx: -0.56,
+        lArmRz: -0.58,
+        rArmRx: -0.56,
+        rArmRz: 0.58,
+        lElbRx: 0.9,
+        rElbRx: 0.9,
+        lWrRx: -0.24,
+        rWrRx: -0.24,
+        lLegRx: -0.08,
+        rLegRx: -0.08,
+      },
+      impact: {
+        uYOffset: -0.015,
+        uRx: -0.38,
+        uRz: 0,
+        nRx: -0.26,
+        hRx: 0.28,
+        hRz: 0,
+        lArmRx: 1.48,
+        lArmRz: 0.16,
+        rArmRx: 1.48,
+        rArmRz: -0.16,
+        lElbRx: 0.22,
+        rElbRx: 0.22,
+        lWrRx: 0.3,
+        lWrRz: 0.16,
+        rWrRx: 0.3,
+        rWrRz: -0.16,
+        lLegRx: -0.36,
+        rLegRx: -0.34,
+      },
+      follow: {
+        uYOffset: -0.035,
+        uRx: -0.3,
+        uRz: 0.02,
+        nRx: -0.22,
+        hRx: 0.18,
+        lArmRx: 1.18,
+        lArmRz: 0.26,
+        rArmRx: 1.18,
+        rArmRz: -0.26,
+        lElbRx: 0.42,
+        rElbRx: 0.42,
+        lWrRx: 0.22,
+        rWrRx: 0.22,
+        lLegRx: -0.24,
+        rLegRx: -0.22,
+      },
     }),
   ]),
 });
+
+export function getAttackVariationsForEnemyType(rawType) {
+  const normType = normalizeEnemyType(rawType);
+  return ENEMY_ATTACK_VARIATIONS[normType] || ENEMY_ATTACK_VARIATIONS[ENEMY_TYPES.WRAITH];
+}
+
+function interpolatePoseInto(outPose, poseA, poseB, t) {
+  for (let i = 0; i < POSE_KEYS.length; i += 1) {
+    const key = POSE_KEYS[i];
+    const a = poseA[key] || 0;
+    const b = poseB[key] || 0;
+    outPose[key] = a + (b - a) * t;
+  }
+}
+
+function evaluateAttackVariationPose(outPose, basePose, variation, progress, hitProgress) {
+  const p = clampUnit(progress);
+  const tImpact = Math.min(0.72, Math.max(0.28, hitProgress));
+  const tWindupEnd = Math.max(0.16, tImpact * (variation?.windupRatio ?? 0.54));
+  const tFollowEnd = Math.min(0.84, tImpact + (1 - tImpact) * (variation?.followRatio ?? 0.3));
+  const poses = variation.poses;
+
+  if (p < tWindupEnd) {
+    const localT = smoothstep01(p / Math.max(0.001, tWindupEnd));
+    interpolatePoseInto(outPose, basePose, poses.windup, localT);
+  } else if (p < tImpact) {
+    const localT = snapOut01(
+      (p - tWindupEnd) / Math.max(0.001, tImpact - tWindupEnd),
+      variation.strikePower || 2.2
+    );
+    interpolatePoseInto(outPose, poses.windup, poses.impact, localT);
+  } else if (p < tFollowEnd) {
+    const localT = snapOut01((p - tImpact) / Math.max(0.001, tFollowEnd - tImpact), 1.65);
+    interpolatePoseInto(outPose, poses.impact, poses.follow, localT);
+  } else {
+    const localT = smoothstep01((p - tFollowEnd) / Math.max(0.001, 1 - tFollowEnd));
+    interpolatePoseInto(outPose, poses.follow, poses.recover, localT);
+  }
+}
 
 /**
  * Validates whether a straight-line segment is clear of maze walls and prop colliders
@@ -371,6 +1217,8 @@ export class EnemyAgent {
     this._activeAttackVariation = null;
     this._lastAttackVariation = null;
     this._attackStartPose = createEmptyPose();
+    this._attackPoseScratch = createEmptyPose();
+    this._steerAnglesScratch = new Float64Array(10);
 
     this.stunTimer = 0;
     this.isStunned = false;
@@ -620,6 +1468,13 @@ export class EnemyAgent {
     this.isTimeSlowed = false;
     this.speedMultiplier = 1.0;
     this.setWatchersEyeReveal(false, 0);
+    if (this.mesh) {
+      updateEnemyVisualState(this.mesh, this.state, {
+        incapacitated: this.isIncapacitated(),
+        stunned: false,
+        slowed: false,
+      });
+    }
   }
 
   _getIncapacitationTimings(totalSec = BASE_INCAPACITATION_DURATION_SECONDS) {
@@ -776,14 +1631,17 @@ export class EnemyAgent {
     return true;
   }
 
-  restoreIncapacitation(remainingSec, durationSec = null) {
+  restoreIncapacitation(remainingSec, durationSec = null, level = null) {
     if (this.isDisposed) return false;
     const safeRemaining = Number(remainingSec);
     if (!Number.isFinite(safeRemaining) || safeRemaining <= 0) {
       return false;
     }
-    const level = Number(this.maze?.level ?? 1);
-    const defaultTotal = resolveEnemyIncapacitationDuration(this.type, level);
+    const resolvedLevel =
+      Number.isFinite(Number(level)) && Number(level) >= 1
+        ? Number(level)
+        : Number(this.maze?.level ?? 1);
+    const defaultTotal = resolveEnemyIncapacitationDuration(this.type, resolvedLevel);
     const safeTotal =
       Number.isFinite(durationSec) && durationSec > 0
         ? Math.max(safeRemaining, durationSec)
@@ -1133,13 +1991,11 @@ export class EnemyAgent {
     if (!wasTracking && !options?.forced && dist > maxSenseRange) return false;
     if (this.type === ENEMY_TYPES.PHANTOM && !wasTracking && dist > maxSenseRange) return false;
 
-    const isWithinVertical =
-      this.type !== ENEMY_TYPES.REVENANT || this._isWithinVerticalAwareness(playerWorldPos);
+    const isWithinVertical = this._isWithinVerticalAwareness(playerWorldPos);
     const hasLOS =
       isWithinVertical &&
       checkLineOfSight(this.worldPos, playerWorldPos, this.maze) &&
-      ((this.type !== ENEMY_TYPES.PHANTOM && this.type !== ENEMY_TYPES.REVENANT) ||
-        !this.maze?.propColliders ||
+      (!this.maze?.propColliders ||
         hasUnobstructedPropVisionLineOfSight(
           this.worldPos.x,
           this.worldPos.z,
@@ -1377,7 +2233,195 @@ export class EnemyAgent {
     if (Number.isFinite(col?.x) && Number.isFinite(col?.z) && this._isPointClear(col.x, col.z, physRadius)) {
       return { x: col.x, z: col.z };
     }
+    const detour = this._findClearDetourWaypoint(
+      Number.isFinite(col?.x) && Number.isFinite(col?.z) ? col : targetWorldPos,
+      1,
+      0,
+      this._avoidanceSide,
+      clearanceRadius
+    );
+    if (detour) {
+      return detour;
+    }
+    if (Number.isFinite(col?.x) && Number.isFinite(col?.z)) {
+      return { x: col.x, z: col.z };
+    }
     return fallbackCenter;
+  }
+
+  _findClearDetourWaypoint(
+    basePos,
+    dirX,
+    dirZ,
+    preferSide = 0,
+    radius = this._getNavigationClearanceRadius()
+  ) {
+    if (!basePos || !this.maze) return null;
+    const len = Math.hypot(dirX, dirZ);
+    const ux = len > 1e-4 ? dirX / len : 1;
+    const uz = len > 1e-4 ? dirZ / len : 0;
+    const nx = -uz;
+    const nz = ux;
+    const signs = preferSide < 0 ? [-1, 1] : [1, -1];
+    const offsets = [0.45, 0.72, 1.0, 1.28, 1.56];
+    for (let o = 0; o < offsets.length; o += 1) {
+      const off = offsets[o];
+      for (let s = 0; s < signs.length; s += 1) {
+        const cx = basePos.x + nx * off * signs[s];
+        const cz = basePos.z + nz * off * signs[s];
+        if (this._isPointClear(cx, cz, radius)) {
+          return { x: cx, z: cz };
+        }
+      }
+    }
+    const diagOffsets = [
+      [0.65, 0.65],
+      [-0.65, 0.65],
+      [0.65, -0.65],
+      [-0.65, -0.65],
+      [0.95, 0.95],
+      [-0.95, 0.95],
+      [0.95, -0.95],
+      [-0.95, -0.95],
+      [1.28, 1.28],
+      [-1.28, 1.28],
+      [1.28, -1.28],
+      [-1.28, -1.28],
+    ];
+    for (let i = 0; i < diagOffsets.length; i += 1) {
+      const cx = basePos.x + diagOffsets[i][0];
+      const cz = basePos.z + diagOffsets[i][1];
+      if (this._isPointClear(cx, cz, radius)) {
+        return { x: cx, z: cz };
+      }
+    }
+    return null;
+  }
+
+  _findBestMeleeApproachPos(
+    playerWorldPos,
+    radius = this._getNavigationClearanceRadius(),
+    ignoreOwnerId = null
+  ) {
+    if (!playerWorldPos || !this.maze) return null;
+    const propColliders = this.maze.propColliders || null;
+    const navClearance = this._getNavigationClearanceRadius();
+    const physClearance = this.config?.radius || Math.max(0.05, radius);
+    const reachRange =
+      this.type === ENEMY_TYPES.REVENANT && ignoreOwnerId
+        ? (this.config.attackRange || 2.15) + 0.65
+        : this.config.attackRange || 2.05;
+    const maxReach = Math.max(1.2, reachRange * 0.84);
+    const strikePropClear = (px, pz) =>
+      !propColliders ||
+      hasUnobstructedPropLineOfSight(
+        px,
+        pz,
+        playerWorldPos.x,
+        playerWorldPos.z,
+        propColliders,
+        ignoreOwnerId
+          ? { ignoreOwnerId, includeEnemyOnly: true }
+          : { includeEnemyOnly: true }
+      );
+
+    const directCol = resolveGridCollision(playerWorldPos.x, playerWorldPos.z, this.maze, {
+      radius: navClearance,
+      propColliders,
+      passes: 3,
+      includeEnemyOnly: true,
+    });
+    if (
+      Number.isFinite(directCol?.x) &&
+      Number.isFinite(directCol?.z) &&
+      Math.hypot(directCol.x - playerWorldPos.x, directCol.z - playerWorldPos.z) <= maxReach &&
+      this._isPointClear(directCol.x, directCol.z, physClearance) &&
+      checkLineOfSight(directCol, playerWorldPos, this.maze) &&
+      strikePropClear(directCol.x, directCol.z) &&
+      checkCorridorLineOfSight(this.worldPos, directCol, this.maze, navClearance)
+    ) {
+      return { x: directCol.x, z: directCol.z };
+    }
+
+    const ringRadii = [0.95, 1.32, 1.65, maxReach];
+    const angleCount = 16;
+    let bestCand = null;
+    let bestScore = Infinity;
+
+    for (let pass = 0; pass < 2; pass += 1) {
+      const testRadius = pass === 0 ? navClearance : physClearance;
+      for (let rIdx = 0; rIdx < ringRadii.length; rIdx += 1) {
+        const r = ringRadii[rIdx];
+        for (let aIdx = 0; aIdx < angleCount; aIdx += 1) {
+          const ang = (aIdx / angleCount) * Math.PI * 2;
+          const cx = playerWorldPos.x + Math.cos(ang) * r;
+          const cz = playerWorldPos.z + Math.sin(ang) * r;
+          if (!this._isPointClear(cx, cz, testRadius)) continue;
+          const cand = { x: cx, z: cz };
+          if (!checkLineOfSight(cand, playerWorldPos, this.maze)) continue;
+          if (!strikePropClear(cx, cz)) continue;
+          const distFromSelf = Math.hypot(cx - this.worldPos.x, cz - this.worldPos.z);
+          const directClear = checkCorridorLineOfSight(this.worldPos, cand, this.maze, testRadius);
+          const score = distFromSelf + (directClear ? 0 : 1.8) + r * 0.25;
+          if (score < bestScore) {
+            bestScore = score;
+            bestCand = cand;
+          }
+        }
+      }
+      if (bestCand) break;
+    }
+
+    if (bestCand) return bestCand;
+    if (
+      Number.isFinite(directCol?.x) &&
+      Number.isFinite(directCol?.z) &&
+      this._isPointClear(directCol.x, directCol.z, physClearance)
+    ) {
+      return { x: directCol.x, z: directCol.z };
+    }
+    return null;
+  }
+
+  _selectClearLaneWaypoint(baseWp, perpX, perpZ, preferredBias, clearanceRadius, dirX, dirZ) {
+    if (!baseWp) return null;
+    const absBias = Math.abs(preferredBias);
+    if (absBias > 0.08) {
+      const sign = preferredBias >= 0 ? 1 : -1;
+      const primaryMagnitudes = [absBias, 0.44];
+      for (let i = 0; i < primaryMagnitudes.length; i += 1) {
+        const mag = primaryMagnitudes[i];
+        if (i > 0 && mag >= absBias) continue;
+        const cx = baseWp.x + perpX * (mag * sign);
+        const cz = baseWp.z + perpZ * (mag * sign);
+        if (this._isPointClear(cx, cz, clearanceRadius)) {
+          return { x: cx, z: cz, laneSide: sign };
+        }
+      }
+      const oppositeMagnitudes = [absBias, 0.56, 0.4];
+      for (let i = 0; i < oppositeMagnitudes.length; i += 1) {
+        const mag = oppositeMagnitudes[i];
+        const cx = baseWp.x + perpX * (mag * -sign);
+        const cz = baseWp.z + perpZ * (mag * -sign);
+        if (this._isPointClear(cx, cz, clearanceRadius)) {
+          return { x: cx, z: cz, laneSide: -sign };
+        }
+      }
+    }
+    if (this._isPointClear(baseWp.x, baseWp.z, clearanceRadius)) {
+      return { x: baseWp.x, z: baseWp.z, laneSide: 0 };
+    }
+    const detour = this._findClearDetourWaypoint(
+      baseWp,
+      dirX,
+      dirZ,
+      preferredBias,
+      clearanceRadius
+    );
+    if (detour) {
+      return { x: detour.x, z: detour.z, laneSide: 0 };
+    }
+    return null;
   }
 
   _buildPropDetourSegment(fromPos, toPos, clearanceRadius = this._getNavigationClearanceRadius(), corridorCells = null) {
@@ -1402,7 +2446,112 @@ export class EnemyAgent {
       ) {
         return [...subRes.waypoints, { x: toPos.x, z: toPos.z }];
       }
-      return subRes.waypoints;
+    }
+
+    const dx = toPos.x - fromPos.x;
+    const dz = toPos.z - fromPos.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 0.25) return null;
+    const ux = dx / dist;
+    const uz = dz / dist;
+    const nx = -uz;
+    const nz = ux;
+
+    let startAnchor = fromPos;
+    let prefixAnchor = null;
+    if (!this._isPointClear(fromPos.x, fromPos.z, safeClearance)) {
+      const escapeOffsets = [
+        [nx * 0.65, nz * 0.65],
+        [-nx * 0.65, -nz * 0.65],
+        [-ux * 0.55 + nx * 0.55, -uz * 0.55 + nz * 0.55],
+        [-ux * 0.55 - nx * 0.55, -uz * 0.55 - nz * 0.55],
+        [-ux * 0.75, -uz * 0.75],
+        [nx * 1.05, nz * 1.05],
+        [-nx * 1.05, -nz * 1.05],
+      ];
+      for (let ei = 0; ei < escapeOffsets.length; ei += 1) {
+        const ex = fromPos.x + escapeOffsets[ei][0];
+        const ez = fromPos.z + escapeOffsets[ei][1];
+        if (this._isPointClear(ex, ez, safeClearance)) {
+          startAnchor = { x: ex, z: ez };
+          prefixAnchor = startAnchor;
+          break;
+        }
+      }
+    }
+
+    const adx = toPos.x - startAnchor.x;
+    const adz = toPos.z - startAnchor.z;
+    const adist = Math.hypot(adx, adz);
+    if (adist < 0.2) {
+      return prefixAnchor ? [prefixAnchor, toPos] : [toPos];
+    }
+    const aux = adx / adist;
+    const auz = adz / adist;
+    const anx = -auz;
+    const anz = aux;
+    const midX = (startAnchor.x + toPos.x) * 0.5;
+    const midZ = (startAnchor.z + toPos.z) * 0.5;
+
+    if (prefixAnchor && checkCorridorLineOfSight(startAnchor, toPos, this.maze, safeClearance)) {
+      return [prefixAnchor, toPos];
+    }
+
+    const preferSign = this._avoidanceSide !== 0 ? this._avoidanceSide : 1;
+    const rawLat = [0.68, 1.02, 1.32];
+    const lateralSteps = [];
+    for (let i = 0; i < rawLat.length; i += 1) {
+      lateralSteps.push(rawLat[i] * preferSign);
+      lateralSteps.push(-rawLat[i] * preferSign);
+    }
+    const alongFracs = [0.5, 0.35, 0.65];
+    for (let li = 0; li < lateralSteps.length; li += 1) {
+      const lat = lateralSteps[li];
+      for (let fi = 0; fi < alongFracs.length; fi += 1) {
+        const f = alongFracs[fi];
+        const px = startAnchor.x + adx * f + anx * lat;
+        const pz = startAnchor.z + adz * f + anz * lat;
+        if (!this._isPointClear(px, pz, safeClearance)) continue;
+        const pt = { x: px, z: pz };
+        if (
+          checkCorridorLineOfSight(startAnchor, pt, this.maze, safeClearance) &&
+          checkCorridorLineOfSight(pt, toPos, this.maze, safeClearance)
+        ) {
+          return prefixAnchor ? [prefixAnchor, pt, toPos] : [pt, toPos];
+        }
+      }
+    }
+
+    const rawBox = [0.85, 1.18, 1.32];
+    const boxLateral = [];
+    for (let i = 0; i < rawBox.length; i += 1) {
+      boxLateral.push(rawBox[i] * preferSign);
+      boxLateral.push(-rawBox[i] * preferSign);
+    }
+    for (let li = 0; li < boxLateral.length; li += 1) {
+      const lat = boxLateral[li];
+      const p1 = { x: startAnchor.x + anx * lat, z: startAnchor.z + anz * lat };
+      const p2 = { x: toPos.x + anx * lat, z: toPos.z + anz * lat };
+      if (
+        this._isPointClear(p1.x, p1.z, safeClearance) &&
+        this._isPointClear(p2.x, p2.z, safeClearance) &&
+        checkCorridorLineOfSight(startAnchor, p1, this.maze, safeClearance) &&
+        checkCorridorLineOfSight(p1, p2, this.maze, safeClearance) &&
+        checkCorridorLineOfSight(p2, toPos, this.maze, safeClearance)
+      ) {
+        return prefixAnchor ? [prefixAnchor, p1, p2, toPos] : [p1, p2, toPos];
+      }
+      const m1 = { x: midX - aux * 0.75 + anx * lat, z: midZ - auz * 0.75 + anz * lat };
+      const m2 = { x: midX + aux * 0.75 + anx * lat, z: midZ + auz * 0.75 + anz * lat };
+      if (
+        this._isPointClear(m1.x, m1.z, safeClearance) &&
+        this._isPointClear(m2.x, m2.z, safeClearance) &&
+        checkCorridorLineOfSight(startAnchor, m1, this.maze, safeClearance) &&
+        checkCorridorLineOfSight(m1, m2, this.maze, safeClearance) &&
+        checkCorridorLineOfSight(m2, toPos, this.maze, safeClearance)
+      ) {
+        return prefixAnchor ? [prefixAnchor, m1, m2, toPos] : [m1, m2, toPos];
+      }
     }
     return null;
   }
@@ -1486,9 +2635,27 @@ export class EnemyAgent {
           : null);
 
     if (currentCell.row === targetCell.row && currentCell.col === targetCell.col) {
-      if (this._usesCollisionAwareNavigation() && resolvedWorldTarget) {
+      if (
+        this._usesCollisionAwareNavigation() &&
+        resolvedWorldTarget &&
+        Number.isFinite(resolvedWorldTarget.x) &&
+        Number.isFinite(resolvedWorldTarget.z)
+      ) {
         const safeWp = this._resolveSafeTargetWorldPos(resolvedWorldTarget, targetCell);
-        this.currentPathWaypoints = safeWp ? [{ x: safeWp.x, z: safeWp.z }] : [];
+        if (safeWp) {
+          const clearanceRadius = this._getNavigationClearanceRadius();
+          if (
+            this.maze.propColliders &&
+            !checkCorridorLineOfSight(this.worldPos, safeWp, this.maze, clearanceRadius)
+          ) {
+            const detour = this._buildPropDetourSegment(this.worldPos, safeWp, clearanceRadius, [currentCell]);
+            this.currentPathWaypoints = detour && detour.length > 0 ? detour : [{ x: safeWp.x, z: safeWp.z }];
+          } else {
+            this.currentPathWaypoints = [{ x: safeWp.x, z: safeWp.z }];
+          }
+        } else {
+          this.currentPathWaypoints = [];
+        }
       } else {
         this.currentPathWaypoints = [];
       }
@@ -1544,36 +2711,323 @@ export class EnemyAgent {
       if (wp) rawWaypoints.push(wp);
     }
 
-    const clearanceRadius = this._getNavigationClearanceRadius();
-    if (this._usesCollisionAwareNavigation() && rawWaypoints.length > 0) {
+    if (this._usesCollisionAwareNavigation() && rawWaypoints.length >= 1) {
+      const clearanceRadius = this._getNavigationClearanceRadius();
+      const startPos = { x: this.worldPos.x, z: this.worldPos.z };
+      const startCellCenter = gridToWorld(pathCells[0].row, pathCells[0].col, this.maze);
+
+      let currentLateralOffset = 0;
+      if (startCellCenter && pathCells.length >= 2) {
+        const fdc = pathCells[1].col - pathCells[0].col;
+        const fdr = pathCells[1].row - pathCells[0].row;
+        const flen = Math.hypot(fdc, fdr) || 1;
+        const fPerpX = -fdr / flen;
+        const fPerpZ = fdc / flen;
+        currentLateralOffset = Math.max(
+          -0.85,
+          Math.min(
+            0.85,
+            (startPos.x - startCellCenter.x) * fPerpX + (startPos.z - startCellCenter.z) * fPerpZ
+          )
+        );
+      }
+
+      const rawFinalTarget = rawWaypoints[rawWaypoints.length - 1];
+      let targetLaneBias = 0;
+      if (resolvedWorldTarget && pathCells.length >= 2) {
+        const endCellCenter = gridToWorld(
+          fallbackTargetCell.row,
+          fallbackTargetCell.col,
+          this.maze
+        );
+        const prevEndCell = pathCells[pathCells.length - 2];
+        const ldc = fallbackTargetCell.col - prevEndCell.col;
+        const ldr = fallbackTargetCell.row - prevEndCell.row;
+        const llen = Math.hypot(ldc, ldr) || 1;
+        if (endCellCenter) {
+          const lPerpX = -ldr / llen;
+          const lPerpZ = ldc / llen;
+          targetLaneBias = Math.max(
+            -0.88,
+            Math.min(
+              0.88,
+              (rawFinalTarget.x - endCellCenter.x) * lPerpX +
+                (rawFinalTarget.z - endCellCenter.z) * lPerpZ
+            )
+          );
+        }
+      } else {
+        const lanePattern = [-0.62, 0.58, -0.48, 0.64, -0.54, 0.5];
+        const laneIdx =
+          ((this.currentPatrolIndex || 0) +
+            fallbackTargetCell.row * 3 +
+            fallbackTargetCell.col * 5) %
+          lanePattern.length;
+        targetLaneBias = lanePattern[Math.abs(laneIdx)];
+      }
+
+      const desiredLaneBias =
+        Math.abs(targetLaneBias) > 0.12
+          ? targetLaneBias
+          : Math.abs(currentLateralOffset) > 0.16
+            ? currentLateralOffset
+            : -0.52;
+
+      const preserveOffCenterLane = !resolvedWorldTarget;
+      let activeLaneBias = desiredLaneBias;
+
+      const shapedNodes = [];
+      for (let i = 0; i < rawWaypoints.length; i += 1) {
+        const cellIdx = i + 1;
+        const cell = pathCells[cellIdx];
+        const prevCell = pathCells[cellIdx - 1];
+        const nextCell = cellIdx + 1 < pathCells.length ? pathCells[cellIdx + 1] : null;
+        const baseWp = rawWaypoints[i];
+        const isLast = i === rawWaypoints.length - 1;
+
+        const dPrevCol = cell.col - prevCell.col;
+        const dPrevRow = cell.row - prevCell.row;
+        const segLen = Math.hypot(dPrevCol, dPrevRow) || 1;
+        const perpX = -dPrevRow / segLen;
+        const perpZ = dPrevCol / segLen;
+        let chosen = baseWp;
+
+        if (!isLast && nextCell) {
+          const dNextCol = nextCell.col - cell.col;
+          const dNextRow = nextCell.row - cell.row;
+          const isTurn = dPrevCol !== dNextCol || dPrevRow !== dNextRow;
+
+          if (isTurn) {
+            const inX = dNextCol - dPrevCol;
+            const inZ = dNextRow - dPrevRow;
+            const inLen = Math.hypot(inX, inZ) || 1;
+            const cornerRadii = [0.76, 0.54, 0.34];
+            let foundCornerArc = false;
+            for (let cr = 0; cr < cornerRadii.length; cr += 1) {
+              const candX = baseWp.x + (inX / inLen) * cornerRadii[cr];
+              const candZ = baseWp.z + (inZ / inLen) * cornerRadii[cr];
+              if (this._isPointClear(candX, candZ, clearanceRadius)) {
+                chosen = { x: candX, z: candZ };
+                foundCornerArc = true;
+                break;
+              }
+            }
+            if (!foundCornerArc) {
+              const laneCand = this._selectClearLaneWaypoint(
+                baseWp,
+                perpX,
+                perpZ,
+                activeLaneBias,
+                clearanceRadius,
+                dPrevCol,
+                dPrevRow
+              );
+              if (laneCand) chosen = { x: laneCand.x, z: laneCand.z };
+            }
+          } else {
+            const segBias =
+              i === 0 &&
+              Math.abs(currentLateralOffset) > 0.16 &&
+              Math.sign(currentLateralOffset) === Math.sign(activeLaneBias)
+                ? currentLateralOffset * 0.65 + activeLaneBias * 0.35
+                : activeLaneBias;
+            const laneCand = this._selectClearLaneWaypoint(
+              baseWp,
+              perpX,
+              perpZ,
+              segBias,
+              clearanceRadius,
+              dPrevCol,
+              dPrevRow
+            );
+            if (laneCand) {
+              chosen = { x: laneCand.x, z: laneCand.z };
+              if (laneCand.laneSide !== 0) {
+                activeLaneBias = Math.abs(desiredLaneBias) * laneCand.laneSide;
+              }
+            }
+          }
+        } else if (isLast && !resolvedWorldTarget) {
+          const laneCand = this._selectClearLaneWaypoint(
+            baseWp,
+            perpX,
+            perpZ,
+            activeLaneBias,
+            clearanceRadius,
+            dPrevCol,
+            dPrevRow
+          );
+          if (laneCand) chosen = { x: laneCand.x, z: laneCand.z };
+        }
+
+        if (!this._isPointClear(chosen.x, chosen.z, clearanceRadius)) {
+          const detour = this._findClearDetourWaypoint(
+            baseWp,
+            dPrevCol,
+            dPrevRow,
+            activeLaneBias,
+            clearanceRadius
+          );
+          if (detour) {
+            chosen = detour;
+          } else {
+            const safeFallback = this._resolveSafeTargetWorldPos(baseWp, cell);
+            if (safeFallback) chosen = safeFallback;
+          }
+        }
+
+        shapedNodes.push({
+          x: chosen.x,
+          z: chosen.z,
+          ...(preserveOffCenterLane ? { preserveLane: true } : {}),
+        });
+      }
+
+      const finalTarget = shapedNodes[shapedNodes.length - 1];
+      const startToFinalMid = {
+        x: (startPos.x + finalTarget.x) * 0.5,
+        z: (startPos.z + finalTarget.z) * 0.5,
+      };
+      const crossesCenterOnPatrol =
+        preserveOffCenterLane &&
+        Math.abs(currentLateralOffset) > 0.22 &&
+        Math.abs(activeLaneBias) > 0.22 &&
+        Math.sign(currentLateralOffset) !== Math.sign(activeLaneBias);
+      if (
+        !crossesCenterOnPatrol &&
+        this._isPointClear(finalTarget.x, finalTarget.z, clearanceRadius) &&
+        this._isPointClear(startToFinalMid.x, startToFinalMid.z, clearanceRadius) &&
+        checkCorridorLineOfSight(startPos, finalTarget, this.maze, clearanceRadius)
+      ) {
+        if (
+          preserveOffCenterLane &&
+          shapedNodes.length >= 2 &&
+          Math.abs(currentLateralOffset) < 0.22 &&
+          checkCorridorLineOfSight(startPos, shapedNodes[0], this.maze, clearanceRadius) &&
+          checkCorridorLineOfSight(shapedNodes[0], finalTarget, this.maze, clearanceRadius)
+        ) {
+          this.currentPathWaypoints = [shapedNodes[0], finalTarget];
+        } else {
+          this.currentPathWaypoints = [finalTarget];
+        }
+        this.currentPathIndex = 0;
+        this.targetGridCell = targetCell;
+        return true;
+      }
+
+      if (shapedNodes.length >= 2) {
+        const n0 = shapedNodes[0];
+        const n1 = shapedNodes[1];
+        const to0X = n0.x - startPos.x;
+        const to0Z = n0.z - startPos.z;
+        const to1X = n1.x - startPos.x;
+        const to1Z = n1.z - startPos.z;
+        const segX = n1.x - n0.x;
+        const segZ = n1.z - n0.z;
+        const dotForward = to0X * segX + to0Z * segZ;
+        const d0 = Math.hypot(to0X, to0Z);
+        const d1 = Math.hypot(to1X, to1Z);
+        if (
+          (dotForward < -0.15 || (d0 < 0.75 && d1 < Math.hypot(segX, segZ))) &&
+          checkCorridorLineOfSight(startPos, n1, this.maze, clearanceRadius)
+        ) {
+          shapedNodes.shift();
+        }
+      }
+
+      let shapedChainClear = true;
+      let prevCheckPt = startPos;
+      for (let i = 0; i < shapedNodes.length; i += 1) {
+        const node = shapedNodes[i];
+        if (
+          !this._isPointClear(node.x, node.z, clearanceRadius) ||
+          !checkCorridorLineOfSight(prevCheckPt, node, this.maze, clearanceRadius)
+        ) {
+          shapedChainClear = false;
+          break;
+        }
+        prevCheckPt = node;
+      }
+
+      if (!shapedChainClear) {
+        const globalSubPath = findCollisionAwarePath(this.maze, startPos, finalTarget, {
+          clearanceRadius,
+          physicalRadius: this.config?.radius || 0.64,
+          corridorCells: pathCells,
+          preferredLaneBias: activeLaneBias,
+          preserveOffCenterLane,
+          includeEnemyOnly: true,
+        });
+        if (globalSubPath.found && globalSubPath.waypoints.length > 0) {
+          this.currentPathWaypoints = globalSubPath.waypoints;
+          this.currentPathIndex = 0;
+          this.targetGridCell = targetCell;
+          return true;
+        }
+      }
+
+      const denseCandidates = [];
+      for (let i = 0; i < shapedNodes.length; i += 1) {
+        if (i > 0) {
+          const prev = shapedNodes[i - 1];
+          const curr = shapedNodes[i];
+          const mid = {
+            x: (prev.x + curr.x) * 0.5,
+            z: (prev.z + curr.z) * 0.5,
+            ...(preserveOffCenterLane ? { preserveLane: true } : {}),
+          };
+          if (this._isPointClear(mid.x, mid.z, clearanceRadius)) {
+            denseCandidates.push(mid);
+          }
+        }
+        denseCandidates.push(shapedNodes[i]);
+      }
+
       const smoothed = [];
-      let curPos = { x: this.worldPos.x, z: this.worldPos.z };
-      let idx = -1;
-      for (let pass = 0; pass < rawWaypoints.length + 2 && idx < rawWaypoints.length - 1; pass += 1) {
-        let bestNext = idx + 1;
-        for (let j = rawWaypoints.length - 1; j > idx + 1; j -= 1) {
-          if (checkCorridorLineOfSight(curPos, rawWaypoints[j], this.maze, clearanceRadius)) {
-            bestNext = j;
+      let curPos = startPos;
+      let candIdx = -1;
+      const maxPasses = denseCandidates.length + 2;
+
+      for (let pass = 0; pass < maxPasses && candIdx < denseCandidates.length - 1; pass += 1) {
+        let bestNextIdx = candIdx + 1;
+        const maxJump = preserveOffCenterLane
+          ? Math.min(denseCandidates.length - 1, candIdx + 3)
+          : denseCandidates.length - 1;
+        for (let j = maxJump; j > candIdx + 1; j -= 1) {
+          if (checkCorridorLineOfSight(curPos, denseCandidates[j], this.maze, clearanceRadius)) {
+            bestNextIdx = j;
             break;
           }
         }
-        const chosen = rawWaypoints[bestNext];
+
+        const chosen = denseCandidates[bestNextIdx];
         if (!checkCorridorLineOfSight(curPos, chosen, this.maze, clearanceRadius)) {
-          const detourSeg = this._buildPropDetourSegment(curPos, chosen, clearanceRadius, pathCells);
+          const detourSeg = this._buildPropDetourSegment(
+            curPos,
+            chosen,
+            clearanceRadius,
+            pathCells
+          );
           if (detourSeg && detourSeg.length > 0) {
             for (let d = 0; d < detourSeg.length; d += 1) {
               smoothed.push(detourSeg[d]);
             }
             curPos = detourSeg[detourSeg.length - 1];
-            idx = bestNext;
+            candIdx = bestNextIdx;
+            continue;
+          }
+          if (!this._isPointClear(chosen.x, chosen.z, clearanceRadius)) {
+            candIdx = bestNextIdx;
             continue;
           }
         }
+
         smoothed.push(chosen);
         curPos = chosen;
-        idx = bestNext;
+        candIdx = bestNextIdx;
       }
-      this.currentPathWaypoints = smoothed.length > 0 ? smoothed : rawWaypoints;
+
+      this.currentPathWaypoints = smoothed.length > 0 ? smoothed : shapedNodes;
     } else {
       this.currentPathWaypoints = rawWaypoints;
     }
@@ -1634,10 +3088,7 @@ export class EnemyAgent {
       if (!checkLineOfSight(this.worldPos, playerContext.playerWorldPos, this.maze)) {
         return false;
       }
-      if (
-        (this.type === ENEMY_TYPES.PHANTOM || this.type === ENEMY_TYPES.REVENANT) &&
-        this.maze?.propColliders
-      ) {
+      if (this.maze?.propColliders) {
         return hasUnobstructedPropVisionLineOfSight(
           ex,
           ez,
@@ -1695,6 +3146,7 @@ export class EnemyAgent {
     }
 
     let spotCompromised = false;
+    let discoveredCompromisedSpotId = null;
     if (!isPhantomVeil && hidingSpot?.active) {
       const spottedOrTimedOut = Boolean(
         hidingSpot.compromised || hidingSpot.spottedEntering || (hidingSpot.exposure ?? 0) >= 1.0
@@ -1716,11 +3168,12 @@ export class EnemyAgent {
           (hidingSpot.verticalElevation || 0) >= 1.45 &&
           isInVisionConeAndLOS()
       );
-      spotCompromised =
-        spottedOrTimedOut ||
-        flashlightDetected ||
-        closeDiscoveryDetected ||
-        elevatedSightlineDetected;
+      const enemyDiscoveredSpot =
+        flashlightDetected || closeDiscoveryDetected || elevatedSightlineDetected;
+      spotCompromised = spottedOrTimedOut || enemyDiscoveredSpot;
+      if (enemyDiscoveredSpot && !hidingSpot.compromised && hidingSpotId) {
+        discoveredCompromisedSpotId = hidingSpotId;
+      }
     }
 
     const isHidden = Boolean(
@@ -1738,14 +3191,12 @@ export class EnemyAgent {
       const ignoreCompromisedSpotId =
         spotCompromised && hidingSpot?.active && hidingSpot?.spotId ? hidingSpot.spotId : null;
       const withinVerticalEnvelope =
-        this.type === ENEMY_TYPES.REVENANT
-          ? Math.abs(verticalDelta) < VERTICAL_AWARENESS_THRESHOLD && !isElevatedAboveEnemy
-          : verticalDelta < VERTICAL_AWARENESS_THRESHOLD;
+        Math.abs(verticalDelta) < VERTICAL_AWARENESS_THRESHOLD && !isElevatedAboveEnemy;
       const isBlockedByVerticalDeckOrFloor =
-        this.type === ENEMY_TYPES.REVENANT &&
         !spotCompromised &&
         (verticalDelta <= -VERTICAL_AWARENESS_THRESHOLD ||
-          (verticalDelta >= VERTICAL_AWARENESS_THRESHOLD && (isElevatedAboveEnemy || dist <= 2.4)));
+          (verticalDelta >= VERTICAL_AWARENESS_THRESHOLD &&
+            (isElevatedAboveEnemy || dist <= 2.4)));
       const canOmniSenseClose =
         (dist <= this.config.closeProximityRange && withinVerticalEnvelope) || spotCompromised;
       if (canOmniSenseClose) {
@@ -1762,6 +3213,7 @@ export class EnemyAgent {
       isHidden,
       isHidingSpotConcealed,
       spotCompromised,
+      discoveredCompromisedSpotId,
       isElevatedAboveEnemy,
       verticalDelta,
       dist,
@@ -1770,7 +3222,11 @@ export class EnemyAgent {
 
   _moveAlongPath(speed, delta, options = {}) {
     this.isMovingThisFrame = false;
-    if (!this.maze || this.currentPathWaypoints.length === 0 || this.currentPathIndex >= this.currentPathWaypoints.length) {
+    if (
+      !this.maze ||
+      this.currentPathWaypoints.length === 0 ||
+      this.currentPathIndex >= this.currentPathWaypoints.length
+    ) {
       this._needsImmediateRepath = true;
       return { arrived: true, moved: false };
     }
@@ -1788,58 +3244,223 @@ export class EnemyAgent {
       return { arrived: true, moved: false };
     }
 
-    const dx = targetWp.x - this.worldPos.x;
-    const dz = targetWp.z - this.worldPos.z;
-    const dist = Math.hypot(dx, dz);
+    let dx = targetWp.x - this.worldPos.x;
+    let dz = targetWp.z - this.worldPos.z;
+    let dist = Math.hypot(dx, dz);
     const arriveDist = this.currentPathIndex === this.currentPathWaypoints.length - 1 ? 0.24 : 0.34;
     if (dist <= arriveDist) {
       this.currentPathIndex += 1;
       const arrivedAll = this.currentPathIndex >= this.currentPathWaypoints.length;
-      if (arrivedAll) this.currentPathWaypoints = [];
-      return { arrived: arrivedAll, moved: false };
+      if (arrivedAll) {
+        this.currentPathWaypoints = [];
+        return { arrived: true, moved: false };
+      }
+      targetWp = this.currentPathWaypoints[this.currentPathIndex];
+      if (!targetWp || !Number.isFinite(targetWp.x) || !Number.isFinite(targetWp.z)) {
+        this.currentPathWaypoints = [];
+        this._needsImmediateRepath = true;
+        return { arrived: true, moved: false };
+      }
+      dx = targetWp.x - this.worldPos.x;
+      dz = targetWp.z - this.worldPos.z;
+      dist = Math.hypot(dx, dz);
+      if (dist <= 1e-4) {
+        return { arrived: false, moved: false };
+      }
     }
 
-    const dirX = dx / dist;
-    const dirZ = dz / dist;
+    const baseDirX = dx / dist;
+    const baseDirZ = dz / dist;
     const stepDist = Math.min(dist, Math.max(0, speed) * Math.max(0, delta));
+    let dirX = baseDirX;
+    let dirZ = baseDirZ;
 
-    // Subtle enemy peer separation so packs do not stack on the exact same pixel
-    let sepX = 0;
-    let sepZ = 0;
+    // Predictive peer avoidance + tangent flanking when active enemies share a passage
     const peers = options?.enemyPeers;
-    if (Array.isArray(peers) && peers.length > 1) {
+    if (Array.isArray(peers) && peers.length > 1 && dist > 0.25 && speed > 0.05) {
+      const selfRadius = Number.isFinite(this.config?.radius) ? this.config.radius : 0.55;
+      const selfY = Number.isFinite(this.worldPos?.y) ? this.worldPos.y : 0;
+      const goalScale = Math.min(1, Math.max(0.25, (dist - 0.25) / 0.85));
+      let repX = 0;
+      let repZ = 0;
       for (let i = 0; i < peers.length; i += 1) {
         const peer = peers[i];
-        if (!peer || peer === this || peer.isDisposed || peer.isIncapacitated()) continue;
-        const pdx = this.worldPos.x - peer.worldPos.x;
-        const pdz = this.worldPos.z - peer.worldPos.z;
-        const pDistSq = pdx * pdx + pdz * pdz;
-        if (pDistSq > 1e-6 && pDistSq < 1.15 * 1.15) {
-          const pDist = Math.sqrt(pDistSq);
-          const push = ((1.15 - pDist) / 1.15) * 0.45 * stepDist;
-          sepX += (pdx / pDist) * push;
-          sepZ += (pdz / pDist) * push;
+        if (!peer || peer === this || peer.isDisposed || peer.isIncapacitated() || !peer.worldPos) continue;
+        const peerY = Number.isFinite(peer.worldPos.y) ? peer.worldPos.y : 0;
+        if (Math.abs(peerY - selfY) > 1.5) continue;
+        const peerRadius = Number.isFinite(peer.config?.radius) ? peer.config.radius : 0.55;
+        const desiredBuffer = selfRadius + peerRadius + 0.28;
+        const awayX = this.worldPos.x - peer.worldPos.x;
+        const awayZ = this.worldPos.z - peer.worldPos.z;
+        const pDist = Math.hypot(awayX, awayZ);
+        if (pDist >= desiredBuffer) continue;
+
+        const urgency = (desiredBuffer - pDist) / Math.max(0.1, desiredBuffer);
+        let nx;
+        let nz;
+        if (pDist > 1e-4) {
+          nx = awayX / pDist;
+          nz = awayZ / pDist;
+        } else {
+          const tieAngle = String(this.id) < String(peer.id) ? 0 : Math.PI;
+          nx = Math.cos(tieAngle);
+          nz = Math.sin(tieAngle);
+        }
+        const aheadDot = -(nx * baseDirX + nz * baseDirZ);
+        repX += nx * (0.45 + urgency * 0.95) * goalScale;
+        repZ += nz * (0.45 + urgency * 0.95) * goalScale;
+        if (aheadDot > -0.25) {
+          const perpX = -nz;
+          const perpZ = nx;
+          const flankStrength = (0.35 + urgency * 0.85) * goalScale;
+          repX += perpX * flankStrength;
+          repZ += perpZ * flankStrength;
+        }
+      }
+      const repMag = Math.hypot(repX, repZ);
+      if (repMag > 1e-4) {
+        const clampedScale = Math.min(1.15, repMag) / repMag;
+        const combX = baseDirX + repX * clampedScale;
+        const combZ = baseDirZ + repZ * clampedScale;
+        const combMag = Math.hypot(combX, combZ);
+        if (combMag > 1e-4) {
+          dirX = combX / combMag;
+          dirZ = combZ / combMag;
         }
       }
     }
 
-    const nextX = this.worldPos.x + dirX * stepDist + sepX;
-    const nextZ = this.worldPos.z + dirZ * stepDist + sepZ;
-    const col = resolveGridCollision(nextX, nextZ, this.maze, {
+    const collisionOpts = {
       radius: this.config.radius || 0.5,
       propColliders: this.maze.propColliders || null,
       passes: 3,
       includeEnemyOnly: true,
-    });
+    };
+    const nextX = this.worldPos.x + dirX * stepDist;
+    const nextZ = this.worldPos.z + dirZ * stepDist;
+    let col = resolveGridCollision(nextX, nextZ, this.maze, collisionOpts);
+    let actualMoveDist = Math.hypot(col.x - this.worldPos.x, col.z - this.worldPos.z);
+    let usedAvoidanceSteer = false;
 
-    const movedDist = Math.hypot(col.x - this.worldPos.x, col.z - this.worldPos.z);
+    const isImpededByObstacle =
+      delta > 0 &&
+      speed > 0.05 &&
+      stepDist > 1e-6 &&
+      (col.collided || col.hitProp || actualMoveDist < stepDist * 0.55) &&
+      actualMoveDist < stepDist * 0.78;
+
+    if (isImpededByObstacle) {
+      const preferSign = this._avoidanceSide !== 0 ? this._avoidanceSide : 1;
+      const steerAngles = this._steerAnglesScratch;
+      const mag0 = Math.PI / 8;
+      steerAngles[0] = mag0 * preferSign;
+      steerAngles[1] = -mag0 * preferSign;
+      steerAngles[2] = mag0 * 2 * preferSign;
+      steerAngles[3] = -mag0 * 2 * preferSign;
+      steerAngles[4] = mag0 * 3 * preferSign;
+      steerAngles[5] = -mag0 * 3 * preferSign;
+      steerAngles[6] = mag0 * 4 * preferSign;
+      steerAngles[7] = -mag0 * 4 * preferSign;
+      steerAngles[8] = mag0 * 5 * preferSign;
+      steerAngles[9] = -mag0 * 5 * preferSign;
+
+      const normActual = actualMoveDist / Math.max(1e-6, stepDist);
+      let bestScore = normActual * (col.collided ? 0.45 : 0.85);
+      let bestCol = col;
+      let bestDist = actualMoveDist;
+      let bestAngle = 0;
+      const probeLookahead = Math.max(speed * 0.28, 0.55);
+
+      for (let i = 0; i < steerAngles.length; i += 1) {
+        const ang = steerAngles[i];
+        const cosA = Math.cos(ang);
+        const sinA = Math.sin(ang);
+        const sx = dirX * cosA - dirZ * sinA;
+        const sz = dirX * sinA + dirZ * cosA;
+        const tryDist = stepDist * (Math.abs(ang) >= Math.PI * 0.5 ? 0.86 : 0.96);
+        const candCol = resolveGridCollision(
+          this.worldPos.x + sx * tryDist,
+          this.worldPos.z + sz * tryDist,
+          this.maze,
+          collisionOpts
+        );
+        const candDist = Math.hypot(candCol.x - this.worldPos.x, candCol.z - this.worldPos.z);
+        if (candDist <= 1e-6) continue;
+
+        const probeCol = resolveGridCollision(
+          this.worldPos.x + sx * probeLookahead,
+          this.worldPos.z + sz * probeLookahead,
+          this.maze,
+          collisionOpts
+        );
+        const probeDist = Math.hypot(probeCol.x - this.worldPos.x, probeCol.z - this.worldPos.z);
+        const probeClearRatio = Math.min(1, probeDist / Math.max(1e-4, probeLookahead));
+
+        const normCand = candDist / Math.max(1e-6, stepDist);
+        const normProgress =
+          ((candCol.x - this.worldPos.x) * dirX + (candCol.z - this.worldPos.z) * dirZ) /
+          Math.max(1e-6, stepDist);
+        const clearanceBonus = (candCol.collided ? 0 : 0.24) + probeClearRatio * 0.42;
+        const sideContinuityBonus =
+          this._avoidanceSide !== 0 && Math.sign(ang) === this._avoidanceSide ? 0.55 : 0;
+        const score = normCand * 0.52 + normProgress * 0.52 + clearanceBonus + sideContinuityBonus;
+        if (score > bestScore && candDist > actualMoveDist * 1.02) {
+          bestScore = score;
+          bestCol = candCol;
+          bestDist = candDist;
+          bestAngle = ang;
+        }
+      }
+
+      if (bestAngle !== 0) {
+        usedAvoidanceSteer = true;
+        this._avoidanceSide = Math.sign(bestAngle);
+        this._avoidanceSideTimer = 0.75;
+      }
+      col = bestCol;
+      actualMoveDist = bestDist;
+
+      if (actualMoveDist < stepDist * 0.32) {
+        this._avoidanceBlockedTimer = (this._avoidanceBlockedTimer || 0) + delta;
+        if (this._usesCollisionAwareNavigation() && this._avoidanceBlockedTimer >= 0.26) {
+          this._needsImmediateRepath = true;
+          this._avoidanceBlockedTimer = 0;
+        }
+      } else {
+        this._avoidanceBlockedTimer = Math.max(0, (this._avoidanceBlockedTimer || 0) - delta * 1.5);
+      }
+    } else if (!col.collided && actualMoveDist >= stepDist * 0.8) {
+      this._avoidanceBlockedTimer = 0;
+      this._avoidanceSideTimer = Math.max(0, this._avoidanceSideTimer - delta * 2.5);
+      if (this._avoidanceSideTimer === 0) {
+        this._avoidanceSide = 0;
+      }
+    }
+
+    const moveDx = col.x - this.worldPos.x;
+    const moveDz = col.z - this.worldPos.z;
     this.worldPos.x = col.x;
     this.worldPos.z = col.z;
-    this.isMovingThisFrame = movedDist > 1e-4;
+    this.isMovingThisFrame = actualMoveDist > 1e-4;
 
-    if (Math.hypot(dx, dz) > 0.05) {
+    if (options?.faceTargetPos) {
+      this._rotateTowardWorldPos(
+        options.faceTargetPos.x,
+        options.faceTargetPos.z,
+        options.combatTurnRate || this.config.turnSpeed,
+        delta
+      );
+    } else if (usedAvoidanceSteer && actualMoveDist > stepDist * 0.15) {
+      this._rotateTowardWorldPos(
+        this.worldPos.x + moveDx,
+        this.worldPos.z + moveDz,
+        this.config.turnSpeed,
+        delta
+      );
+    } else if (dist > 0.05) {
       this._rotateTowardWorldPos(targetWp.x, targetWp.z, this.config.turnSpeed, delta);
     }
+
     if (this.mesh) {
       this.mesh.position.set(this.worldPos.x, this.worldPos.y, this.worldPos.z);
       this.mesh.rotation.y = this.yaw;
@@ -2007,60 +3628,114 @@ export class EnemyAgent {
   _animateAttack(progress) {
     const rig = this.mesh?.userData?.rig;
     if (!rig) return;
-    const variation = this._activeAttackVariation || (ENEMY_ATTACK_VARIATIONS[this.type] || ENEMY_ATTACK_VARIATIONS[ENEMY_TYPES.WRAITH])[0];
-    const rest = ARCHETYPE_REST_ATTACK_POSES[this.type] || ARCHETYPE_REST_ATTACK_POSES[ENEMY_TYPES.WRAITH];
-    const startPose = this._attackStartPose || rest;
+
+    const sp = this._attackStartPose;
+    const variations = getAttackVariationsForEnemyType(this.type);
+    const variation =
+      this._activeAttackVariation && this._activeAttackVariation.enemyType === this.type
+        ? this._activeAttackVariation
+        : variations[0];
+    const basePose =
+      ARCHETYPE_REST_ATTACK_POSES[this.type] || ARCHETYPE_REST_ATTACK_POSES[ENEMY_TYPES.WRAITH];
+    const duration = Math.max(0.05, Number(this.config?.attackDuration) || 0.8);
+    const hitDelay = Math.max(0, Number(this.config?.attackHitDelay) || duration * 0.5);
+    const hitProgress = hitDelay / duration;
+
+    const pose = this._attackPoseScratch;
+    evaluateAttackVariationPose(pose, basePose, variation, progress, hitProgress);
+
     const motionScale = this._reducedMotion ? 0.45 : 1.0;
+    const defaultHipY =
+      this.type === ENEMY_TYPES.PHANTOM
+        ? 0.948
+        : this.type === ENEMY_TYPES.REVENANT
+          ? 1.05
+          : 1.08;
+    const hipY = rig.restPose?.hipHeight ?? defaultHipY;
+    const targetUpperY = hipY + pose.uYOffset * motionScale;
 
-    let fromPose = startPose;
-    let toPose = variation.windup;
-    let segT = 0;
-    if (progress < 0.36) {
-      fromPose = startPose;
-      toPose = variation.windup;
-      segT = smoothstep01(progress / 0.36);
-    } else if (progress < 0.62) {
-      fromPose = variation.windup;
-      toPose = variation.strike;
-      segT = smoothstep01((progress - 0.36) / 0.26);
-    } else if (progress < 0.82) {
-      fromPose = variation.strike;
-      toPose = variation.follow;
-      segT = smoothstep01((progress - 0.62) / 0.2);
-    } else {
-      fromPose = variation.follow;
-      toPose = rest;
-      segT = smoothstep01((progress - 0.82) / 0.18);
-    }
-
-    const interp = (k) => {
-      const a = Number(fromPose[k] || 0);
-      const b = Number(toPose[k] || 0);
-      const r = Number(rest[k] || 0);
-      const val = a + (b - a) * segT;
-      return r + (val - r) * motionScale;
+    const entryRatio = Math.min(1, Math.max(0, progress / 0.14));
+    const entryBlend = entryRatio * entryRatio * (3 - 2 * entryRatio);
+    const mixStart = (startVal, poseKey) => {
+      const restVal = basePose[poseKey] || 0;
+      const targetVal = restVal + ((pose[poseKey] || 0) - restVal) * motionScale;
+      return progress < 0.14 ? startVal + (targetVal - startVal) * entryBlend : targetVal;
     };
 
-    const hipY = rig.restPose?.hipHeight ?? 1.0;
     if (rig.upperBodyPivot) {
-      rig.upperBodyPivot.position.y = hipY + interp('uYOffset');
-      rig.upperBodyPivot.rotation.set(interp('uRx'), interp('uRy'), interp('uRz'));
+      rig.upperBodyPivot.position.y =
+        progress < 0.14 ? sp.upperY + (targetUpperY - sp.upperY) * entryBlend : targetUpperY;
+      rig.upperBodyPivot.rotation.set(
+        mixStart(sp.uRx, 'uRx'),
+        mixStart(sp.uRy, 'uRy'),
+        mixStart(sp.uRz, 'uRz')
+      );
     }
-    if (rig.neckPivot) rig.neckPivot.rotation.set(interp('nRx'), interp('nRy'), interp('nRz'));
-    if (rig.headPivot) rig.headPivot.rotation.set(interp('hRx'), interp('hRy'), interp('hRz'));
-    if (rig.leftArmPivot) rig.leftArmPivot.rotation.set(interp('lArmRx'), interp('lArmRy'), interp('lArmRz'));
-    if (rig.rightArmPivot) rig.rightArmPivot.rotation.set(interp('rArmRx'), interp('rArmRy'), interp('rArmRz'));
-    if (rig.leftElbowPivot) rig.leftElbowPivot.rotation.set(interp('lElbRx'), interp('lElbRy'), interp('lElbRz'));
-    if (rig.rightElbowPivot) rig.rightElbowPivot.rotation.set(interp('rElbRx'), interp('rElbRy'), interp('rElbRz'));
-    if (rig.leftWristPivot) rig.leftWristPivot.rotation.set(interp('lWrRx'), interp('lWrRy'), interp('lWrRz'));
-    if (rig.rightWristPivot) rig.rightWristPivot.rotation.set(interp('rWrRx'), interp('rWrRy'), interp('rWrRz'));
+    if (rig.lowerRobePivot) {
+      rig.lowerRobePivot.rotation.x = mixStart(sp.lowerRobeRx, 'lowerRobeRx');
+      rig.lowerRobePivot.rotation.z = mixStart(sp.lowerRobeRz, 'lowerRobeRz');
+    }
+    if (rig.neckPivot) {
+      rig.neckPivot.rotation.set(mixStart(sp.nRx, 'nRx'), mixStart(sp.nRy, 'nRy'), mixStart(sp.nRz, 'nRz'));
+    }
+    if (rig.headPivot) {
+      rig.headPivot.rotation.set(mixStart(sp.hRx, 'hRx'), mixStart(sp.hRy, 'hRy'), mixStart(sp.hRz, 'hRz'));
+    }
+    if (rig.leftArmPivot) {
+      rig.leftArmPivot.rotation.set(
+        mixStart(sp.lArmRx, 'lArmRx'),
+        mixStart(sp.lArmRy, 'lArmRy'),
+        mixStart(sp.lArmRz, 'lArmRz')
+      );
+    }
+    if (rig.rightArmPivot) {
+      rig.rightArmPivot.rotation.set(
+        mixStart(sp.rArmRx, 'rArmRx'),
+        mixStart(sp.rArmRy, 'rArmRy'),
+        mixStart(sp.rArmRz, 'rArmRz')
+      );
+    }
+    if (rig.leftElbowPivot) {
+      rig.leftElbowPivot.rotation.set(
+        mixStart(sp.lElbRx, 'lElbRx'),
+        mixStart(sp.lElbRy, 'lElbRy'),
+        mixStart(sp.lElbRz, 'lElbRz')
+      );
+    }
+    if (rig.rightElbowPivot) {
+      rig.rightElbowPivot.rotation.set(
+        mixStart(sp.rElbRx, 'rElbRx'),
+        mixStart(sp.rElbRy, 'rElbRy'),
+        mixStart(sp.rElbRz, 'rElbRz')
+      );
+    }
+    if (rig.leftWristPivot) {
+      rig.leftWristPivot.rotation.set(
+        mixStart(sp.lWrRx, 'lWrRx'),
+        mixStart(sp.lWrRy, 'lWrRy'),
+        mixStart(sp.lWrRz, 'lWrRz')
+      );
+    }
+    if (rig.rightWristPivot) {
+      rig.rightWristPivot.rotation.set(
+        mixStart(sp.rWrRx, 'rWrRx'),
+        mixStart(sp.rWrRy, 'rWrRy'),
+        mixStart(sp.rWrRz, 'rWrRz')
+      );
+    }
     if (rig.leftLegPivot) {
-      rig.leftLegPivot.rotation.x = interp('lLegRx');
-      rig.leftLegPivot.rotation.z = interp('lLegRz');
+      rig.leftLegPivot.rotation.x = mixStart(sp.lLegRx, 'lLegRx');
+      rig.leftLegPivot.rotation.z = mixStart(sp.lLegRz, 'lLegRz');
     }
     if (rig.rightLegPivot) {
-      rig.rightLegPivot.rotation.x = interp('rLegRx');
-      rig.rightLegPivot.rotation.z = interp('rLegRz');
+      rig.rightLegPivot.rotation.x = mixStart(sp.rLegRx, 'rLegRx');
+      rig.rightLegPivot.rotation.z = mixStart(sp.rLegRz, 'rLegRz');
+    }
+    if (rig.leftKneePivot) {
+      rig.leftKneePivot.rotation.x = Math.min(0, mixStart(sp.lKneeRx, 'lKneeRx'));
+    }
+    if (rig.rightKneePivot) {
+      rig.rightKneePivot.rotation.x = Math.min(0, mixStart(sp.rKneeRx, 'rKneeRx'));
     }
   }
 
@@ -2307,6 +3982,7 @@ export class EnemyAgent {
       });
       return {
         attackHit: null,
+        compromisedSpotId: perception.discoveredCompromisedSpotId || null,
         state: this.state,
         enemyType: this.type,
         worldPos: { ...this.worldPos },
@@ -2327,19 +4003,26 @@ export class EnemyAgent {
     const hasDirectPlayerLOS = Boolean(
       playerContext?.playerWorldPos && checkLineOfSight(this.worldPos, playerContext.playerWorldPos, this.maze)
     );
-    const hasClearVisualAttackLOS =
-      this.type === ENEMY_TYPES.REVENANT
-        ? Boolean(
-            withinVerticalAttackReach &&
-              playerContext?.playerWorldPos &&
-              this._hasClearRevenantVisionLOS(playerContext.playerWorldPos, ignoreCompromisedSpotId)
-          )
-        : hasDirectPlayerLOS;
+    const hasClearVisualAttackLOS = Boolean(
+      withinVerticalAttackReach &&
+        playerContext?.playerWorldPos &&
+        hasDirectPlayerLOS &&
+        (!this.maze?.propColliders ||
+          hasUnobstructedPropVisionLineOfSight(
+            this.worldPos.x,
+            this.worldPos.z,
+            playerContext.playerWorldPos.x,
+            playerContext.playerWorldPos.z,
+            this.maze.propColliders,
+            ignoreCompromisedSpotId
+              ? { ignoreOwnerId: ignoreCompromisedSpotId, includeEnemyOnly: true }
+              : { includeEnemyOnly: true }
+          ))
+    );
     const hasClearMeleeStrikeLOS = Boolean(
       hasDirectPlayerLOS &&
         withinVerticalAttackReach &&
-        ((this.type !== ENEMY_TYPES.REVENANT && this.type !== ENEMY_TYPES.PHANTOM) ||
-          !this.maze?.propColliders ||
+        (!this.maze?.propColliders ||
           !playerContext?.playerWorldPos ||
           hasUnobstructedPropLineOfSight(
             this.worldPos.x,
@@ -2359,10 +4042,9 @@ export class EnemyAgent {
       case ENEMY_STATES.ATTACK: {
         this.isMovingThisFrame = false;
         this._hadChaseSightLastFrame = false;
+        const attackProgressPre = Math.min(1, this.attackTimer / Math.max(0.05, this.config.attackDuration));
         if (playerContext?.playerWorldPos) {
-          const hasAttackSight =
-            this.type === ENEMY_TYPES.REVENANT ? hasClearVisualAttackLOS : hasDirectPlayerLOS;
-          if (!isHidden && hasAttackSight) {
+          if (!isHidden && hasClearVisualAttackLOS) {
             this.awareness = 1.0;
             this.loseSightTimer = Math.max(this.loseSightTimer, this.config.loseSightDuration);
             this.lastKnownPlayerPos = { ...playerContext.playerWorldPos };
@@ -2370,11 +4052,60 @@ export class EnemyAgent {
               ? { ...playerContext.playerGridCell }
               : worldToGrid(playerContext.playerWorldPos.x, playerContext.playerWorldPos.z, this.maze);
           }
-          if (!isHidden && (this.type !== ENEMY_TYPES.REVENANT || hasClearVisualAttackLOS)) {
+
+          if (this.type === ENEMY_TYPES.REVENANT) {
+            const isWindup = this.attackTimer < this.config.attackHitDelay;
+            const isRecovery = attackProgressPre >= 0.72;
+            if (!isHidden && hasClearVisualAttackLOS) {
+              const turnRate = isWindup
+                ? this.config.turnSpeed * 1.7
+                : isRecovery
+                  ? this.config.turnSpeed * 1.15
+                  : this.config.turnSpeed * 0.48;
+              this._rotateTowardWorldPos(
+                playerContext.playerWorldPos.x,
+                playerContext.playerWorldPos.z,
+                turnRate,
+                scaledDelta
+              );
+            }
+
+            if (
+              isWindup &&
+              !isHidden &&
+              hasClearMeleeStrikeLOS &&
+              distToPlayer > 1.15 &&
+              distToPlayer <= effectiveAttackRange * 1.35
+            ) {
+              const ldx = playerContext.playerWorldPos.x - this.worldPos.x;
+              const ldz = playerContext.playerWorldPos.z - this.worldPos.z;
+              const ldist = Math.hypot(ldx, ldz) || 1;
+              const lungeStep = Math.min(distToPlayer - 1.05, 0.75 * scaledDelta);
+              if (lungeStep > 0) {
+                const lCol = resolveGridCollision(
+                  this.worldPos.x + (ldx / ldist) * lungeStep,
+                  this.worldPos.z + (ldz / ldist) * lungeStep,
+                  this.maze,
+                  {
+                    radius: this.config.radius || 0.64,
+                    propColliders: this.maze?.propColliders || null,
+                    passes: 3,
+                    includeEnemyOnly: true,
+                  }
+                );
+                this.worldPos.x = lCol.x;
+                this.worldPos.z = lCol.z;
+                if (this.mesh) {
+                  this.mesh.position.x = lCol.x;
+                  this.mesh.position.z = lCol.z;
+                }
+              }
+            }
+          } else if (!isHidden && hasClearVisualAttackLOS) {
             this._rotateTowardWorldPos(
               playerContext.playerWorldPos.x,
               playerContext.playerWorldPos.z,
-              this.config.turnSpeed * 1.4,
+              this.type === ENEMY_TYPES.PHANTOM ? this.config.turnSpeed * 1.35 : 14,
               scaledDelta
             );
           }
@@ -2428,10 +4159,26 @@ export class EnemyAgent {
           this._activeAttackVariation = null;
           this.currentPathWaypoints = [];
           this.currentPathIndex = 0;
+          this._stuckTimer = 0;
+          this._stuckRecoveryTimer = 0;
+          this._chaseStuckCount = 0;
           this._postAttackThreatTimer = 3.0;
-          if (!isHidden && (perception.canSee || this.loseSightTimer > 0)) {
+
+          const hasPostAttackCloseSense =
+            this.type === ENEMY_TYPES.REVENANT
+              ? this._canRevenantCloseSense(playerContext, distToPlayer, isHidden)
+              : distToPlayer <= this.config.closeProximityRange && hasClearVisualAttackLOS;
+
+          if (!isHidden && (perception.canSee || hasPostAttackCloseSense || this.loseSightTimer > 0)) {
             this.state = ENEMY_STATES.CHASE;
             this.awareness = 1.0;
+            if (hasClearVisualAttackLOS && playerContext?.playerWorldPos) {
+              this.loseSightTimer = Math.max(this.loseSightTimer, this.config.loseSightDuration);
+              this.lastKnownPlayerPos = { ...playerContext.playerWorldPos };
+              this.lastKnownPlayerCell = playerContext.playerGridCell
+                ? { ...playerContext.playerGridCell }
+                : worldToGrid(playerContext.playerWorldPos.x, playerContext.playerWorldPos.z, this.maze);
+            }
             this.repathCooldown = 0;
             this._needsImmediateRepath = true;
           } else {
@@ -2450,23 +4197,23 @@ export class EnemyAgent {
       }
 
       case ENEMY_STATES.CHASE: {
-        if (!isHidden && perception.canSee && playerContext?.playerWorldPos) {
-          this._rotateTowardWorldPos(
+        const closeCombatFaceRange = Math.max(effectiveAttackRange * 1.85, this.config.closeProximityRange || 2.0);
+        const hasLiveCombatVisual = Boolean(
+          !isHidden &&
+            playerContext?.playerWorldPos &&
+            (this.type === ENEMY_TYPES.REVENANT
+              ? perception.canSee || this._canRevenantCloseSense(playerContext, distToPlayer, isHidden)
+              : perception.canSee || (distToPlayer <= closeCombatFaceRange && hasClearVisualAttackLOS))
+        );
+
+        let combatYawDiff = 0;
+        if (hasLiveCombatVisual) {
+          combatYawDiff = this._rotateTowardWorldPos(
             playerContext.playerWorldPos.x,
             playerContext.playerWorldPos.z,
-            this.config.turnSpeed * 1.2,
+            this.type === ENEMY_TYPES.REVENANT ? this.config.turnSpeed * 1.25 : this.config.turnSpeed,
             scaledDelta
           );
-          this.awareness = 1.0;
-          this.loseSightTimer = this.config.loseSightDuration;
-          this.lastKnownPlayerPos = { ...playerContext.playerWorldPos };
-          this.lastKnownPlayerCell = playerContext.playerGridCell
-            ? { ...playerContext.playerGridCell }
-            : worldToGrid(playerContext.playerWorldPos.x, playerContext.playerWorldPos.z, this.maze);
-          this._hadChaseSightLastFrame = true;
-        } else {
-          this.loseSightTimer = Math.max(0, this.loseSightTimer - scaledDelta);
-          this._hadChaseSightLastFrame = false;
         }
 
         if (
@@ -2484,42 +4231,237 @@ export class EnemyAgent {
           distToPlayer <= effectiveAttackRange &&
           (!playerContext?.playerWorldPos || hasClearMeleeStrikeLOS)
         ) {
-          this.isMovingThisFrame = false;
-          this._dampLimbs(scaledDelta);
-          break;
-        }
+          const prevKnownPos = this.lastKnownPlayerPos;
+          const playerMovedInMelee = Boolean(
+            prevKnownPos &&
+              playerContext?.playerWorldPos &&
+              Math.hypot(
+                playerContext.playerWorldPos.x - prevKnownPos.x,
+                playerContext.playerWorldPos.z - prevKnownPos.z
+              ) > 0.012
+          );
+          this.awareness = 1.0;
+          this.loseSightTimer = this.config.loseSightDuration;
+          this._hadChaseSightLastFrame = true;
+          if (playerContext?.playerWorldPos) {
+            this.lastKnownPlayerPos = { ...playerContext.playerWorldPos };
+            this.lastKnownPlayerCell = playerContext.playerGridCell
+              ? { ...playerContext.playerGridCell }
+              : worldToGrid(playerContext.playerWorldPos.x, playerContext.playerWorldPos.z, this.maze);
+          }
 
-        if (isHidden || (!perception.canSee && this.loseSightTimer <= 0)) {
-          this.state = ENEMY_STATES.INVESTIGATE;
-          this.investigateTarget = this.lastKnownPlayerCell || this.getGridCell();
-          this.repathCooldown = 0;
+          let repositionMoved = false;
+          if (
+            this.type === ENEMY_TYPES.REVENANT &&
+            playerContext?.playerWorldPos &&
+            playerMovedInMelee &&
+            (Math.abs(combatYawDiff) > 0.22 || distToPlayer > 1.35)
+          ) {
+            const pDx = playerContext.playerWorldPos.x - this.worldPos.x;
+            const pDz = playerContext.playerWorldPos.z - this.worldPos.z;
+            const pDist = Math.hypot(pDx, pDz) || 1;
+            const desiredStandoff = 1.18;
+            const stalkSpeed = this.config.chaseSpeed * effectiveSpeedMult * 0.46;
+            const approachGap = Math.max(0, pDist - desiredStandoff);
+            const moveStep = Math.min(stalkSpeed * dt, Math.max(approachGap, stalkSpeed * dt * 0.55));
+            if (moveStep > 1e-4) {
+              const ux = pDx / pDist;
+              const uz = pDz / pDist;
+              const col = resolveGridCollision(
+                this.worldPos.x + ux * moveStep,
+                this.worldPos.z + uz * moveStep,
+                this.maze,
+                {
+                  radius: this.config.radius || 0.64,
+                  propColliders: this.maze?.propColliders || null,
+                  passes: 3,
+                  includeEnemyOnly: true,
+                }
+              );
+              const movedDist = Math.hypot(col.x - this.worldPos.x, col.z - this.worldPos.z);
+              if (movedDist > 1e-4) {
+                this.worldPos.x = col.x;
+                this.worldPos.z = col.z;
+                if (this.mesh) {
+                  this.mesh.position.x = col.x;
+                  this.mesh.position.z = col.z;
+                  this.mesh.rotation.y = this.yaw;
+                }
+                this.isMovingThisFrame = true;
+                this._animateLimbs(this.config.chaseSpeed * 0.46, scaledDelta);
+                repositionMoved = true;
+              }
+            }
+          }
+
+          if (!repositionMoved) {
+            this.isMovingThisFrame = false;
+            this._dampLimbs(scaledDelta);
+          }
+          this.currentPathWaypoints = [];
+          this.currentPathIndex = 0;
+          this._stuckTimer = 0;
           this._needsImmediateRepath = true;
           break;
         }
 
-        const chaseGoalCell =
-          this.lastKnownPlayerCell ||
-          (this.lastKnownPlayerPos
-            ? worldToGrid(this.lastKnownPlayerPos.x, this.lastKnownPlayerPos.z, this.maze)
-            : null);
+        const revenantCloseCombatVisible = this._canRevenantCloseSense(
+          playerContext,
+          distToPlayer,
+          isHidden
+        );
 
-        if (
-          chaseGoalCell &&
-          (this._needsImmediateRepath ||
-            this.repathCooldown <= 0 ||
+        if (!isHidden && (perception.canSee || revenantCloseCombatVisible) && playerContext?.playerWorldPos) {
+          this.awareness = 1.0;
+          this.loseSightTimer = this.config.loseSightDuration;
+          this._hadChaseSightLastFrame = true;
+          this.lastKnownPlayerPos = { ...playerContext.playerWorldPos };
+          this.lastKnownPlayerCell = playerContext.playerGridCell
+            ? { ...playerContext.playerGridCell }
+            : worldToGrid(playerContext.playerWorldPos.x, playerContext.playerWorldPos.z, this.maze);
+
+          const curCell = this.getGridCell();
+          const pCell = this.lastKnownPlayerCell;
+          const inSameCell = Boolean(curCell && pCell && curCell.row === pCell.row && curCell.col === pCell.col);
+          const usesCollisionAwareNav = this._usesCollisionAwareNavigation();
+          const safeDirect =
+            usesCollisionAwareNav && playerContext?.playerWorldPos
+              ? this._resolveSafeTargetWorldPos(playerContext.playerWorldPos, pCell)
+              : null;
+          const directTargetPos = safeDirect || playerContext.playerWorldPos;
+          const clearanceRadius = this._getNavigationClearanceRadius();
+          const hasCorridorSight = Boolean(
+            directTargetPos &&
+              (usesCollisionAwareNav
+                ? checkCorridorLineOfSight(this.worldPos, directTargetPos, this.maze, clearanceRadius)
+                : hasDirectPlayerLOS)
+          );
+          const directSteerCap =
+            this.type === ENEMY_TYPES.REVENANT
+              ? Math.max(18.0, (this.config.visionRange || 10.5) * 1.6)
+              : Math.max(14.0, (this.config.visionRange || 12.5) * 1.25);
+          const canCollisionAwareSteerDirect =
+            usesCollisionAwareNav &&
+            ((hasCorridorSight && distToPlayer <= directSteerCap) ||
+              (inSameCell && !this.maze?.propColliders));
+
+          if (canCollisionAwareSteerDirect || (this.type === ENEMY_TYPES.WRAITH && inSameCell)) {
+            if (distToPlayer > effectiveAttackRange) {
+              this.currentPathWaypoints = [{ x: directTargetPos.x, z: directTargetPos.z }];
+              this.currentPathIndex = 0;
+              this.targetGridCell = pCell;
+              this._needsImmediateRepath = false;
+              this._chaseStuckCount = 0;
+              this.repathCooldown =
+                usesCollisionAwareNav && distToPlayer <= 5.0 ? 0.14 : this._getChaseRepathInterval();
+            }
+          } else if (
+            usesCollisionAwareNav &&
+            hasDirectPlayerLOS &&
+            distToPlayer <= 6.5 &&
+            (this._needsImmediateRepath ||
+              this.repathCooldown <= 0 ||
+              this.currentPathWaypoints.length === 0 ||
+              this.currentPathIndex >= this.currentPathWaypoints.length)
+          ) {
+            const approachPos =
+              this._findBestMeleeApproachPos(
+                playerContext.playerWorldPos,
+                this.config.radius || 0.64,
+                ignoreCompromisedSpotId
+              ) || directTargetPos;
+            if (approachPos) {
+              if (checkCorridorLineOfSight(this.worldPos, approachPos, this.maze, clearanceRadius)) {
+                this.currentPathWaypoints = [{ x: approachPos.x, z: approachPos.z }];
+                this.currentPathIndex = 0;
+                this.targetGridCell = pCell;
+                this._needsImmediateRepath = false;
+                this._chaseStuckCount = 0;
+                this.repathCooldown = 0.14;
+              } else {
+                const detour = this._buildPropDetourSegment(this.worldPos, approachPos, clearanceRadius);
+                if (detour && detour.length > 0) {
+                  this.currentPathWaypoints = detour;
+                  this.currentPathIndex = 0;
+                  this.targetGridCell = pCell;
+                  this._needsImmediateRepath = false;
+                  this._chaseStuckCount = 0;
+                  this.repathCooldown = 0.18;
+                } else if (this.lastKnownPlayerCell) {
+                  const planned = this._tryNavigateToCell(this.lastKnownPlayerCell, {
+                    runtimeOptions,
+                    urgent: true,
+                    targetWorldPos: approachPos,
+                  });
+                  if (planned) {
+                    this._needsImmediateRepath = false;
+                    this._chaseStuckCount = 0;
+                    this.repathCooldown = 0.18;
+                  }
+                }
+              }
+            }
+          } else if (
+            this.lastKnownPlayerCell &&
+            (this._needsImmediateRepath ||
+              this.repathCooldown <= 0 ||
+              this.currentPathWaypoints.length === 0 ||
+              !this.targetGridCell ||
+              this.targetGridCell.row !== this.lastKnownPlayerCell.row ||
+              this.targetGridCell.col !== this.lastKnownPlayerCell.col)
+          ) {
+            const didRepath = this._tryNavigateToCell(this.lastKnownPlayerCell, {
+              runtimeOptions,
+              urgent: this._needsImmediateRepath,
+              targetWorldPos: this.lastKnownPlayerPos,
+            });
+            if (didRepath) {
+              this.repathCooldown = this._getChaseRepathInterval();
+              this._needsImmediateRepath = false;
+            }
+          }
+        } else {
+          if (this._hadChaseSightLastFrame) {
+            this._hadChaseSightLastFrame = false;
+            this.currentPathWaypoints = [];
+            this.currentPathIndex = 0;
+            this._needsImmediateRepath = true;
+            this.repathCooldown = 0;
+          }
+          const decayMultiplier = perception.isHidingSpotConcealed || isHidden ? 1.85 : 1.0;
+          this.loseSightTimer = Math.max(0, this.loseSightTimer - scaledDelta * decayMultiplier);
+          if (this.loseSightTimer <= 0) {
+            this.loseSightTimer = 0;
+            this.state = ENEMY_STATES.INVESTIGATE;
+            this.investigateTarget = this.lastKnownPlayerCell || this.getGridCell();
+            this._chaseStuckCount = 0;
+            this.repathCooldown = 0;
+            this._needsImmediateRepath = true;
+            if (this.investigateTarget) {
+              this._tryNavigateToCell(this.investigateTarget, {
+                runtimeOptions,
+                urgent: true,
+                targetWorldPos: this.lastKnownPlayerPos,
+              });
+            }
+            break;
+          }
+
+          const needsCornerPath =
+            this._needsImmediateRepath ||
             this.currentPathWaypoints.length === 0 ||
-            !this.targetGridCell ||
-            this.targetGridCell.row !== chaseGoalCell.row ||
-            this.targetGridCell.col !== chaseGoalCell.col)
-        ) {
-          const didRepath = this._tryNavigateToCell(chaseGoalCell, {
-            runtimeOptions,
-            urgent: this._needsImmediateRepath,
-            targetWorldPos: this.lastKnownPlayerPos,
-          });
-          if (didRepath) {
-            this.repathCooldown = this._getChaseRepathInterval();
-            this._needsImmediateRepath = false;
+            this.currentPathIndex >= this.currentPathWaypoints.length;
+          if (needsCornerPath && this.lastKnownPlayerCell) {
+            const planned = this._tryNavigateToCell(this.lastKnownPlayerCell, {
+              runtimeOptions,
+              urgent: true,
+              targetWorldPos: this.lastKnownPlayerPos,
+            });
+            if (planned) {
+              this._needsImmediateRepath = false;
+              this._chaseStuckCount = 0;
+              this.repathCooldown = this._getChaseRepathInterval();
+            }
           }
         }
 
@@ -2767,6 +4709,7 @@ export class EnemyAgent {
     return {
       attackHit,
       recoveredFromIncapacitation: false,
+      compromisedSpotId: perception.discoveredCompromisedSpotId || null,
       enemyId: this.id,
       state: this.state,
       enemyType: this.type,

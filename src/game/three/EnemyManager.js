@@ -1,5 +1,10 @@
 import * as THREE from 'three';
 import { placeEnemiesWithReport } from '../generation/enemyPlacement.js';
+import { exploreReachableCells } from '../generation/pathfinder.js';
+import {
+  allocateEnemyQuantitiesForLevel,
+  selectEnemiesForLevel,
+} from '../mechanics/levelProgression.js';
 import { CELL_SIZE } from '../world/worldCoords.js';
 import {
   ECHO_PULSE_RADIUS_TILES,
@@ -47,9 +52,11 @@ export class EnemyManager {
 
     this._attackHitsScratch = [];
     this._recoveredEnemiesScratch = [];
+    this._compromisedSpotsScratch = [];
     this._updateResultScratch = {
       attackHits: this._attackHitsScratch,
       recoveredEnemies: this._recoveredEnemiesScratch,
+      compromisedSpots: this._compromisedSpotsScratch,
       enemyCount: 0,
       chasingCount: 0,
       incapacitatedCount: 0,
@@ -174,11 +181,44 @@ export class EnemyManager {
 
     let placements = Array.isArray(maze.enemies) ? maze.enemies : null;
     if (!placements) {
-      const report = placeEnemiesWithReport(maze, {
-        level: Number(options?.level ?? maze?.level ?? 1),
-        enemyConfig: options?.enemyConfig ?? maze?.enemyConfig ?? null,
+      const level = Number(options?.level ?? maze?.level ?? 1);
+      const enemyConfig = options?.enemyConfig ?? maze?.enemyConfig ?? null;
+      const seed = options?.seed ?? maze?.seed;
+      const baseSeed = options?.baseSeed ?? maze?.baseSeed;
+      const rows = Array.isArray(maze.grid) ? maze.grid.length : Number(maze.rows || 0);
+      const cols = rows > 0 && Array.isArray(maze.grid[0]) ? maze.grid[0].length : Number(maze.cols || 0);
+      const startCell = maze.start || maze.playerStart || { row: 1, col: 1 };
+      const reachability = maze.grid ? exploreReachableCells(maze.grid, startCell) : null;
+      const walkableCount = Number(
+        maze.walkableCount ?? reachability?.reachableCount ?? Math.max(1, Math.floor((rows * cols) / 2))
+      );
+      const enemySelection =
+        options?.enemySelection ||
+        selectEnemiesForLevel({
+          level,
+          baseSeed,
+          seed,
+          enemyConfig,
+        });
+      const enemyAllocation =
+        options?.enemyAllocation ||
+        allocateEnemyQuantitiesForLevel({
+          level,
+          baseSeed,
+          seed,
+          rows,
+          cols,
+          walkableCount,
+          selection: enemySelection,
+          enemyConfig,
+        });
+      const placed = placeEnemiesWithReport(maze, {
+        level,
+        enemyConfig,
+        enemySelection,
+        enemyAllocation,
       });
-      placements = Array.isArray(report?.placements) ? report.placements : [];
+      placements = Array.isArray(placed?.enemies) ? placed.enemies : [];
     }
 
     const spawned = [];
@@ -361,6 +401,7 @@ export class EnemyManager {
   update(delta, playerContext = {}, runtimeOptions = {}) {
     this._attackHitsScratch.length = 0;
     this._recoveredEnemiesScratch.length = 0;
+    this._compromisedSpotsScratch.length = 0;
     this._updateResultScratch.enemyCount = 0;
     this._updateResultScratch.chasingCount = 0;
     this._updateResultScratch.incapacitatedCount = 0;
@@ -425,6 +466,12 @@ export class EnemyManager {
           type: enemy.type,
         });
       }
+      if (
+        stepRes?.compromisedSpotId &&
+        !this._compromisedSpotsScratch.includes(stepRes.compromisedSpotId)
+      ) {
+        this._compromisedSpotsScratch.push(stepRes.compromisedSpotId);
+      }
     }
 
     this._updateResultScratch.chasingCount = chasingCount;
@@ -468,6 +515,7 @@ export class EnemyManager {
     this._lightCandidatesScratch.length = 0;
     this._attackHitsScratch.length = 0;
     this._recoveredEnemiesScratch.length = 0;
+    this._compromisedSpotsScratch.length = 0;
     this.rootGroup?.clear?.();
   }
 

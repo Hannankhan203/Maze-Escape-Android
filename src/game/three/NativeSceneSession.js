@@ -209,6 +209,7 @@ export class NativeSceneSession {
     this._deferSceneBuild = Boolean(options.deferSceneBuild);
     this._initialSnapshot = options.initialSnapshot || null;
 
+    const rawInitialGameplay = options.initialGameplayState || null;
     this._onStaminaChange =
       typeof options.onStaminaChange === 'function' ? options.onStaminaChange : null;
     this._onFlashlightChange =
@@ -469,7 +470,6 @@ export class NativeSceneSession {
             ),
       activeEffects: options.initialGameplayState?.activeEffects || null,
     };
-    const rawInitialGameplay = options.initialGameplayState;
     this._initialGameplayStateToSync =
       rawInitialGameplay &&
       typeof rawInitialGameplay === 'object' &&
@@ -3146,7 +3146,7 @@ export class NativeSceneSession {
       } else if (revenantOnly) {
         if (!isRevenant) continue;
       } else if (midEntry) {
-        if (!isRevenant && !isPhantom) continue;
+        if (!isRevenant && !isPhantom && !isWraith) continue;
       } else if (!isRevenant && !isPhantom && !isWraith) {
         continue;
       }
@@ -3206,8 +3206,7 @@ export class NativeSceneSession {
           playerPos.z,
           maze
         ) &&
-        (!(isPhantom || isRevenant) ||
-          !propColliders ||
+        (!propColliders ||
           hasUnobstructedPropVisionLineOfSight(
             enemy.worldPos.x,
             enemy.worldPos.z,
@@ -3228,8 +3227,7 @@ export class NativeSceneSession {
             entryAnchor.z,
             maze
           ) &&
-          (!(isPhantom || isRevenant) ||
-            !propColliders ||
+          (!propColliders ||
             hasUnobstructedPropVisionLineOfSight(
               enemy.worldPos.x,
               enemy.worldPos.z,
@@ -3272,7 +3270,7 @@ export class NativeSceneSession {
           : playerPos;
 
       const visualPerception =
-        (isRevenant || isPhantom) && hasLOS
+        (isRevenant || isPhantom || isWraith) && hasLOS
           ? enemy._checkPerception?.({
               playerWorldPos: sightTargetPos,
               activeEffects,
@@ -3314,6 +3312,14 @@ export class NativeSceneSession {
               visualPerception?.canSee))
       );
 
+      const isWraithActiveVisualSpot = Boolean(
+        isWraith &&
+          hasLOS &&
+          (effectiveDist <= closeProxRange ||
+            ((enemy._hasLiveUpdate || (enemy.awareness || 0) >= 0.45) &&
+              visualPerception?.canSee))
+      );
+
       const isCompromisedSpotThreat = Boolean(
         (isRevenant || isPhantom || isWraith) &&
           targetSpot &&
@@ -3348,6 +3354,7 @@ export class NativeSceneSession {
           isRevenantActiveVisualSpot ||
           isPhantomAlertedCloseThreat ||
           isPhantomActiveVisualSpot ||
+          isWraithActiveVisualSpot ||
           isCompromisedSpotThreat)
       ) {
         return buildDenial();
@@ -3357,13 +3364,11 @@ export class NativeSceneSession {
         isEnteringSpot &&
         ((isRevenant
           ? isRevenantCloseProximityMatch
-          : isPhantom && hasLOS && effectiveDist <= closeProxRange) ||
-          (hasLOS &&
-            enemy._checkPerception?.({
-              playerWorldPos: sightTargetPos,
-              activeEffects,
-              maze,
-            })?.canSee))
+          : (isPhantom || isWraith) &&
+            hasLOS &&
+            effectiveDist <= closeProxRange &&
+            Math.abs(((sightTargetPos?.y ?? playerPos?.y) || 0) - (enemy.worldPos?.y || 0)) < 1.15) ||
+          (hasLOS && visualPerception?.canSee))
       ) {
         return buildDenial();
       }
@@ -3452,12 +3457,6 @@ export class NativeSceneSession {
       ) {
         continue;
       }
-      const enemyType = enemy.getType?.() || enemy.type;
-      const isRevenant =
-        enemyType === ENEMY_TYPES.REVENANT || enemyType === 'revenant';
-      const isPhantom =
-        enemyType === ENEMY_TYPES.PHANTOM || enemyType === 'phantom';
-
       if (
         enemy.state === ENEMY_STATES.CHASE ||
         enemy.state === ENEMY_STATES.ATTACK
@@ -3468,7 +3467,6 @@ export class NativeSceneSession {
         );
         const visionRange = enemy.config?.visionRange || 9;
         const withinVertical =
-          !isRevenant ||
           Math.abs((playerPos.y || 0) - (enemy.worldPos?.y || 0)) < 1.15;
         if (
           withinVertical &&
@@ -3480,8 +3478,7 @@ export class NativeSceneSession {
             playerPos.z,
             maze
           ) &&
-          (!(isPhantom || isRevenant) ||
-            !propColliders ||
+          (!propColliders ||
             hasUnobstructedPropVisionLineOfSight(
               enemy.worldPos.x,
               enemy.worldPos.z,
@@ -3535,7 +3532,9 @@ export class NativeSceneSession {
         enemyType === ENEMY_TYPES.REVENANT || enemyType === 'revenant';
       const isPhantom =
         enemyType === ENEMY_TYPES.PHANTOM || enemyType === 'phantom';
-      if (!isRevenant && !isPhantom) continue;
+      const isWraith =
+        enemyType === ENEMY_TYPES.WRAITH || enemyType === 'wraith';
+      if (!isRevenant && !isPhantom && !isWraith) continue;
       if (typeof enemy.onPlayerExitedHiding === 'function') {
         enemy.onPlayerExitedHiding(pos, exitCell, {
           forced: Boolean(forced),
@@ -3580,7 +3579,9 @@ export class NativeSceneSession {
     const cancelReason =
       denial.reason === 'phantom_spotted'
         ? 'phantom_spotted_mid_entry'
-        : 'revenant_spotted_mid_entry';
+        : denial.reason === 'wraith_spotted'
+          ? 'wraith_spotted_mid_entry'
+          : 'revenant_spotted_mid_entry';
     this._hidingCoordinator.cancel({
       immediate: true,
       reason: cancelReason,
@@ -3806,8 +3807,8 @@ export class NativeSceneSession {
     this.cameraShakeIntensity = !this._renderConfig.reducedMotion ? 0.28 : 0;
 
     const isGameOver = nextHealth <= 0;
-    if (!isGameOver && this._hidingCoordinator?.isActive?.()) {
-      this._hidingCoordinator.handleDamage({ lethal: false });
+    if (this._hidingCoordinator?.isActive?.()) {
+      this._hidingCoordinator.handleDamage({ lethal: isGameOver });
     }
     if (isGameOver) {
       this.setTerminalGameState({ isGameOver: true });
@@ -7357,6 +7358,18 @@ export class NativeSceneSession {
       runtimeOpts.highContrast = Boolean(this._renderConfig.highContrast);
 
       const enemyResult = enemyManager.update(dt, playerCtx, runtimeOpts);
+      const compromisedSpots = enemyResult?.compromisedSpots;
+      if (
+        Array.isArray(compromisedSpots) &&
+        compromisedSpots.length > 0 &&
+        !hidingPerception?.compromised
+      ) {
+        for (let i = 0; i < compromisedSpots.length; i += 1) {
+          this.hidingSpotManager?.markSpotCompromised?.(compromisedSpots[i], {
+            spottedEntering: false,
+          });
+        }
+      }
       const attackHits = enemyResult?.attackHits;
       if (Array.isArray(attackHits) && attackHits.length > 0) {
         for (let i = 0; i < attackHits.length; i += 1) {
@@ -7366,14 +7379,19 @@ export class NativeSceneSession {
             (hit.enemyType === ENEMY_TYPES.PHANTOM ||
               hit.enemyType === 'phantom' ||
               hit.enemyType === ENEMY_TYPES.REVENANT ||
-              hit.enemyType === 'revenant') &&
+              hit.enemyType === 'revenant' ||
+              hit.enemyType === ENEMY_TYPES.WRAITH ||
+              hit.enemyType === 'wraith') &&
             this._hidingCoordinator?.isEntering?.()
           ) {
             this._abortAnyEnteringHidingController(
               hit.enemyType === ENEMY_TYPES.PHANTOM ||
                 hit.enemyType === 'phantom'
                 ? 'phantom_attack_mid_entry'
-                : 'revenant_attack_mid_entry'
+                : hit.enemyType === ENEMY_TYPES.WRAITH ||
+                    hit.enemyType === 'wraith'
+                  ? 'wraith_attack_mid_entry'
+                  : 'revenant_attack_mid_entry'
             );
           }
           this.applyDamage(hit.damage, {

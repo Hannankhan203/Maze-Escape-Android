@@ -1,7 +1,10 @@
 import * as THREE from 'three';
 import { ENEMY_TYPES, normalizeEnemyType } from '../generation/enemyPlacement.js';
 import { gridToWorld } from '../world/worldCoords.js';
-import { DEFAULT_RENDER_QUALITY_PRESET, RENDER_QUALITY_PRESETS } from './renderConfig.js';
+import {
+  DEFAULT_RENDER_QUALITY_PRESET,
+  normalizeQualityPreset,
+} from './renderConfig.js';
 import {
   applyMaterialTierToObject3D,
   createTieredMaterial,
@@ -55,9 +58,8 @@ registerSharedPoolClearer(() => {
   sharedGeos = null;
 });
 
-function useLambertForPreset(qualityPreset) {
-  const key = qualityPreset || DEFAULT_RENDER_QUALITY_PRESET;
-  return RENDER_QUALITY_PRESETS[key]?.materials === 'lambert';
+function shouldUseLambertForPreset(qualityPreset) {
+  return normalizeQualityPreset(qualityPreset) === 'performance';
 }
 
 const ARCHETYPE_PALETTES = Object.freeze({
@@ -242,7 +244,8 @@ export function buildEnemy({
   const enemyType = normalizeEnemyType(type);
   const palette = ARCHETYPE_PALETTES[enemyType] || ARCHETYPE_PALETTES[ENEMY_TYPES.WRAITH];
   const geos = getSharedGeos();
-  const useLambert = useLambertForPreset(qualityPreset);
+  const normalizedPreset = normalizeQualityPreset(qualityPreset);
+  const useLambert = shouldUseLambertForPreset(normalizedPreset);
   const scaleFactor = Number.isFinite(config?.scale) ? config.scale : palette.scale;
   const hipHeight = palette.hipHeight;
 
@@ -539,7 +542,7 @@ export function buildEnemy({
     state: 'patrol',
     sensorLightEnabled: Boolean(sensorLightEnabled),
     watchersEyeRevealEnabled: false,
-    qualityPreset: qualityPreset || DEFAULT_RENDER_QUALITY_PRESET,
+    qualityPreset: normalizedPreset,
     rig: {
       scaleGroup,
       upperBodyPivot,
@@ -704,10 +707,10 @@ export function setEnemySensorLightEnabled(enemyRoot, enabled) {
 export function setEnemyQualityPreset(enemyRoot, qualityPreset) {
   const rig = enemyRoot?.userData?.rig;
   if (!rig) return false;
-  const nextPreset = qualityPreset || DEFAULT_RENDER_QUALITY_PRESET;
+  const nextPreset = normalizeQualityPreset(qualityPreset);
   if (enemyRoot.userData.qualityPreset === nextPreset) return false;
   enemyRoot.userData.qualityPreset = nextPreset;
-  const useLambert = useLambertForPreset(nextPreset);
+  const useLambert = shouldUseLambertForPreset(nextPreset);
   const changed = applyMaterialTierToObject3D(enemyRoot, useLambert);
   updateEnemyVisualState(enemyRoot, enemyRoot.userData.state, {
     incapacitated: enemyRoot.userData.state === 'incapacitated',
