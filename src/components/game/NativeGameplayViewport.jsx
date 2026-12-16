@@ -696,6 +696,22 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     return false;
   }, []);
 
+  const getIncapacitatedEnemySnapshots = useCallback(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.getIncapacitatedEnemySnapshots?.() || [];
+    }
+    return [];
+  }, []);
+
+  const applyRestoredIncapacitatedEnemies = useCallback((entries) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.applyRestoredIncapacitatedEnemies?.(entries) || [];
+    }
+    return [];
+  }, []);
+
   const beginLookTouch = useCallback((identifier, x, y) => {
     const session = sessionRef.current;
     if (
@@ -927,6 +943,8 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       setEnemyManager,
       emitSound,
       applyDamage,
+      getIncapacitatedEnemySnapshots,
+      applyRestoredIncapacitatedEnemies,
       movementInputRef: activeMovementInputRef,
     }),
     [
@@ -987,6 +1005,8 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       setEnemyManager,
       emitSound,
       applyDamage,
+      getIncapacitatedEnemySnapshots,
+      applyRestoredIncapacitatedEnemies,
       activeMovementInputRef,
     ]
   );

@@ -4,7 +4,7 @@ import {
   FLARE_ADS_REDUCED_MOTION_FOV_DEG,
   FLARE_AIM_IN_RATE,
   FLARE_AIM_OUT_RATE,
-  FLARE_AIM_RAY_DISTANCE,
+  FLARE_AIM_LOOKAHEAD_DISTANCE,
   FLARE_DRAW_DURATION_SEC,
   FLARE_FEEDBACK_TYPES,
   FLARE_FIRE_COOLDOWN_SEC,
@@ -24,9 +24,12 @@ import {
   computeFlareReserveAmmo,
   normalizeFlareAmmo,
   normalizeFlareChamberLoaded,
+  normalizeFlareEnemyType,
+  resolveEnemyIncapacitationDuration,
   resolveFlareAmmoCap,
-  traceMazeEnvironmentRay,
 } from '../mechanics/flareGunConfig';
+import { resolveSweptFlareStep } from '../mechanics/flareProjectilePhysics';
+import { ENEMY_STATES, ENEMY_TYPES } from './EnemyAgent';
 import {
   HIDING_SPOT_CONFIG,
   HIDING_SPOT_TYPES,
@@ -94,7 +97,11 @@ import {
   shouldPublishStaminaHudSnapshot,
 } from './staminaHudUtils';
 import { worldToGrid } from '../world/worldCoords';
-import { resolveSafeSpawnPosition } from '../world/gridCollision';
+import {
+  hasLineOfSightInMaze,
+  resolveSafeSpawnPosition,
+} from '../world/gridCollision';
+import { hasUnobstructedPropVisionLineOfSight } from '../world/propCollision';
 import {
   EXTRACTION_SEQUENCE_STAGES,
   SPAWN_SEQUENCE_STAGES,
@@ -142,6 +149,14 @@ const FP_HAZARD_REAR_WALL_RADIUS = 0.24;
 const MINIMAP_TELEMETRY_INTERVAL_MS = 55;
 const MINIMAP_POS_DELTA_SQ_EPSILON = 1e-4;
 const MINIMAP_YAW_DELTA_EPSILON = 0.005;
+
+const WRAITH_HIDING_DENIAL_MESSAGE = "WRAITH IS NEARBY — YOU CAN'T HIDE!";
+const PHANTOM_HIDING_DENIAL_MESSAGE =
+  "PHANTOM HAS DETECTED YOU — YOU CAN'T HIDE!";
+const REVENANT_HIDING_DENIAL_MESSAGE =
+  "REVENANT HAS SPOTTED YOU — YOU CAN'T HIDE!";
+const FLARE_IMPACT_ENEMY_SCALE = 1.65;
+const FLARE_IMPACT_ENV_SCALE = 1.0;
 
 function clamp(value, min, max) {
   return value < min ? min : value > max ? max : value;
@@ -199,6 +214,11 @@ export class NativeSceneSession {
     this._onFlashlightChange =
       typeof options.onFlashlightChange === 'function'
         ? options.onFlashlightChange
+        : null;
+    this._pendingRestoredIncapacitatedEnemies =
+      Array.isArray(rawInitialGameplay?.restoredIncapacitatedEnemies) &&
+      rawInitialGameplay.restoredIncapacitatedEnemies.length > 0
+        ? rawInitialGameplay.restoredIncapacitatedEnemies
         : null;
     this._onWeaponStateChange =
       typeof options.onWeaponStateChange === 'function'
@@ -267,6 +287,14 @@ export class NativeSceneSession {
     this._onHidingAudioEvent =
       typeof options.onHidingAudioEvent === 'function'
         ? options.onHidingAudioEvent
+        : null;
+    this._onPlayerDamage =
+      typeof options.onPlayerDamage === 'function'
+        ? options.onPlayerDamage
+        : null;
+    this._onHidingDenied =
+      typeof options.onHidingDenied === 'function'
+        ? options.onHidingDenied
         : null;
     this._onContextLost =
       typeof options.onContextLost === 'function' ? options.onContextLost : null;
@@ -587,6 +615,22 @@ export class NativeSceneSession {
       rearCompZ: 0,
     };
 
+    // Enemy AI, perception, sound propagation, combat damage & incapacitation state
+    this.damageImmunityDuration = 1.1;
+    this.damageImmunityTimer = 0;
+    this.damageFeedbackTimer = 0;
+    this.cameraShakeIntensity = 0;
+    this._hadDamageShake = false;
+    this._soundEvent = null;
+    this._soundTimer = 0;
+    this._nextSoundEventId = 0;
+    this._lastHidingDenialNoticeTime = 0;
+    this._lastIncapacitatedSyncKey = '';
+    this._incapacitationEventSeq = 0;
+    this._mazeGenerationToken = 0;
+    this._handledEchoPulseIds = new Set();
+    this._externalEnemyManager = null;
+
     // Embodied FP / visibility handoff / flashlight re-parenting state
     this._cameraVisibilityHandoff = {
       active: false,
@@ -615,27 +659,24 @@ export class NativeSceneSession {
     this._muzzleEyeScratch = new THREE.Vector3();
     this._muzzleSegScratch = new THREE.Vector3();
     this._launchDirScratch = new THREE.Vector3();
-    this._aimHitScratch = {
-      hit: false,
-      distance: 0,
-      hitType: null,
-      x: 0,
-      y: 0,
-      z: 0,
-      nx: 0,
-      ny: 0,
-      nz: 0,
+    this._flareEyePosScratch = new THREE.Vector3();
+    this._flareCamRayStartScratch = new THREE.Vector3();
+    this._flareCamRayEndScratch = new THREE.Vector3();
+    this._flareMuzzleStartScratch = { x: 0, y: 0, z: 0 };
+    this._flareMuzzleEndScratch = { x: 0, y: 0, z: 0 };
+    this._enemyPlayerContextScratch = {
+      playerWorldPos: null,
+      playerGridCell: null,
+      playerMotion: null,
+      playerHidden: false,
+      hidingSpot: null,
+      activeEffects: null,
+      soundEvent: null,
     };
-    this._muzzleBlockHitScratch = {
-      hit: false,
-      distance: 0,
-      hitType: null,
-      x: 0,
-      y: 0,
-      z: 0,
-      nx: 0,
-      ny: 0,
-      nz: 0,
+    this._enemyRuntimeOptsScratch = {
+      particlesEnabled: false,
+      reducedMotion: false,
+      highContrast: false,
     };
     this._fpWeaponPayloadScratch = {
       weaponState: WEAPON_STATES.EMPTY_HANDS,
@@ -770,6 +811,8 @@ export class NativeSceneSession {
             onFurnitureCue: (cuePayload) => this._emitFurnitureCue(cuePayload),
             onHidingAudioEvent: (audioPayload) =>
               this._dispatchSpotManagerAudioEvent(audioPayload),
+            onFlareImpact: (swept, slot) =>
+              this._handleFlareProjectileImpact(swept, slot),
           }
         );
         this._completeSceneSetup(controller, builtConfig);
@@ -852,7 +895,17 @@ export class NativeSceneSession {
       stagedHighActivation && this._renderConfig?.presetId === 'high'
     );
     this.mazeController = controller;
+    this._mazeGenerationToken += 1;
     const maze = this.mazeSceneData?.maze ?? null;
+    if (maze && controller.propColliders && !maze.propColliders) {
+      maze.propColliders = controller.propColliders;
+    }
+    controller.hidingSpotManager?.setEntryValidator?.((spot, opts) =>
+      this._tryHandleHidingDenial(spot, {
+        revenantOnly: Boolean(opts?.revenantOnly),
+        midEntry: Boolean(opts?.midEntry),
+      })
+    );
     const playerGroup = controller.playerGroup || null;
     const pose = controller.cameraPose || null;
     const initialOrientation = controller.playerOrientation || null;
@@ -1012,6 +1065,17 @@ export class NativeSceneSession {
     }
     this._emitExtractionSequenceChange(true);
 
+    if (
+      Array.isArray(this._pendingRestoredIncapacitatedEnemies) &&
+      this._pendingRestoredIncapacitatedEnemies.length > 0
+    ) {
+      const pending = this._pendingRestoredIncapacitatedEnemies;
+      this._pendingRestoredIncapacitatedEnemies = null;
+      this.applyRestoredIncapacitatedEnemies(pending);
+    } else {
+      this._syncIncapacitatedEnemiesToHud(true);
+    }
+
     this._publishStaminaHud(true);
     this._publishFlashlightHud(true, 'init');
     this._publishWeaponHud(true);
@@ -1099,6 +1163,8 @@ export class NativeSceneSession {
             onFurnitureCue: (cuePayload) => this._emitFurnitureCue(cuePayload),
             onHidingAudioEvent: (audioPayload) =>
               this._dispatchSpotManagerAudioEvent(audioPayload),
+            onFlareImpact: (swept, slot) =>
+              this._handleFlareProjectileImpact(swept, slot),
             shouldCancel: () =>
               checkCancelled() || this._pendingInitVersion !== initVersion,
           }
@@ -1310,6 +1376,12 @@ export class NativeSceneSession {
     if (snapshot.stealthState && typeof snapshot.stealthState === 'object') {
       this._stealthState = { ...snapshot.stealthState };
     }
+    if (
+      Array.isArray(snapshot.incapacitatedEnemies) &&
+      snapshot.incapacitatedEnemies.length > 0
+    ) {
+      this.applyRestoredIncapacitatedEnemies(snapshot.incapacitatedEnemies);
+    }
   }
 
   getPersistenceSnapshot() {
@@ -1336,6 +1408,7 @@ export class NativeSceneSession {
       flashlight: this.getFlashlightState(),
       hiding: this._hidingInteraction ? { ...this._hidingInteraction } : null,
       stealthState: this._stealthState ? { ...this._stealthState } : null,
+      incapacitatedEnemies: this.getIncapacitatedEnemySnapshots(),
     };
   }
 
@@ -2984,6 +3057,782 @@ export class NativeSceneSession {
     return this.mazeController?.hidingSpotManager || null;
   }
 
+  get enemyManager() {
+    return this._externalEnemyManager || this.mazeController?.enemyManager || null;
+  }
+
+  setEnemyManager(enemyManager = null) {
+    if (this.isDisposed) return false;
+    this._externalEnemyManager = enemyManager || null;
+    if (
+      this._externalEnemyManager?.rootGroup &&
+      this.scene &&
+      this._externalEnemyManager.rootGroup.parent !== this.scene
+    ) {
+      this.scene.add(this._externalEnemyManager.rootGroup);
+    }
+    return true;
+  }
+
+  emitSound(position = null, range = 5.5, duration = 0.6, meta = null) {
+    const maze = this.mazeSceneData?.maze;
+    if (this.isDisposed || !maze || !position) return null;
+    const sx = Number(position.x);
+    const sz = Number(position.z);
+    if (!Number.isFinite(sx) || !Number.isFinite(sz)) return null;
+
+    this._nextSoundEventId = (this._nextSoundEventId || 0) + 1;
+    this._soundEvent = {
+      id: this._nextSoundEventId,
+      position: { x: sx, y: Number.isFinite(position.y) ? position.y : 0, z: sz },
+      cell: worldToGrid(sx, sz, maze),
+      range: Math.max(0, Number(range) || 5.5),
+      meta: meta && typeof meta === 'object' ? { ...meta } : null,
+    };
+    this._soundTimer = Math.max(0.05, Number(duration) || 0.6);
+    return this._soundEvent;
+  }
+
+  _getSpottedDenialInfo(
+    targetSpot = null,
+    { revenantOnly = false, midEntry = false, allowArchetypes = null } = {}
+  ) {
+    const enemyManager = this.enemyManager;
+    const maze = this.mazeSceneData?.maze ?? null;
+    const playerPos = this.playerController?.getPosition?.(
+      this._currPlayerPosScratch
+    );
+    if (!enemyManager || !maze || !playerPos) {
+      return null;
+    }
+    const activeEffects = this._gameplayState?.activeEffects || null;
+    if ((activeEffects?.phantomVeilRemainingMs || 0) > 0) {
+      return null;
+    }
+
+    const isEnteringSpot = Boolean(
+      midEntry || this._hidingCoordinator?.isEntering?.()
+    );
+    const allowedSet =
+      Array.isArray(allowArchetypes) && allowArchetypes.length > 0
+        ? new Set(allowArchetypes.map((t) => String(t).toLowerCase()))
+        : null;
+    const enemies = enemyManager.getEnemies?.() || [];
+    const propColliders =
+      maze.propColliders || this.mazeController?.propColliders || null;
+
+    for (let i = 0; i < enemies.length; i += 1) {
+      const enemy = enemies[i];
+      if (!enemy || enemy.isDisposed) continue;
+      if (
+        enemy.isStunned ||
+        (enemy.stunTimer || 0) > 0 ||
+        enemy.state === ENEMY_STATES.INCAPACITATED ||
+        enemy.isIncapacitated?.()
+      ) {
+        continue;
+      }
+
+      const enemyType = enemy.getType?.() || enemy.type;
+      const isRevenant =
+        enemyType === ENEMY_TYPES.REVENANT || enemyType === 'revenant';
+      const isPhantom =
+        enemyType === ENEMY_TYPES.PHANTOM || enemyType === 'phantom';
+      const isWraith =
+        enemyType === ENEMY_TYPES.WRAITH || enemyType === 'wraith';
+
+      if (allowedSet) {
+        if (!allowedSet.has(String(enemyType).toLowerCase())) continue;
+      } else if (revenantOnly) {
+        if (!isRevenant) continue;
+      } else if (midEntry) {
+        if (!isRevenant && !isPhantom) continue;
+      } else if (!isRevenant && !isPhantom && !isWraith) {
+        continue;
+      }
+
+      const dist = Math.hypot(
+        enemy.worldPos.x - playerPos.x,
+        enemy.worldPos.z - playerPos.z
+      );
+      const visionRange = enemy.config?.visionRange || 9;
+      const closeProxRange = isRevenant
+        ? enemy.config?.closeProximityRange ?? 1.5
+        : isPhantom
+          ? Math.max(
+              enemy.config?.closeProximityRange || 2.0,
+              (enemy.config?.attackRange || 1.95) + 0.45
+            )
+          : enemy.config?.closeProximityRange || 1.65;
+      const isActiveCombatThreat =
+        enemy.state === ENEMY_STATES.CHASE || enemy.state === ENEMY_STATES.ATTACK;
+      const isInvestigateOrSearch =
+        enemy.state === ENEMY_STATES.INVESTIGATE ||
+        enemy.state === ENEMY_STATES.SEARCH;
+
+      const phantomAlertThreshold = Math.max(4.2, closeProxRange * 1.9);
+      const phantomCombatThreshold = Math.max(6.5, closeProxRange * 2.85);
+      const spotThreshold = isRevenant
+        ? isActiveCombatThreat
+          ? Math.max(18.0, visionRange * 1.75)
+          : Math.max(7.5, visionRange)
+        : isPhantom
+          ? isActiveCombatThreat
+            ? phantomCombatThreshold
+            : phantomAlertThreshold
+          : Math.max(3.5, closeProxRange * 2.15);
+
+      const entryAnchor = targetSpot?.entryAnchor || null;
+      const distToEntryAnchor = entryAnchor
+        ? Math.hypot(
+            enemy.worldPos.x - entryAnchor.x,
+            enemy.worldPos.z - entryAnchor.z
+          )
+        : dist;
+      const effectiveDist = isEnteringSpot
+        ? Math.min(dist, distToEntryAnchor)
+        : dist;
+
+      const propVisionOpts = targetSpot?.id
+        ? { ignoreOwnerId: targetSpot.id, includeEnemyOnly: true }
+        : { includeEnemyOnly: true };
+
+      const hasPlayerLOS =
+        dist <= spotThreshold &&
+        hasLineOfSightInMaze(
+          enemy.worldPos.x,
+          enemy.worldPos.z,
+          playerPos.x,
+          playerPos.z,
+          maze
+        ) &&
+        (!(isPhantom || isRevenant) ||
+          !propColliders ||
+          hasUnobstructedPropVisionLineOfSight(
+            enemy.worldPos.x,
+            enemy.worldPos.z,
+            playerPos.x,
+            playerPos.z,
+            propColliders,
+            propVisionOpts
+          ));
+
+      const hasEntryAnchorLOS = Boolean(
+        isEnteringSpot &&
+          entryAnchor &&
+          distToEntryAnchor <= spotThreshold &&
+          hasLineOfSightInMaze(
+            enemy.worldPos.x,
+            enemy.worldPos.z,
+            entryAnchor.x,
+            entryAnchor.z,
+            maze
+          ) &&
+          (!(isPhantom || isRevenant) ||
+            !propColliders ||
+            hasUnobstructedPropVisionLineOfSight(
+              enemy.worldPos.x,
+              enemy.worldPos.z,
+              entryAnchor.x,
+              entryAnchor.z,
+              propColliders,
+              propVisionOpts
+            ))
+      );
+
+      const hasLOS = hasPlayerLOS || hasEntryAnchorLOS;
+
+      const hasRevenantRecentThreatMemory =
+        isRevenant &&
+        ((enemy.awareness || 0) >= 0.45 ||
+          (enemy.loseSightTimer || 0) > 0 ||
+          (enemy._postAttackThreatTimer || 0) > 0 ||
+          (enemy._postExitThreatTimer || 0) > 0);
+
+      const isRevenantAlertedThreat =
+        isRevenant && (isInvestigateOrSearch || hasRevenantRecentThreatMemory);
+
+      const hasPhantomRecentThreatMemory =
+        isPhantom &&
+        ((enemy.awareness || 0) >= 0.5 ||
+          (enemy.loseSightTimer || 0) > 0 ||
+          (enemy._postAttackThreatTimer || 0) > 0 ||
+          (enemy._postExitThreatTimer || 0) > 0);
+
+      const isPhantomAlertedCloseThreat = Boolean(
+        isPhantom &&
+          effectiveDist <= phantomAlertThreshold &&
+          (hasPhantomRecentThreatMemory ||
+            (isInvestigateOrSearch && effectiveDist <= closeProxRange * 1.35))
+      );
+
+      const sightTargetPos =
+        !hasPlayerLOS && hasEntryAnchorLOS && entryAnchor
+          ? entryAnchor
+          : playerPos;
+
+      const visualPerception =
+        (isRevenant || isPhantom) && hasLOS
+          ? enemy._checkPerception?.({
+              playerWorldPos: sightTargetPos,
+              activeEffects,
+              maze,
+            })
+          : null;
+
+      const isRevenantClosePlayerMatch = Boolean(
+        hasPlayerLOS &&
+          dist <= closeProxRange &&
+          (!isRevenant ||
+            Math.abs((playerPos?.y || 0) - (enemy.worldPos?.y || 0)) < 1.15)
+      );
+      const isRevenantCloseEntryMatch = Boolean(
+        isEnteringSpot &&
+          hasEntryAnchorLOS &&
+          entryAnchor &&
+          distToEntryAnchor <= closeProxRange &&
+          (!isRevenant ||
+            Math.abs((entryAnchor.y || 0) - (enemy.worldPos?.y || 0)) < 1.15)
+      );
+      const isRevenantCloseProximityMatch =
+        isRevenantClosePlayerMatch || isRevenantCloseEntryMatch;
+
+      const isRevenantActiveVisualSpot = Boolean(
+        isRevenant &&
+          hasLOS &&
+          (isRevenantCloseProximityMatch ||
+            ((enemy._hasLiveUpdate || (enemy.awareness || 0) > 0) &&
+              visualPerception?.canSee))
+      );
+
+      const isPhantomActiveVisualSpot = Boolean(
+        isPhantom &&
+          hasLOS &&
+          (effectiveDist <= closeProxRange ||
+            (effectiveDist <= phantomAlertThreshold &&
+              (enemy._hasLiveUpdate || (enemy.awareness || 0) >= 0.45) &&
+              visualPerception?.canSee))
+      );
+
+      const isCompromisedSpotThreat = Boolean(
+        (isRevenant || isPhantom || isWraith) &&
+          targetSpot &&
+          ((targetSpot.compromisedCooldownSec || 0) > 0 ||
+            targetSpot.compromised) &&
+          hasLOS
+      );
+
+      const buildDenial = () => {
+        if (isRevenant) {
+          return {
+            reason: 'revenant_spotted',
+            message: REVENANT_HIDING_DENIAL_MESSAGE,
+          };
+        }
+        if (isPhantom) {
+          return {
+            reason: 'phantom_spotted',
+            message: PHANTOM_HIDING_DENIAL_MESSAGE,
+          };
+        }
+        return {
+          reason: 'wraith_spotted',
+          message: WRAITH_HIDING_DENIAL_MESSAGE,
+        };
+      };
+
+      if (
+        hasLOS &&
+        (isActiveCombatThreat ||
+          isRevenantAlertedThreat ||
+          isRevenantActiveVisualSpot ||
+          isPhantomAlertedCloseThreat ||
+          isPhantomActiveVisualSpot ||
+          isCompromisedSpotThreat)
+      ) {
+        return buildDenial();
+      }
+
+      if (
+        isEnteringSpot &&
+        ((isRevenant
+          ? isRevenantCloseProximityMatch
+          : isPhantom && hasLOS && effectiveDist <= closeProxRange) ||
+          (hasLOS &&
+            enemy._checkPerception?.({
+              playerWorldPos: sightTargetPos,
+              activeEffects,
+              maze,
+            })?.canSee))
+      ) {
+        return buildDenial();
+      }
+    }
+
+    return null;
+  }
+
+  _tryHandleHidingDenial(targetSpot = null, options = {}) {
+    const resolvedSpot =
+      targetSpot && typeof targetSpot === 'object'
+        ? targetSpot.entryAnchor
+          ? targetSpot
+          : this.hidingSpotManager?.getHidingSpot?.(targetSpot.id) || targetSpot
+        : typeof targetSpot === 'string'
+          ? this.hidingSpotManager?.getHidingSpot?.(targetSpot) || null
+          : null;
+    const denialInfo = this._getSpottedDenialInfo(resolvedSpot, options);
+    if (!denialInfo) return null;
+
+    const denialResult = {
+      handled: true,
+      action: 'hide_denied',
+      denied: true,
+      reason: denialInfo.reason,
+      message: denialInfo.message,
+    };
+
+    const nowMs = nowMilliseconds();
+    if (nowMs - this._lastHidingDenialNoticeTime > 1200) {
+      this._lastHidingDenialNoticeTime = nowMs;
+      const playerPos = this.playerController?.getPosition?.(
+        this._currPlayerPosScratch
+      );
+      this._hidingBridge?.emitHidingAudioEvent?.({
+        action: 'hide_denied',
+        spotId: resolvedSpot?.id || null,
+        spotType: resolvedSpot?.type || null,
+        worldPos: resolvedSpot?.worldPos || playerPos || null,
+        reason: denialInfo.reason,
+        message: denialInfo.message,
+      });
+      if (this._onHidingDenied) {
+        try {
+          this._onHidingDenied(denialResult);
+        } catch {
+          // Isolate UI listener errors from simulation loop.
+        }
+      }
+    }
+
+    return denialResult;
+  }
+
+  _wasPlayerSpottedEnteringHiding(targetSpot = null) {
+    const activeEffects = this._gameplayState?.activeEffects || null;
+    if ((activeEffects?.phantomVeilRemainingMs || 0) > 0) {
+      return false;
+    }
+    if (this._getSpottedDenialInfo(targetSpot)) {
+      return true;
+    }
+    const enemyManager = this.enemyManager;
+    const maze = this.mazeSceneData?.maze ?? null;
+    const playerPos = this.playerController?.getPosition?.(
+      this._currPlayerPosScratch
+    );
+    if (!enemyManager || !maze || !playerPos) {
+      return false;
+    }
+    const propColliders =
+      maze.propColliders || this.mazeController?.propColliders || null;
+    const propVisionOpts = targetSpot?.id
+      ? { ignoreOwnerId: targetSpot.id, includeEnemyOnly: true }
+      : { includeEnemyOnly: true };
+    const enemies = enemyManager.getEnemies?.() || [];
+
+    for (let i = 0; i < enemies.length; i += 1) {
+      const enemy = enemies[i];
+      if (!enemy || enemy.isDisposed) continue;
+      if (
+        enemy.isStunned ||
+        (enemy.stunTimer || 0) > 0 ||
+        enemy.state === ENEMY_STATES.INCAPACITATED ||
+        enemy.isIncapacitated?.()
+      ) {
+        continue;
+      }
+      const enemyType = enemy.getType?.() || enemy.type;
+      const isRevenant =
+        enemyType === ENEMY_TYPES.REVENANT || enemyType === 'revenant';
+      const isPhantom =
+        enemyType === ENEMY_TYPES.PHANTOM || enemyType === 'phantom';
+
+      if (
+        enemy.state === ENEMY_STATES.CHASE ||
+        enemy.state === ENEMY_STATES.ATTACK
+      ) {
+        const dist = Math.hypot(
+          enemy.worldPos.x - playerPos.x,
+          enemy.worldPos.z - playerPos.z
+        );
+        const visionRange = enemy.config?.visionRange || 9;
+        const withinVertical =
+          !isRevenant ||
+          Math.abs((playerPos.y || 0) - (enemy.worldPos?.y || 0)) < 1.15;
+        if (
+          withinVertical &&
+          dist <= visionRange &&
+          hasLineOfSightInMaze(
+            enemy.worldPos.x,
+            enemy.worldPos.z,
+            playerPos.x,
+            playerPos.z,
+            maze
+          ) &&
+          (!(isPhantom || isRevenant) ||
+            !propColliders ||
+            hasUnobstructedPropVisionLineOfSight(
+              enemy.worldPos.x,
+              enemy.worldPos.z,
+              playerPos.x,
+              playerPos.z,
+              propColliders,
+              propVisionOpts
+            ))
+        ) {
+          return true;
+        }
+      }
+
+      if (
+        enemy._checkPerception?.({
+          playerWorldPos: playerPos,
+          activeEffects,
+          maze,
+        })?.canSee
+      ) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  _notifyEnemiesOnHidingExit(
+    spot = null,
+    { forced = false, exitWorldPos = null } = {}
+  ) {
+    const enemyManager = this.enemyManager;
+    const maze = this.mazeSceneData?.maze ?? null;
+    if (this.isDisposed || !enemyManager || !maze) return;
+    if ((this._gameplayState?.activeEffects?.phantomVeilRemainingMs || 0) > 0) {
+      return;
+    }
+    const pos =
+      exitWorldPos ||
+      this.playerController?.getPosition?.(this._currPlayerPosScratch) ||
+      null;
+    if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.z)) return;
+
+    const exitCell = worldToGrid(pos.x, pos.z, maze);
+    const enemies = enemyManager.getEnemies?.() || [];
+    for (let i = 0; i < enemies.length; i += 1) {
+      const enemy = enemies[i];
+      if (!enemy || enemy.isDisposed) continue;
+      const enemyType = enemy.getType?.() || enemy.type;
+      const isRevenant =
+        enemyType === ENEMY_TYPES.REVENANT || enemyType === 'revenant';
+      const isPhantom =
+        enemyType === ENEMY_TYPES.PHANTOM || enemyType === 'phantom';
+      if (!isRevenant && !isPhantom) continue;
+      if (typeof enemy.onPlayerExitedHiding === 'function') {
+        enemy.onPlayerExitedHiding(pos, exitCell, {
+          forced: Boolean(forced),
+          spot: spot || null,
+        });
+      }
+    }
+  }
+
+  _abortAnyEnteringHidingController(reason = 'revenant_spotted_mid_entry') {
+    if (!this._hidingCoordinator?.isEntering?.()) {
+      return false;
+    }
+    const cancelled = this._hidingCoordinator.cancel({
+      immediate: true,
+      reason,
+      placeAtEntry: true,
+    });
+    if (cancelled) {
+      this.mazeController?.syncHidingSpotColliders?.();
+      this._syncMovementLockToController();
+      this._publishWeaponHud(true);
+      this._publishSpecialCameraState(true);
+    }
+    return Boolean(cancelled);
+  }
+
+  _enforceMidEntryRevenantThreatCancellation() {
+    if (
+      this.isDisposed ||
+      this._isGameOver ||
+      this._hasWon ||
+      !this._hidingCoordinator?.isEntering?.()
+    ) {
+      return false;
+    }
+    const spot = this._hidingCoordinator.getActiveSpot?.() || null;
+    const denial = this._tryHandleHidingDenial(spot, { midEntry: true });
+    if (!denial) {
+      return false;
+    }
+    const cancelReason =
+      denial.reason === 'phantom_spotted'
+        ? 'phantom_spotted_mid_entry'
+        : 'revenant_spotted_mid_entry';
+    this._hidingCoordinator.cancel({
+      immediate: true,
+      reason: cancelReason,
+      placeAtEntry: true,
+    });
+    this.mazeController?.syncHidingSpotColliders?.();
+    const exitPos =
+      this.playerController?.getPosition?.(this._currPlayerPosScratch) || null;
+    this._notifyEnemiesOnHidingExit(spot, {
+      forced: true,
+      exitWorldPos: exitPos,
+    });
+    this._syncMovementLockToController();
+    this._publishWeaponHud(true);
+    this._publishSpecialCameraState(true);
+    return true;
+  }
+
+  getIncapacitatedEnemySnapshots() {
+    if (this.isDisposed || !this.enemyManager) {
+      return [];
+    }
+    return this.enemyManager.getIncapacitatedEnemySnapshots?.() || [];
+  }
+
+  applyRestoredIncapacitatedEnemies(entries) {
+    if (this.isDisposed) return [];
+    const normalized = Array.isArray(entries) ? entries : [];
+    const enemyManager = this.enemyManager;
+    const maze = this.mazeSceneData?.maze ?? null;
+    if (
+      !enemyManager ||
+      !maze ||
+      !enemyManager.enemies ||
+      enemyManager.enemies.size === 0
+    ) {
+      this._pendingRestoredIncapacitatedEnemies =
+        normalized.length > 0 ? normalized : null;
+      if (normalized.length === 0) {
+        this._syncIncapacitatedEnemiesToHud(true);
+      }
+      return [];
+    }
+    this._pendingRestoredIncapacitatedEnemies = null;
+    const applied = enemyManager.restoreIncapacitatedEnemies(
+      normalized,
+      maze.level ?? 1
+    );
+    this._syncIncapacitatedEnemiesToHud(true);
+    return applied;
+  }
+
+  _buildIncapacitatedSyncPayload() {
+    const snapshots = this.getIncapacitatedEnemySnapshots();
+    const syncKey =
+      snapshots.length === 0
+        ? ''
+        : snapshots
+            .map(
+              (entry) =>
+                `${entry.id}:${entry.type}:${Math.max(1, Math.ceil(entry.remainingSec))}:${entry.durationSec}`
+            )
+            .join('|');
+    return { snapshots, syncKey };
+  }
+
+  _syncIncapacitatedEnemiesToHud(force = false) {
+    if (this.isDisposed) return;
+    const { snapshots, syncKey } = this._buildIncapacitatedSyncPayload();
+    if (!force && syncKey === this._lastIncapacitatedSyncKey) {
+      return;
+    }
+    this._lastIncapacitatedSyncKey = syncKey;
+    this._emitWeaponFeedback(FLARE_FEEDBACK_TYPES.INCAPACITATED_SYNC, {
+      incapacitatedEnemies: snapshots,
+    });
+  }
+
+  _handleFlareImpactOnEnemy(enemy, point) {
+    if (!enemy || !point) return null;
+    const enemyType =
+      normalizeFlareEnemyType(enemy.getType?.() || enemy.type) ||
+      enemy.getType?.() ||
+      enemy.type ||
+      'wraith';
+    const currentLevel = this.mazeSceneData?.maze?.level ?? 1;
+    const durationSec = resolveEnemyIncapacitationDuration(
+      enemyType,
+      currentLevel
+    );
+    const applied = Boolean(enemy.applyIncapacitation?.(durationSec));
+    const enemyState = enemy.getIncapacitationState?.() || null;
+    const remainingSec = enemyState?.incapacitated
+      ? enemyState.remainingSec
+      : applied
+        ? durationSec
+        : 0;
+    const effectiveDurationSec = enemyState?.incapacitated
+      ? enemyState.durationSec
+      : durationSec;
+
+    if (applied) {
+      const { snapshots, syncKey } = this._buildIncapacitatedSyncPayload();
+      this._lastIncapacitatedSyncKey = syncKey;
+      this._emitWeaponFeedback(FLARE_FEEDBACK_TYPES.ENEMY_INCAPACITATED, {
+        eventId: `incap-${this._mazeGenerationToken}-${++this._incapacitationEventSeq}`,
+        enemyId: enemy.id ?? null,
+        enemyType,
+        incapacitated: true,
+        alreadyIncapacitated: false,
+        durationSec,
+        remainingSec: durationSec,
+        impactPos: { x: point.x, y: point.y, z: point.z },
+        incapacitatedEnemies: snapshots,
+      });
+    } else {
+      this._emitWeaponFeedback(FLARE_FEEDBACK_TYPES.HIT, {
+        enemyId: enemy.id ?? null,
+        enemyType,
+        incapacitated: false,
+        alreadyIncapacitated: true,
+        durationSec: effectiveDurationSec,
+        remainingSec,
+        impactPos: { x: point.x, y: point.y, z: point.z },
+      });
+    }
+
+    return {
+      hit: true,
+      kind: 'enemy',
+      enemy,
+      enemyType,
+      incapacitated: applied,
+      durationSec: effectiveDurationSec,
+      remainingSec,
+    };
+  }
+
+  _handleFlareImpactOnEnvironment(point, surfaceKind = 'wall') {
+    if (!point) return null;
+    this._emitWeaponFeedback(FLARE_FEEDBACK_TYPES.MISS, {
+      surfaceKind,
+      impactPos: { x: point.x, y: point.y, z: point.z },
+    });
+    return { hit: true, kind: surfaceKind, enemy: null };
+  }
+
+  _handleFlareProjectileImpact(swept, slot = null) {
+    if (this.isDisposed || !swept?.hit || !swept.point) return null;
+    if (slot?.group) {
+      slot.group.scale.setScalar(
+        swept.kind === 'enemy' ? FLARE_IMPACT_ENEMY_SCALE : FLARE_IMPACT_ENV_SCALE
+      );
+    }
+    if (swept.kind === 'enemy' && swept.enemy) {
+      return this._handleFlareImpactOnEnemy(swept.enemy, swept.point);
+    }
+    return this._handleFlareImpactOnEnvironment(
+      swept.point,
+      swept.kind || 'wall'
+    );
+  }
+
+  applyDamage(amount, meta = {}) {
+    const currentHealth = Number.isFinite(this._gameplayState?.health)
+      ? this._gameplayState.health
+      : 100;
+    const maxHealth = Number.isFinite(this._gameplayState?.maxHealth)
+      ? this._gameplayState.maxHealth
+      : 100;
+    if (
+      this.isDisposed ||
+      this._isGameOver ||
+      this._hasWon ||
+      this.isSequenceProtected() ||
+      this.damageImmunityTimer > 0 ||
+      currentHealth <= 0
+    ) {
+      return false;
+    }
+
+    const dmg = Math.max(0, Number(amount) || 0);
+    if (dmg <= 0) return false;
+
+    const activeEffects = this._gameplayState?.activeEffects || null;
+    const wardingCount = activeEffects?.wardingCharmsCount || 0;
+    if (wardingCount > 0) {
+      this._gameplayState.activeEffects = {
+        ...activeEffects,
+        wardingCharmsCount: wardingCount - 1,
+      };
+      this.damageImmunityTimer = this.damageImmunityDuration;
+      if (meta?.enemyId) {
+        this._abortAnyEnteringHidingController('enemy_hit_during_entry');
+      }
+      if (this._onPlayerDamage) {
+        try {
+          this._onPlayerDamage({
+            damage: dmg,
+            health: currentHealth,
+            maxHealth,
+            enemyId: meta?.enemyId || null,
+            enemyType: meta?.enemyType || null,
+            hazardId: meta?.hazardId || null,
+            hazardType: meta?.hazardType || null,
+            isGameOver: false,
+            absorbedByWardingCharm: true,
+          });
+        } catch {
+          // Isolate damage listener errors from simulation loop.
+        }
+      }
+      return false;
+    }
+
+    const nextHealth = Math.max(0, currentHealth - dmg);
+    const healthDelta = currentHealth - nextHealth;
+    if (healthDelta <= 0) return false;
+
+    this._gameplayState.health = nextHealth;
+    this.damageImmunityTimer = this.damageImmunityDuration;
+    this.damageFeedbackTimer = 0.55;
+    this.cameraShakeIntensity = !this._renderConfig.reducedMotion ? 0.28 : 0;
+
+    const isGameOver = nextHealth <= 0;
+    if (!isGameOver && this._hidingCoordinator?.isActive?.()) {
+      this._hidingCoordinator.handleDamage({ lethal: false });
+    }
+    if (isGameOver) {
+      this.setTerminalGameState({ isGameOver: true });
+    }
+
+    if (this._onPlayerDamage) {
+      try {
+        this._onPlayerDamage({
+          damage: dmg,
+          health: nextHealth,
+          maxHealth,
+          enemyId: meta?.enemyId || null,
+          enemyType: meta?.enemyType || null,
+          hazardId: meta?.hazardId || null,
+          hazardType: meta?.hazardType || null,
+          isGameOver,
+          absorbedByWardingCharm: false,
+        });
+      } catch {
+        // Isolate damage listener errors from simulation loop.
+      }
+    }
+    return true;
+  }
+
   getPlayerAnchorMetadata(spotId) {
     return this.hidingSpotManager?.getPlayerAnchorMetadata?.(spotId) || null;
   }
@@ -3665,30 +4514,64 @@ export class NativeSceneSession {
     this.camera.getWorldPosition(this._aimOriginScratch);
     this.camera.getWorldDirection(this._aimDirScratch).normalize();
 
-    // 1. Center-screen aim raycast (48m) for 1P & 3P crosshair convergence
-    const aimHit = traceMazeEnvironmentRay(
-      this._aimOriginScratch,
-      this._aimDirScratch,
-      FLARE_AIM_RAY_DISTANCE,
-      maze,
-      0,
-      this._aimHitScratch
-    );
-    if (aimHit) {
-      this._aimTargetScratch.set(aimHit.x, aimHit.y, aimHit.z);
-    } else {
-      this._aimTargetScratch
-        .copy(this._aimOriginScratch)
-        .addScaledVector(this._aimDirScratch, FLARE_AIM_RAY_DISTANCE);
-    }
-
-    // 2. Player eye world position for point-blank [eye -> muzzle] guard
-    const eyePos = this.cameraRig?.getEyeWorldPosition(this._muzzleEyeScratch);
+    // 1. Player eye world position + center-screen swept aim raycast (48m) for 1P & 3P convergence
+    const eyePos = this.cameraRig?.getEyeWorldPosition(this._flareEyePosScratch);
     if (!eyePos) {
-      this._muzzleEyeScratch.copy(this._aimOriginScratch);
+      this._flareEyePosScratch.copy(this._aimOriginScratch);
     }
 
-    // 3. Authoritative visible muzzle origin (FP weapon rig in settled FP, TP rig otherwise)
+    const enemiesList = this.enemyManager?.getEnemies?.() || null;
+    const propIndex =
+      this.mazeController?.propColliders || maze?.propColliders || null;
+    const isThirdPerson = Boolean(
+      this.cameraRig && !this.cameraRig.isFirstPerson?.()
+    );
+
+    this._aimTargetScratch
+      .copy(this._flareEyePosScratch)
+      .addScaledVector(this._aimDirScratch, FLARE_AIM_LOOKAHEAD_DISTANCE);
+
+    if (maze) {
+      const rayLead = isThirdPerson ? 0.45 : 0.12;
+      this._flareCamRayStartScratch.set(
+        this._aimOriginScratch.x + this._aimDirScratch.x * rayLead,
+        this._aimOriginScratch.y + this._aimDirScratch.y * rayLead,
+        this._aimOriginScratch.z + this._aimDirScratch.z * rayLead
+      );
+      const lookaheadSpan =
+        FLARE_AIM_LOOKAHEAD_DISTANCE + (isThirdPerson ? 8 : 2);
+      this._flareCamRayEndScratch.set(
+        this._aimOriginScratch.x + this._aimDirScratch.x * lookaheadSpan,
+        this._aimOriginScratch.y + this._aimDirScratch.y * lookaheadSpan,
+        this._aimOriginScratch.z + this._aimDirScratch.z * lookaheadSpan
+      );
+      const camHit = resolveSweptFlareStep(
+        this._flareCamRayStartScratch,
+        this._flareCamRayEndScratch,
+        maze,
+        propIndex,
+        enemiesList,
+        { radius: 0.03 }
+      );
+      if (camHit?.hit && camHit.point) {
+        const toHitX = camHit.point.x - this._flareEyePosScratch.x;
+        const toHitY = camHit.point.y - this._flareEyePosScratch.y;
+        const toHitZ = camHit.point.z - this._flareEyePosScratch.z;
+        const forwardProj =
+          toHitX * this._aimDirScratch.x +
+          toHitY * this._aimDirScratch.y +
+          toHitZ * this._aimDirScratch.z;
+        if (forwardProj > 0.45) {
+          this._aimTargetScratch.set(
+            camHit.point.x,
+            camHit.point.y,
+            camHit.point.z
+          );
+        }
+      }
+    }
+
+    // 2. Authoritative visible muzzle origin (FP weapon rig in settled FP, TP rig otherwise)
     let muzzlePos = null;
     const fpWeaponRig = this.mazeController?.fpWeaponRig;
     const rig = this.mazeController?.playerGroup?.userData?.rig || null;
@@ -3705,9 +4588,8 @@ export class NativeSceneSession {
     }
 
     if (!muzzlePos) {
-      // Fallback approximate offset relative to camera orientation
       this._muzzlePosScratch
-        .copy(this._muzzleEyeScratch)
+        .copy(this._flareEyePosScratch)
         .addScaledVector(this._aimDirScratch, FLARE_MUZZLE_FORWARD_OFFSET);
       this._muzzlePosScratch.y -= FLARE_MUZZLE_DOWN_OFFSET;
       const rightX = -this._aimDirScratch.z;
@@ -3720,28 +4602,36 @@ export class NativeSceneSession {
       muzzlePos = this._muzzlePosScratch;
     }
 
-    // 4. Swept point-blank obstruction check from eye to muzzle (prevents firing behind walls)
+    // 3. Swept point-blank safety check [eyePos -> muzzlePos]
+    this._muzzleEyeScratch.copy(this._flareEyePosScratch);
+    this._flareMuzzleStartScratch.x = this._muzzleEyeScratch.x;
+    this._flareMuzzleStartScratch.y = this._muzzleEyeScratch.y;
+    this._flareMuzzleStartScratch.z = this._muzzleEyeScratch.z;
+    this._flareMuzzleEndScratch.x = muzzlePos.x;
+    this._flareMuzzleEndScratch.y = muzzlePos.y;
+    this._flareMuzzleEndScratch.z = muzzlePos.z;
     this._muzzleSegScratch.subVectors(muzzlePos, this._muzzleEyeScratch);
     const segmentLen = this._muzzleSegScratch.length();
-    if (segmentLen > 1e-4) {
-      this._muzzleSegScratch.divideScalar(segmentLen);
-      const blockHit = traceMazeEnvironmentRay(
-        this._muzzleEyeScratch,
-        this._muzzleSegScratch,
-        segmentLen + FLARE_PROJECTILE_RADIUS * 0.5,
-        maze,
-        FLARE_PROJECTILE_RADIUS * 0.5,
-        this._muzzleBlockHitScratch
-      );
-      if (blockHit) {
-        this._emitWeaponFeedback(FLARE_FEEDBACK_TYPES.BLOCKED_BY_WALL, {
-          hitType: blockHit.hitType,
-        });
-        return { fired: false, reason: 'blocked_by_wall' };
-      }
+    const muzzleCheck =
+      maze && segmentLen > 1e-4
+        ? resolveSweptFlareStep(
+            this._flareMuzzleStartScratch,
+            this._flareMuzzleEndScratch,
+            maze,
+            propIndex,
+            enemiesList,
+            { radius: FLARE_PROJECTILE_RADIUS }
+          )
+        : null;
+
+    if (muzzleCheck?.hit && muzzleCheck.kind !== 'enemy') {
+      this._emitWeaponFeedback(FLARE_FEEDBACK_TYPES.BLOCKED_BY_WALL, {
+        hitType: muzzleCheck.kind,
+      });
+      return { fired: false, reason: 'blocked_by_wall' };
     }
 
-    // 5. Converge projectile trajectory from muzzle toward center-screen aim target
+    // 4. Converge projectile trajectory from muzzle toward center-screen aim target
     this._launchDirScratch.subVectors(this._aimTargetScratch, muzzlePos);
     if (
       this._launchDirScratch.lengthSq() < 1e-6 ||
@@ -3752,11 +4642,26 @@ export class NativeSceneSession {
       this._launchDirScratch.normalize();
     }
 
-    // 6. Commit ammunition consumption & recoil impulse
+    // 5. Commit ammunition consumption, recoil impulse, and sound alert
     this._flareAmmo = Math.max(0, this._flareAmmo - 1);
     this._chamberLoaded = false;
     this._fireCooldownRemaining = FLARE_FIRE_COOLDOWN_SEC;
     this._weaponRecoilWeight = 1.0;
+
+    this.emitSound(muzzlePos, 18.0, 0.7, { source: 'flare_gun' });
+
+    if (muzzleCheck?.hit && muzzleCheck.kind === 'enemy' && muzzleCheck.enemy) {
+      this._emitWeaponFeedback(FLARE_FEEDBACK_TYPES.FIRED);
+      this._handleFlareImpactOnEnemy(muzzleCheck.enemy, muzzleCheck.point);
+      this._publishWeaponHud(true);
+      return {
+        fired: true,
+        immediateImpact: true,
+        impactKind: 'enemy',
+        flareAmmo: this._flareAmmo,
+        chamberLoaded: this._chamberLoaded,
+      };
+    }
 
     this.mazeController?.spawnFlareProjectile?.({
       origin: muzzlePos,
@@ -3769,6 +4674,7 @@ export class NativeSceneSession {
 
     return {
       fired: true,
+      immediateImpact: false,
       flareAmmo: this._flareAmmo,
       chamberLoaded: this._chamberLoaded,
     };
@@ -5354,6 +6260,10 @@ export class NativeSceneSession {
       this._syncMovementLockToController();
       this.resetMovementInput();
       this.setWeaponAiming(false);
+      this._soundEvent = null;
+      this._soundTimer = 0;
+      this.cameraShakeIntensity = 0;
+      this._hadDamageShake = false;
     }
     if (this._initialized) {
       this._applySpotlightLightState(this._elapsedSec);
@@ -5442,6 +6352,7 @@ export class NativeSceneSession {
       this._pendingKeycardPickups.clear();
       this._lastRejectedNotifyById.clear();
       this._rejectedProximityById.clear();
+      this._handledEchoPulseIds.clear();
       this._inLockedExitZone = false;
       this._lastLockedExitAttemptMs = 0;
     } else {
@@ -5509,6 +6420,7 @@ export class NativeSceneSession {
         keycards: nextState.keycards,
         echoPath: nextState.echoPath,
         maze: nextState.maze,
+        restoredIncapacitatedEnemies: nextState.restoredIncapacitatedEnemies,
       };
       return;
     }
@@ -5523,15 +6435,43 @@ export class NativeSceneSession {
       spawnBursts: options.spawnBursts !== false,
       isReset: Boolean(options.isReset),
     });
+
+    if (
+      (options.isReset || options.applyRestoredIncapacitatedEnemies) &&
+      Array.isArray(nextState.restoredIncapacitatedEnemies) &&
+      nextState.restoredIncapacitatedEnemies.length > 0
+    ) {
+      this.applyRestoredIncapacitatedEnemies(
+        nextState.restoredIncapacitatedEnemies
+      );
+    }
   }
 
   triggerEchoPulse(options = {}) {
     if (this.isDisposed || !this._initialized || !this.mazeController) {
       return null;
     }
+    const pulseId = options?.pulseId || options?.id || null;
+    if (pulseId) {
+      if (this._handledEchoPulseIds.has(pulseId)) {
+        return null;
+      }
+      this._handledEchoPulseIds.add(pulseId);
+      if (this._handledEchoPulseIds.size > 16) {
+        const oldestKey = this._handledEchoPulseIds.values().next().value;
+        if (oldestKey !== undefined) {
+          this._handledEchoPulseIds.delete(oldestKey);
+        }
+      }
+    }
     const pos = this.playerController?.getPosition?.(this._currPlayerPosScratch);
     if (!pos) return null;
-    return this.mazeController.spawnEchoPulse?.(pos, options) || null;
+    const pulseRes = this.mazeController.spawnEchoPulse?.(pos, options) || null;
+    const stunnedCount = this.enemyManager?.applyEchoPulse?.(pos, options) || 0;
+    if (pulseRes) {
+      return { ...pulseRes, stunnedCount };
+    }
+    return stunnedCount > 0 ? { stunnedCount } : null;
   }
 
   _emitPickupRejected(entry, reason, nowMs, contact = null) {
@@ -5862,7 +6802,7 @@ export class NativeSceneSession {
     scratch.playerGridCell.row = cellRow;
     scratch.playerGridCell.col = cellCol;
     scratch.yaw = yaw;
-    scratch.enemies = null;
+    scratch.enemies = this.enemyManager?.getEnemies?.() || null;
     scratch.hazards = null;
 
     try {
@@ -5934,10 +6874,22 @@ export class NativeSceneSession {
     // 0. Flush any queued camera perspective toggle once transitions/locks finish
     this._flushQueuedCameraMode();
 
-    // 1. Advance weapon state machine & flashlight battery/flicker + hiding cover leak
+    // 1. Advance weapon state machine, flashlight battery/flicker, hiding exposure, & combat/sound timers
     this._stepWeaponState(dt);
     this._stepFlashlightAndBattery(dt);
     this._stepHidingExposure(dt);
+    if (this.damageImmunityTimer > 0 && dt > 0) {
+      this.damageImmunityTimer = Math.max(0, this.damageImmunityTimer - dt);
+    }
+    if (this.damageFeedbackTimer > 0 && dt > 0) {
+      this.damageFeedbackTimer = Math.max(0, this.damageFeedbackTimer - dt);
+    }
+    if (this._soundTimer > 0 && dt > 0) {
+      this._soundTimer = Math.max(0, this._soundTimer - dt);
+      if (this._soundTimer <= 0) {
+        this._soundEvent = null;
+      }
+    }
 
     // 2. Capture pre-move player position and step either scripted sequence or player controller
     if (this.playerController) {
@@ -6290,12 +7242,43 @@ export class NativeSceneSession {
 
     this._refreshNearbyHidingSpot(moveResult?.position || null);
 
-    // 3. Synchronize embodied presentation, hazard clearance, & camera rig
+    // 3. Synchronize embodied presentation, hazard clearance, damage shake, & camera rig
     const flags = this._applyPresentationAndWeaponSync(
       dt,
       moveResult,
       this._skipFlashlightSyncOpt
     );
+    if (
+      !spawnActive &&
+      !extractionActive &&
+      !this._hazardInteraction?.active &&
+      !this._arrivalInteraction?.active
+    ) {
+      if (this.cameraShakeIntensity > 0) {
+        this.cameraShakeIntensity = Math.max(
+          0,
+          this.cameraShakeIntensity - dt * 1.4
+        );
+        if (
+          !this._renderConfig.reducedMotion &&
+          this.cameraRig &&
+          !this.cameraRig.isDisposed
+        ) {
+          const amp = this.cameraShakeIntensity;
+          this.cameraRig.setShakePitch?.(
+            Math.sin(this._elapsedSec * 42) * amp * 0.045
+          );
+          this.cameraRig.setShakeRoll?.(
+            Math.cos(this._elapsedSec * 37) * amp * 0.035
+          );
+        }
+        this._hadDamageShake = true;
+      } else if (this._hadDamageShake) {
+        this.cameraRig?.setShakePitch?.(0);
+        this.cameraRig?.setShakeRoll?.(0);
+        this._hadDamageShake = false;
+      }
+    }
     this.cameraRig.update(dt);
     // Sync flashlight rig exactly once per frame after final camera/player transforms.
     // Shadow-cache update executes once in _renderFrame() immediately before rendering.
@@ -6304,7 +7287,7 @@ export class NativeSceneSession {
     // 4. Update FOV for ADS zoom without mutating base FOV
     this._syncCameraFov(false, flags);
 
-    // 5. Step environment, Spirit Lantern lighting, flare projectiles & swept collectibles
+    // 5. Step environment, Spirit Lantern lighting, flare projectiles, enemy AI & swept collectibles
     const spiritLanternActive =
       (this._gameplayState.activeEffects?.spiritLanternRemainingMs || 0) > 0 &&
       extractionAltitudeY <= 2.2;
@@ -6324,6 +7307,99 @@ export class NativeSceneSession {
       spawnActive || extractionActive || this._levelTransitionState.active
     );
     this.mazeController.update(dt, this._elapsedSec, mazeUpdateOpts);
+
+    const enemyManager = this.enemyManager;
+    const sequenceProtected = this.isSequenceProtected();
+    if (
+      enemyManager &&
+      !enemyManager.isDisposed &&
+      !this._isGameOver &&
+      !this._hasWon &&
+      !sequenceProtected
+    ) {
+      const maze = this.mazeSceneData?.maze ?? null;
+      const playerWorldPos =
+        moveResult?.position ||
+        this.playerController?.getPosition?.(this._currPlayerPosScratch) ||
+        null;
+      const playerGridCell =
+        playerWorldPos && maze
+          ? worldToGrid(
+              playerWorldPos.x,
+              playerWorldPos.z,
+              maze,
+              this._currCellScratch
+            )
+          : null;
+      const hidingPerception = this.hidingSpotManager
+        ? this.hidingSpotManager.getEnemyPerceptionContext(
+            Boolean(this._isFlashlightLit())
+          )
+        : null;
+
+      const playerCtx = this._enemyPlayerContextScratch;
+      playerCtx.playerWorldPos = playerWorldPos;
+      playerCtx.playerGridCell = playerGridCell;
+      playerCtx.playerMotion = this._animatorMotionScratch;
+      playerCtx.playerHidden = Boolean(
+        !hidingPerception?.active && this._hidingCoordinator?.isConcealed?.()
+      );
+      playerCtx.hidingSpot = hidingPerception;
+      playerCtx.activeEffects = this._gameplayState?.activeEffects || null;
+      playerCtx.soundEvent = this._soundEvent;
+
+      const runtimeOpts = this._enemyRuntimeOptsScratch;
+      runtimeOpts.paused = false;
+      runtimeOpts.particlesEnabled = Boolean(
+        this._renderConfig.environment?.particlesEnabled
+      );
+      runtimeOpts.reducedMotion = Boolean(this._renderConfig.reducedMotion);
+      runtimeOpts.highContrast = Boolean(this._renderConfig.highContrast);
+
+      const enemyResult = enemyManager.update(dt, playerCtx, runtimeOpts);
+      const attackHits = enemyResult?.attackHits;
+      if (Array.isArray(attackHits) && attackHits.length > 0) {
+        for (let i = 0; i < attackHits.length; i += 1) {
+          const hit = attackHits[i];
+          if (!hit) continue;
+          if (
+            (hit.enemyType === ENEMY_TYPES.PHANTOM ||
+              hit.enemyType === 'phantom' ||
+              hit.enemyType === ENEMY_TYPES.REVENANT ||
+              hit.enemyType === 'revenant') &&
+            this._hidingCoordinator?.isEntering?.()
+          ) {
+            this._abortAnyEnteringHidingController(
+              hit.enemyType === ENEMY_TYPES.PHANTOM ||
+                hit.enemyType === 'phantom'
+                ? 'phantom_attack_mid_entry'
+                : 'revenant_attack_mid_entry'
+            );
+          }
+          this.applyDamage(hit.damage, {
+            enemyId: hit.enemyId ?? null,
+            enemyType: hit.enemyType ?? null,
+          });
+        }
+      }
+
+      const recovered = enemyResult?.recoveredEnemies;
+      if (Array.isArray(recovered) && recovered.length > 0) {
+        for (let i = 0; i < recovered.length; i += 1) {
+          const rec = recovered[i];
+          if (!rec) continue;
+          const rawType = rec.enemyType ?? rec.type;
+          this._emitWeaponFeedback(FLARE_FEEDBACK_TYPES.ENEMY_AWAKENED, {
+            eventId: `wake-${this._mazeGenerationToken}-${++this._incapacitationEventSeq}`,
+            enemyId: rec.enemyId ?? rec.id ?? null,
+            enemyType: normalizeFlareEnemyType(rawType) || rawType || 'wraith',
+          });
+        }
+      }
+
+      this._syncIncapacitatedEnemiesToHud(false);
+      this._enforceMidEntryRevenantThreatCancellation();
+    }
 
     if (extractionAltitudeY > 0 || this._shaftDarknessApplied) {
       this._syncExtractionShaftDarkness(
@@ -6474,6 +7550,10 @@ export class NativeSceneSession {
       });
     }
     this._hidingDenialFeedback = null;
+    this._soundEvent = null;
+    this._soundTimer = 0;
+    this.cameraShakeIntensity = 0;
+    this._hadDamageShake = false;
     if (this._hazardInteraction?.active) {
       this.clearHazardInteractionState();
     }
@@ -6541,6 +7621,8 @@ export class NativeSceneSession {
             onFurnitureCue: (cuePayload) => this._emitFurnitureCue(cuePayload),
             onHidingAudioEvent: (audioPayload) =>
               this._dispatchSpotManagerAudioEvent(audioPayload),
+            onFlareImpact: (swept, slot) =>
+              this._handleFlareProjectileImpact(swept, slot),
           }
         );
         if (!nextController) {
@@ -6639,6 +7721,17 @@ export class NativeSceneSession {
       this._pendingKeycardPickups.clear();
       this._lastRejectedNotifyById.clear();
       this._rejectedProximityById.clear();
+      this._handledEchoPulseIds.clear();
+      this._soundEvent = null;
+      this._soundTimer = 0;
+      this.damageImmunityTimer = 0;
+      this.damageFeedbackTimer = 0;
+      this.cameraShakeIntensity = 0;
+      this._hadDamageShake = false;
+      this._externalEnemyManager = null;
+      this._pendingRestoredIncapacitatedEnemies = null;
+      this._lastIncapacitatedSyncKey = '';
+      this._mazeGenerationToken += 1;
       this._inLockedExitZone = false;
       this._lastLockedExitAttemptMs = 0;
       this._hasCompletedExtractionThisRun = false;
@@ -6701,6 +7794,15 @@ export class NativeSceneSession {
         this._activeSceneRunId = options.runId;
       }
       this.mazeController = nextController;
+      if (maze && nextController.propColliders && !maze.propColliders) {
+        maze.propColliders = nextController.propColliders;
+      }
+      nextController.hidingSpotManager?.setEntryValidator?.((spot, opts) =>
+        this._tryHandleHidingDenial(spot, {
+          revenantOnly: Boolean(opts?.revenantOnly),
+          midEntry: Boolean(opts?.midEntry),
+        })
+      );
       this.playerController = nextPlayerController;
 
       try {
@@ -6790,6 +7892,7 @@ export class NativeSceneSession {
                     : [],
               echoPath: nextGp.echoPath || [],
               maze,
+              restoredIncapacitatedEnemies: nextGp.restoredIncapacitatedEnemies,
               ...(options?.persistenceSnapshot?.weapon
                 ? {}
                 : {
@@ -6814,6 +7917,16 @@ export class NativeSceneSession {
         const snapshot = options?.persistenceSnapshot || null;
         if (snapshot && typeof snapshot === 'object') {
           this._restorePersistenceSnapshot(snapshot);
+        }
+        if (
+          Array.isArray(this._pendingRestoredIncapacitatedEnemies) &&
+          this._pendingRestoredIncapacitatedEnemies.length > 0
+        ) {
+          const pending = this._pendingRestoredIncapacitatedEnemies;
+          this._pendingRestoredIncapacitatedEnemies = null;
+          this.applyRestoredIncapacitatedEnemies(pending);
+        } else if (!snapshot?.incapacitatedEnemies?.length) {
+          this._syncIncapacitatedEnemiesToHud(true);
         }
 
         this._flashlightShadowActivated = Boolean(
@@ -7518,6 +8631,23 @@ export class NativeSceneSession {
     this._onElevatorAudioEvent = null;
     this._onFurnitureCue = null;
     this._onHidingAudioEvent = null;
+    this._onPlayerDamage = null;
+    this._onHidingDenied = null;
+    this._soundEvent = null;
+    this._soundTimer = 0;
+    this.cameraShakeIntensity = 0;
+    this._hadDamageShake = false;
+    this._handledEchoPulseIds?.clear?.();
+    this._handledEchoPulseIds = null;
+    this._externalEnemyManager = null;
+    this._pendingRestoredIncapacitatedEnemies = null;
+    this._enemyPlayerContextScratch = null;
+    this._enemyRuntimeOptsScratch = null;
+    this._flareEyePosScratch = null;
+    this._flareCamRayStartScratch = null;
+    this._flareCamRayEndScratch = null;
+    this._flareMuzzleStartScratch = null;
+    this._flareMuzzleEndScratch = null;
     this._pendingExtractionCell = null;
     this._initialGameplayStateToSync = null;
     this._pendingInitVersion += 1;

@@ -13,10 +13,12 @@ import { generateMaze } from '../generation/mazeGenerator';
 import { findShortestPath } from '../generation/pathfinder';
 import {
   MAX_FLARE_AMMO,
+  MAX_SAVED_INCAPACITATED_ENEMIES,
   STARTING_FLARE_AMMO,
   WEAPON_SLOTS,
   normalizeFlareAmmo,
   normalizeFlareChamberLoaded,
+  normalizeFlareEnemyType,
   resolveEnemyIncapacitationDuration,
   resolveFlareAmmoCap,
 } from '../mechanics/flareGunConfig';
@@ -135,6 +137,34 @@ export function createInitialAndroidSessionProgress(mazeSceneData) {
   };
 }
 
+function normalizeIncapacitatedEnemiesList(rawList) {
+  if (!Array.isArray(rawList) || rawList.length === 0) {
+    return [];
+  }
+  const normalized = [];
+  for (
+    let i = 0;
+    i < rawList.length && normalized.length < MAX_SAVED_INCAPACITATED_ENEMIES;
+    i += 1
+  ) {
+    const entry = rawList[i];
+    if (!entry || typeof entry !== 'object') continue;
+    const remainingSec = Number(entry.remainingSec);
+    if (!Number.isFinite(remainingSec) || remainingSec <= 0) continue;
+    const type = normalizeFlareEnemyType(entry.type) || 'wraith';
+    const rawDur = Number(entry.durationSec);
+    const durationSec =
+      Number.isFinite(rawDur) && rawDur > 0 ? rawDur : remainingSec;
+    normalized.push({
+      id: typeof entry.id === 'string' && entry.id.trim() ? entry.id.trim() : null,
+      type,
+      remainingSec: Number(remainingSec.toFixed(2)),
+      durationSec: Number(Math.max(remainingSec, durationSec).toFixed(2)),
+    });
+  }
+  return normalized;
+}
+
 /**
  * Builds a schema-valid gameplay state snapshot from the live Android gameplay
  * session for `writeManualSave`, `unsavedProgress`, and `SaveLoadView`.
@@ -146,6 +176,7 @@ export function buildLiveGameplaySaveState({
   flashlightState = null,
   sessionProgress = null,
   playtimeMs = 0,
+  incapacitatedEnemies = null,
 }) {
   const base =
     sessionProgress || createInitialAndroidSessionProgress(mazeSceneData);
@@ -222,6 +253,9 @@ export function buildLiveGameplaySaveState({
 
   const safePlaytimeMs =
     Number.isFinite(playtimeMs) && playtimeMs >= 0 ? Math.round(playtimeMs) : 0;
+  const serializedIncapacitated = Array.isArray(incapacitatedEnemies)
+    ? normalizeIncapacitatedEnemiesList(incapacitatedEnemies)
+    : normalizeIncapacitatedEnemiesList(base.incapacitatedEnemies);
 
   return {
     ...base,
@@ -238,6 +272,7 @@ export function buildLiveGameplaySaveState({
     flareAmmo,
     maxFlareAmmo,
     chamberLoaded,
+    incapacitatedEnemies: serializedIncapacitated,
     remainingItemIds,
     remainingKeycardIds,
     playtimeMs: safePlaytimeMs,
@@ -276,6 +311,12 @@ export function buildPersistenceSnapshotFromRestoredState(restoredData) {
     maxBattery
   );
 
+  const restoredIncapacitated = normalizeIncapacitatedEnemiesList(
+    Array.isArray(restoredData?.restoredIncapacitatedEnemies)
+      ? restoredData.restoredIncapacitatedEnemies
+      : gs.incapacitatedEnemies
+  );
+
   return {
     player: worldPos
       ? {
@@ -294,6 +335,7 @@ export function buildPersistenceSnapshotFromRestoredState(restoredData) {
       battery,
       maxBattery,
     },
+    incapacitatedEnemies: restoredIncapacitated,
   };
 }
 

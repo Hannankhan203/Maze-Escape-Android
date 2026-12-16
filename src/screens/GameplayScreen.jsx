@@ -104,6 +104,9 @@ import {
   WEAPON_SLOTS,
   WEAPON_STATES,
   computeFlareReserveAmmo,
+  formatEnemyWakeNotificationText,
+  formatIncapacitationCountdown,
+  formatIncapacitationNotificationText,
 } from '../game/mechanics/flareGunConfig';
 import {
   BATTERY_HUD_LEVELS,
@@ -501,6 +504,7 @@ export default function GameplayScreen({
   const [viewportSessionKey] = useState(0);
   const [runId, setRunId] = useState(1);
   const runIdRef = useRef(runId);
+  const echoPulseSeqRef = useRef(0);
   const [isViewportReady, setIsViewportReady] = useState(false);
   const isViewportReadyRef = useRef(isViewportReady);
   const [pendingRestartRunId, setPendingRestartRunId] = useState(null);
@@ -2186,6 +2190,8 @@ export default function GameplayScreen({
             deltaMs: pendingDeltaMs,
           })
         : baseProgress;
+    const incapacitatedEnemies =
+      viewportBridgeRef.current?.getIncapacitatedEnemySnapshots?.() || [];
     const gameState = buildLiveGameplaySaveState({
       mazeSceneData: activeMazeSceneData,
       playerSnapshot,
@@ -2193,6 +2199,7 @@ export default function GameplayScreen({
       flashlightState: liveFlashlight,
       sessionProgress: liveProgress,
       playtimeMs: elapsedMs,
+      incapacitatedEnemies,
     });
     return {
       gameState,
@@ -2607,6 +2614,20 @@ export default function GameplayScreen({
     ]
   );
 
+  const handleHidingDenied = useCallback(
+    (payload) => {
+      if (!payload || hasWonRef.current || isGameOverRef.current) return;
+      triggerRejectedHaptic(touchHapticsEnabled);
+      pushToast(
+        payload.message || "You can't hide right now",
+        'warning',
+        2400,
+        payload.reason ? `hiding_denied:${payload.reason}` : 'hiding_denied'
+      );
+    },
+    [pushToast, touchHapticsEnabled]
+  );
+
   const handlePlayerCellChange = useCallback((cell) => {
     if (!cell || !Number.isInteger(cell.row) || !Number.isInteger(cell.col)) {
       return;
@@ -2615,39 +2636,67 @@ export default function GameplayScreen({
     latestPlayerCellRef.current = { row: cell.row, col: cell.col };
   }, []);
 
-  const handleWeaponFeedback = useCallback((feedback) => {
-    if (!feedback || typeof feedback !== 'object') {
-      return;
-    }
-    let nextMessage = null;
-    if (feedback.type === FLARE_FEEDBACK_TYPES.BLOCKED_BY_WALL) {
-      nextMessage = 'MUZZLE BLOCKED';
-    } else if (feedback.type === FLARE_FEEDBACK_TYPES.BLOCKED_HIDING) {
-      nextMessage = 'UNAVAILABLE WHILE HIDING';
-    } else if (feedback.type === FLARE_FEEDBACK_TYPES.BLOCKED_HAZARD) {
-      nextMessage = 'HANDS BUSY';
-    } else if (feedback.type === FLARE_FEEDBACK_TYPES.EMPTY) {
-      nextMessage = 'NO FLARES LEFT';
-    } else if (feedback.type === FLARE_FEEDBACK_TYPES.NEEDS_RELOAD) {
-      nextMessage = 'RELOAD REQUIRED';
-    } else if (feedback.type === FLARE_FEEDBACK_TYPES.RELOAD_CANCELED) {
-      nextMessage = 'RELOAD CANCELED';
-    }
+  const handleWeaponFeedback = useCallback(
+    (feedback) => {
+      if (!feedback || typeof feedback !== 'object') {
+        return;
+      }
 
-    if (!nextMessage) {
-      return;
-    }
+      if (feedback.type === FLARE_FEEDBACK_TYPES.ENEMY_INCAPACITATED) {
+        const label =
+          formatIncapacitationNotificationText(feedback.enemyType) ||
+          'ENEMY INCAPACITATED';
+        const durationLabel = Number.isFinite(feedback.durationSec)
+          ? ` (${formatIncapacitationCountdown(feedback.durationSec)})`
+          : '';
+        pushToast(
+          `${label}${durationLabel}`,
+          'info',
+          2600,
+          feedback.eventId || 'enemy_incapacitated'
+        );
+        return;
+      }
 
-    if (weaponFeedbackTimerRef.current) {
-      clearTimeout(weaponFeedbackTimerRef.current);
-      weaponFeedbackTimerRef.current = null;
-    }
-    setWeaponFeedbackMessage(nextMessage);
-    weaponFeedbackTimerRef.current = setTimeout(() => {
-      weaponFeedbackTimerRef.current = null;
-      setWeaponFeedbackMessage(null);
-    }, WEAPON_FEEDBACK_DURATION_MS);
-  }, []);
+      if (feedback.type === FLARE_FEEDBACK_TYPES.ENEMY_AWAKENED) {
+        const label =
+          formatEnemyWakeNotificationText(feedback.enemyType) ||
+          'ENEMY HAS AWAKENED';
+        pushToast(label, 'warning', 2400, feedback.eventId || 'enemy_awakened');
+        return;
+      }
+
+      let nextMessage = null;
+      if (feedback.type === FLARE_FEEDBACK_TYPES.BLOCKED_BY_WALL) {
+        nextMessage = 'MUZZLE BLOCKED';
+      } else if (feedback.type === FLARE_FEEDBACK_TYPES.BLOCKED_HIDING) {
+        nextMessage = 'UNAVAILABLE WHILE HIDING';
+      } else if (feedback.type === FLARE_FEEDBACK_TYPES.BLOCKED_HAZARD) {
+        nextMessage = 'HANDS BUSY';
+      } else if (feedback.type === FLARE_FEEDBACK_TYPES.EMPTY) {
+        nextMessage = 'NO FLARES LEFT';
+      } else if (feedback.type === FLARE_FEEDBACK_TYPES.NEEDS_RELOAD) {
+        nextMessage = 'RELOAD REQUIRED';
+      } else if (feedback.type === FLARE_FEEDBACK_TYPES.RELOAD_CANCELED) {
+        nextMessage = 'RELOAD CANCELED';
+      }
+
+      if (!nextMessage) {
+        return;
+      }
+
+      if (weaponFeedbackTimerRef.current) {
+        clearTimeout(weaponFeedbackTimerRef.current);
+        weaponFeedbackTimerRef.current = null;
+      }
+      setWeaponFeedbackMessage(nextMessage);
+      weaponFeedbackTimerRef.current = setTimeout(() => {
+        weaponFeedbackTimerRef.current = null;
+        setWeaponFeedbackMessage(null);
+      }, WEAPON_FEEDBACK_DURATION_MS);
+    },
+    [pushToast]
+  );
 
   const handleViewportReady = useCallback(() => {
     isViewportReadyRef.current = true;
@@ -3090,12 +3139,26 @@ export default function GameplayScreen({
   const isTimeFragmentActive =
     (sessionProgress?.activeEffects?.timeFragmentRemainingMs || 0) > 0;
 
+  const wardingCharmsCount =
+    sessionProgress?.activeEffects?.wardingCharmsCount || 0;
+
   const active3DEffects = useMemo(
     () => ({
       spiritLanternRemainingMs: isSpiritLanternActive ? 1 : 0,
       spectralCompassRemainingMs: isSpectralCompassActive ? 1 : 0,
+      phantomVeilRemainingMs: isPhantomVeilActive ? 1 : 0,
+      timeFragmentRemainingMs: isTimeFragmentActive ? 1 : 0,
+      watchersEyeRemainingMs: isWatchersEyeActive ? 1 : 0,
+      wardingCharmsCount,
     }),
-    [isSpectralCompassActive, isSpiritLanternActive]
+    [
+      isPhantomVeilActive,
+      isSpectralCompassActive,
+      isSpiritLanternActive,
+      isTimeFragmentActive,
+      isWatchersEyeActive,
+      wardingCharmsCount,
+    ]
   );
 
   // Synchronize collectible, keycard, Echo path, exit lock, and Spirit Lantern state to 3D session
@@ -3451,7 +3514,9 @@ export default function GameplayScreen({
       if (nextProgress !== current) {
         sessionProgressRef.current = nextProgress;
         if (abilityType === COLLECTIBLE_TYPES.ECHO_PULSE) {
-          viewportBridgeRef.current?.triggerEchoPulse?.();
+          echoPulseSeqRef.current += 1;
+          const pulseId = `pulse-${runIdRef.current}-${echoPulseSeqRef.current}`;
+          viewportBridgeRef.current?.triggerEchoPulse?.({ pulseId });
           const pulseDurationMs =
             COLLECTIBLE_CONFIG[COLLECTIBLE_TYPES.ECHO_PULSE]?.durationMs || 2000;
           liveAbilityClockRef.current.echoPulseRemainingMs = pulseDurationMs;
@@ -3869,6 +3934,8 @@ export default function GameplayScreen({
       activeEffects: active3DEffects,
       flareAmmo: sessionProgress.flareAmmo,
       maxFlareAmmo: sessionProgress.maxFlareAmmo,
+      restoredIncapacitatedEnemies:
+        sessionProgress.restoredIncapacitatedEnemies,
     }),
     [
       sessionProgress.items,
@@ -3881,6 +3948,7 @@ export default function GameplayScreen({
       active3DEffects,
       sessionProgress.flareAmmo,
       sessionProgress.maxFlareAmmo,
+      sessionProgress.restoredIncapacitatedEnemies,
     ]
   );
 
@@ -4164,6 +4232,7 @@ export default function GameplayScreen({
           onFurnitureCue={handleFurnitureCue}
           onHidingAudioEvent={handleHidingAudioEvent}
           onPlayerDamage={handlePlayerDamage}
+          onHidingDenied={handleHidingDenied}
           onMazeSwapped={handleMazeSwapped}
           onReady={handleViewportReady}
           onContextLost={handleViewportContextLost}

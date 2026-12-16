@@ -39,6 +39,7 @@ import {
   syncStructuralDeteriorationQuality,
 } from './buildStructuralDeterioration';
 import { mergeAndBuildPropCollisionIndex } from '../world/propCollision';
+import { resolveGridCollision } from '../world/gridCollision';
 import {
   buildEnvironmentalProps,
   collectEnvironmentalPropPresetTextures,
@@ -91,6 +92,7 @@ import {
   warmElevatorShaftPools,
 } from './buildElevatorShafts';
 import { CollectibleManager } from './CollectibleManager';
+import { EnemyManager } from './EnemyManager';
 import { HidingSpotManager } from './HidingSpotManager';
 import {
   buildHidingSpotMesh,
@@ -144,8 +146,8 @@ import {
   FLARE_PROJECTILE_MAX_LIFETIME_SEC,
   FLARE_PROJECTILE_RADIUS,
   FLARE_PROJECTILE_SPEED,
-  traceMazeEnvironmentRay,
 } from '../mechanics/flareGunConfig';
+import { resolveSweptFlareStep } from '../mechanics/flareProjectilePhysics';
 import {
   FLASHLIGHT_ANGLE,
   FLASHLIGHT_COLOR,
@@ -437,6 +439,14 @@ export async function prepareMazeScenePresetResourcesAsync(
 }
 
 function disposePartialSceneSubsystems(parts, scene) {
+  if (parts.enemyManager) {
+    try {
+      parts.enemyManager.dispose();
+    } catch {
+      // Ignore partial teardown errors.
+    }
+    parts.enemyManager = null;
+  }
   if (parts.hidingSpotManager) {
     try {
       parts.hidingSpotManager.dispose();
@@ -561,6 +571,7 @@ function createMazeSceneController({
   renderer = null,
   deferInactiveShadowCast = false,
   onFurnitureCue = null,
+  onFlareImpact = null,
 }) {
   let activeConfig = resolveRenderConfig(initialConfig || {});
   let disposed = false;
@@ -627,6 +638,9 @@ function createMazeSceneController({
         allowEmpty: hasHidingSpots,
       })
     : null;
+  if (initialMaze && propCollisionIndex) {
+    initialMaze.propColliders = propCollisionIndex;
+  }
   if (propCollisionIndex && parts.hidingSpotManager && !parts.hidingSpotManager.isDisposed) {
     parts.hidingSpotManager.syncCollidersToIndex(propCollisionIndex);
   }
@@ -785,17 +799,7 @@ function createMazeSceneController({
     });
   }
   const projDirScratch = new THREE.Vector3();
-  const projRayHitScratch = {
-    hit: false,
-    distance: 0,
-    hitType: null,
-    x: 0,
-    y: 0,
-    z: 0,
-    nx: 0,
-    ny: 0,
-    nz: 0,
-  };
+  const projNextPosScratch = new THREE.Vector3();
   const activeMaze = mazeSceneData?.maze ?? null;
 
   const spawnFlareProjectile = ({
@@ -839,10 +843,11 @@ function createMazeSceneController({
     return true;
   };
 
-  const stepFlareProjectiles = (dt) => {
+  const stepFlareProjectiles = (dt, impactCallback = onFlareImpact) => {
     const allowDynamicLight = (activeConfig?.environment?.maxDynamicLights || 0) > 0;
     let newestSlot = null;
     let newestAge = Infinity;
+    const activeEnemies = parts.enemyManager?.getEnemies?.() || null;
 
     for (let i = 0; i < projectilePool.length; i += 1) {
       const slot = projectilePool[i];
@@ -876,24 +881,34 @@ function createMazeSceneController({
           const stepLen = Math.hypot(stepDx, stepDy, stepDz);
 
           if (stepLen > 1e-6) {
-            projDirScratch.set(stepDx / stepLen, stepDy / stepLen, stepDz / stepLen);
-            const hit = traceMazeEnvironmentRay(
-              slot.pos,
-              projDirScratch,
-              stepLen,
-              activeMaze,
-              FLARE_PROJECTILE_RADIUS,
-              projRayHitScratch
+            projNextPosScratch.set(
+              slot.pos.x + stepDx,
+              slot.pos.y + stepDy,
+              slot.pos.z + stepDz
             );
-            if (hit) {
-              slot.pos.set(hit.x, hit.y, hit.z);
-              slot.distance += hit.distance;
+            const swept = resolveSweptFlareStep(
+              slot.pos,
+              projNextPosScratch,
+              activeMaze,
+              propCollisionIndex,
+              activeEnemies,
+              { radius: FLARE_PROJECTILE_RADIUS }
+            );
+            if (swept?.hit) {
+              const hitPt = swept.point || projNextPosScratch;
+              slot.distance += Math.hypot(
+                hitPt.x - slot.pos.x,
+                hitPt.y - slot.pos.y,
+                hitPt.z - slot.pos.z
+              );
+              slot.pos.set(hitPt.x, hitPt.y, hitPt.z);
               slot.impacted = true;
               slot.linger = 0;
+              if (typeof impactCallback === 'function') {
+                impactCallback(swept, slot);
+              }
             } else {
-              slot.pos.x += stepDx;
-              slot.pos.y += stepDy;
-              slot.pos.z += stepDz;
+              slot.pos.copy(projNextPosScratch);
               slot.distance += stepLen;
             }
           }
@@ -986,6 +1001,9 @@ function createMazeSceneController({
       if (parts.hidingSpotManager && !parts.hidingSpotManager.isDisposed) {
         parts.hidingSpotManager.syncQuality(nextPreset);
       }
+      if (parts.enemyManager && !parts.enemyManager.isDisposed) {
+        parts.enemyManager.setQualityPreset(nextPreset);
+      }
       // Bounded LRU pool retention: keep up to MAX_CACHED_QUALITY_PRESETS
       // (default 2) so toggling between two presets avoids full texture
       // regeneration while keeping GPU/JS memory strictly capped.
@@ -1044,12 +1062,20 @@ function createMazeSceneController({
       });
     }
 
+    if (parts.enemyManager && !parts.enemyManager.isDisposed) {
+      parts.enemyManager.setMaxEnemyLights(activeConfig?.environment?.maxDynamicLights ?? 1);
+      parts.enemyManager.setParticlesEnabled(activeConfig?.environment?.particlesEnabled !== false);
+      parts.enemyManager.setReducedMotion(Boolean(activeConfig?.reducedMotion));
+      parts.enemyManager.setHighContrast(Boolean(activeConfig?.highContrast));
+    }
+
     applyHighContrastToScene({
       maze: activeMaze,
       mazeGroup: parts.mazeGroup,
       elevatorSceneryGroup: parts.elevatorSceneryGroup,
       collectibleManager: parts.collectibleManager,
       hidingSpotManager: parts.hidingSpotManager,
+      enemyManager: parts.enemyManager,
       isExitLocked: currentExitLocked,
       enabled: activeConfig.highContrast,
     });
@@ -1132,6 +1158,7 @@ function createMazeSceneController({
     structuralDeteriorationGroup: parts.structuralDeteriorationGroup,
     collectibleManager: parts.collectibleManager,
     hidingSpotManager: parts.hidingSpotManager,
+    enemyManager: parts.enemyManager,
     playerGroup: parts.playerGroup,
     flashlightRig,
     spotlight,
@@ -1439,6 +1466,30 @@ function createMazeSceneController({
         return false;
       }
       const res = parts.hidingSpotManager.syncCollidersToIndex(propCollisionIndex);
+      if (res?.changed && activeMaze && parts.enemyManager && !parts.enemyManager.isDisposed) {
+        const enemies = parts.enemyManager.getEnemies();
+        for (let i = 0; i < enemies.length; i += 1) {
+          const enemy = enemies[i];
+          if (!enemy || enemy.isDisposed || enemy.isIncapacitated()) continue;
+          const pushed = resolveGridCollision(
+            enemy.worldPos.x,
+            enemy.worldPos.z,
+            activeMaze,
+            {
+              radius: enemy.config?.radius || 0.5,
+              propColliders: propCollisionIndex,
+              passes: 3,
+              includeEnemyOnly: true,
+            }
+          );
+          if (
+            Math.abs(pushed.x - enemy.worldPos.x) > 1e-4 ||
+            Math.abs(pushed.z - enemy.worldPos.z) > 1e-4
+          ) {
+            enemy.setPosition(pushed.x, enemy.worldPos.y, pushed.z);
+          }
+        }
+      }
       return Boolean(res?.changed);
     },
     update(deltaSec, elapsedSec, frameOptions = {}) {
@@ -1457,7 +1508,7 @@ function createMazeSceneController({
         frameOptions.cameraPosition
       );
 
-      stepFlareProjectiles(dt);
+      stepFlareProjectiles(dt, frameOptions.onFlareImpact || onFlareImpact);
 
       if (parts.collectibleManager && !frameOptions.collectiblesSteppedExternally) {
         parts.collectibleManager.update(
@@ -1709,6 +1760,7 @@ export function buildMazeScene(
     structuralDeteriorationGroup: null,
     collectibleManager: null,
     hidingSpotManager: null,
+    enemyManager: null,
     playerGroup: null,
   };
 
@@ -1884,6 +1936,22 @@ export function buildMazeScene(
         root.add(parts.hidingSpotManager.rootGroup);
       }
       parts.hidingSpotManager.setMaze(maze);
+
+      // 6c. Autonomous Enemy AI Manager & 3D Horror Rigs
+      parts.enemyManager = new EnemyManager(null, {
+        qualityPreset: activeQualityPreset,
+        maxEnemyLights: activeConfig?.environment?.maxDynamicLights ?? 1,
+        particlesEnabled: activeConfig?.environment?.particlesEnabled !== false,
+        reducedMotion: Boolean(activeConfig?.reducedMotion),
+        highContrast: Boolean(activeConfig?.highContrast),
+      });
+      if (parts.enemyManager.rootGroup) {
+        root.add(parts.enemyManager.rootGroup);
+      }
+      parts.enemyManager.setMaze(maze, {
+        level: Number(maze?.level ?? 1),
+        enemyConfig: maze?.enemyConfig ?? null,
+      });
     }
 
     // 7. Stationary Procedural Third-Person Player Character at maze.start
@@ -1913,6 +1981,10 @@ export function buildMazeScene(
       onFurnitureCue:
         typeof options?.onFurnitureCue === 'function'
           ? options.onFurnitureCue
+          : null,
+      onFlareImpact:
+        typeof options?.onFlareImpact === 'function'
+          ? options.onFlareImpact
           : null,
     });
     return controller;
@@ -1960,6 +2032,7 @@ export async function buildMazeSceneAsync(
     structuralDeteriorationGroup: null,
     collectibleManager: null,
     hidingSpotManager: null,
+    enemyManager: null,
     playerGroup: null,
   };
 
@@ -2241,6 +2314,23 @@ export async function buildMazeSceneAsync(
         root.add(parts.hidingSpotManager.rootGroup);
       }
       parts.hidingSpotManager.setMaze(maze);
+
+      // 6c. Autonomous Enemy AI Manager & 3D Horror Rigs
+      if (!(await checkpoint())) return null;
+      parts.enemyManager = new EnemyManager(null, {
+        qualityPreset: activeQualityPreset,
+        maxEnemyLights: activeConfig?.environment?.maxDynamicLights ?? 1,
+        particlesEnabled: activeConfig?.environment?.particlesEnabled !== false,
+        reducedMotion: Boolean(activeConfig?.reducedMotion),
+        highContrast: Boolean(activeConfig?.highContrast),
+      });
+      if (parts.enemyManager.rootGroup) {
+        root.add(parts.enemyManager.rootGroup);
+      }
+      parts.enemyManager.setMaze(maze, {
+        level: Number(maze?.level ?? 1),
+        enemyConfig: maze?.enemyConfig ?? null,
+      });
     }
 
     // 7. Warm player procedural texture families in bounded row slices, then build player geometry
@@ -2287,6 +2377,10 @@ export async function buildMazeSceneAsync(
       onFurnitureCue:
         typeof options?.onFurnitureCue === 'function'
           ? options.onFurnitureCue
+          : null,
+      onFlareImpact:
+        typeof options?.onFlareImpact === 'function'
+          ? options.onFlareImpact
           : null,
     });
     return controller;
