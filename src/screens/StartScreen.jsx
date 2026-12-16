@@ -13,6 +13,7 @@ import Button from '../components/common/Button';
 import AccountStatusBar from '../components/auth/AccountStatusBar';
 import DeveloperAccessModal from '../components/game/DeveloperAccessModal';
 import { useAudioEngine } from '../game/audio/useAudioEngine';
+import { isDeveloperUnlockedSession } from '../game/sandbox/sandboxAccess';
 import { useKeyboardMetrics } from '../hooks/useKeyboardMetrics';
 import {
   COLORS,
@@ -320,6 +321,8 @@ function StartScreen({
   onOpenHowToPlay = noop,
   onOpenAbout = noop,
   onOpenDeveloperSandbox = noop,
+  isDeveloperUnlocked: controlledDeveloperUnlocked,
+  onDeveloperUnlocked = noop,
   onOpenAuthModal = null,
   isAuthModalOpen = false,
   isCheckingSession = false,
@@ -340,7 +343,13 @@ function StartScreen({
   } = useKeyboardMetrics();
   const { activateStartAmbience, stopStartAmbience } = useAudioEngine();
 
-  const [isDeveloperUnlocked, setIsDeveloperUnlocked] = useState(false);
+  const [internalDeveloperUnlocked, setIsDeveloperUnlocked] = useState(() =>
+    isDeveloperUnlockedSession()
+  );
+  const isDeveloperUnlocked =
+    controlledDeveloperUnlocked !== undefined
+      ? Boolean(controlledDeveloperUnlocked)
+      : internalDeveloperUnlocked;
   const [isDevAccessModalOpen, setIsDevAccessModalOpen] = useState(false);
   const [latchedRootSize, setLatchedRootSize] = useState(null);
 
@@ -348,7 +357,7 @@ function StartScreen({
   const tapTimestampsRef = useRef([]);
   const tapResetTimerRef = useRef(null);
   const isDevModalOpenRef = useRef(false);
-  const isDevUnlockedRef = useRef(false);
+  const isDevUnlockedRef = useRef(isDeveloperUnlocked);
   const isAuthModalOpenRef = useRef(Boolean(isAuthModalOpen));
   const latchedRootSizeRef = useRef(null);
   const latestRootSizeRef = useRef(null);
@@ -358,6 +367,10 @@ function StartScreen({
   useEffect(() => {
     isAuthModalOpenRef.current = Boolean(isAuthModalOpen);
   }, [isAuthModalOpen]);
+
+  useEffect(() => {
+    isDevUnlockedRef.current = Boolean(isDeveloperUnlocked);
+  }, [isDeveloperUnlocked]);
 
   const clearRootLayoutSettleTimer = useCallback(() => {
     if (rootLayoutSettleTimerRef.current !== null) {
@@ -603,7 +616,16 @@ function StartScreen({
     isDevUnlockedRef.current = true;
     setIsDevAccessModalOpen(false);
     setIsDeveloperUnlocked(true);
-  }, [resetTitleGesture]);
+    onDeveloperUnlocked();
+  }, [resetTitleGesture, onDeveloperUnlocked]);
+
+  const handleOpenSandboxPress = useCallback(() => {
+    if (isLaunching) {
+      return;
+    }
+    resetTitleGesture();
+    onOpenDeveloperSandbox();
+  }, [isLaunching, resetTitleGesture, onOpenDeveloperSandbox]);
 
   const metrics = useMemo(
     () =>
@@ -877,17 +899,25 @@ function StartScreen({
                   </View>
 
                   {isDeveloperUnlocked ? (
-                    <Button
-                      variant="secondary"
-                      size="lg"
-                      fullWidth
-                      onPress={onOpenDeveloperSandbox}
-                      surfaceStyle={metrics.secondaryButtonSurfaceStyle}
-                      textStyle={metrics.secondaryButtonTextStyle}
-                      testID="start-dev-sandbox-btn"
-                    >
-                      Developer Sandbox
-                    </Button>
+                    <View style={styles.sandboxEntryGroup}>
+                      <Button
+                        variant="secondary"
+                        size="lg"
+                        fullWidth
+                        onPress={handleOpenSandboxPress}
+                        surfaceStyle={metrics.secondaryButtonSurfaceStyle}
+                        textStyle={metrics.secondaryButtonTextStyle}
+                        testID="start-dev-sandbox-btn"
+                      >
+                        Developer Sandbox
+                      </Button>
+                      <Text
+                        style={styles.sandboxEntryHint}
+                        testID="start-dev-sandbox-hint"
+                      >
+                        Testing Mode · Adventure saves untouched
+                      </Text>
+                    </View>
                   ) : null}
                 </View>
               </View>
@@ -993,6 +1023,18 @@ const styles = StyleSheet.create({
   },
   secondaryCellStacked: {
     width: '100%',
+  },
+  sandboxEntryGroup: {
+    width: '100%',
+    alignItems: 'center',
+    gap: 4,
+  },
+  sandboxEntryHint: {
+    fontFamily: FONT_FAMILIES.mono.regular,
+    fontSize: 10.5,
+    color: COLORS.player,
+    textAlign: 'center',
+    includeFontPadding: false,
   },
 });
 

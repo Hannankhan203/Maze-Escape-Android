@@ -37,12 +37,14 @@ import {
   useAutosaveOptional,
 } from './src/game/engine/AutosaveContext';
 import { createAndroidRestorationAdapters } from './src/game/engine/androidCloudSaveAdapters';
+import { isDeveloperUnlockedSession } from './src/game/sandbox/sandboxAccess';
 import {
   createDefaultSandboxConfig,
   loadSandboxConfigAsync,
   normalizeSandboxConfig,
   resetPersistedSandboxConfigAsync,
   saveSandboxConfigAsync,
+  validateSandboxConfig,
 } from './src/game/sandbox/sandboxConfig';
 import {
   isSandboxSession,
@@ -58,6 +60,7 @@ import SettingsView from './src/components/settings/SettingsView';
 import AboutView from './src/components/game/AboutView';
 import HowToPlayView from './src/components/game/HowToPlayView';
 import StartTransitionOverlay from './src/components/game/StartTransitionOverlay';
+import DeveloperSandboxView from './src/screens/DeveloperSandboxView';
 import GameplayScreen from './src/screens/GameplayScreen';
 import StartScreen from './src/screens/StartScreen';
 import { COLORS } from './src/theme/tokens';
@@ -115,6 +118,12 @@ function StartLaunchCoordinator({
   const [hasViewportError, setHasViewportError] = useState(false);
   const [systemReducedMotion, setSystemReducedMotion] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState('audio');
+  const [isSandboxConfigOpen, setIsSandboxConfigOpen] = useState(false);
+  const [isDeveloperUnlocked, setIsDeveloperUnlocked] = useState(() =>
+    isDeveloperUnlockedSession()
+  );
+  const [sandboxLaunchError, setSandboxLaunchError] = useState(null);
   const [saveLoadState, setSaveLoadState] = useState({
     open: false,
     mode: 'load',
@@ -248,6 +257,8 @@ function StartLaunchCoordinator({
       pendingStartLaunchRef.current = false;
       setIsPendingStartLaunch(false);
       setIsSettingsOpen(false);
+      setIsSandboxConfigOpen(false);
+      setSandboxLaunchError(null);
       setSaveLoadState({ open: false, mode: 'load' });
       setIsHowToPlayOpen(false);
       setIsAboutOpen(false);
@@ -340,12 +351,21 @@ function StartLaunchCoordinator({
       const targetConfig = hasOverride
         ? overrideConfig
         : sandboxConfigRef.current;
+      const validation = validateSandboxConfig(targetConfig);
+      if (!validation.valid) {
+        setSandboxLaunchError(
+          validation.errors[0] ||
+            'Invalid Sandbox configuration. Review errors before launching.'
+        );
+        return null;
+      }
+
       const canSafelyPersist = Boolean(
         hasOverride ||
           sandboxConfigRef.current !== null ||
           hasLoadedSandboxConfigRef.current
       );
-      const context = resolveSandboxGenerationContext(targetConfig, options);
+      const context = resolveSandboxGenerationContext(validation.config, options);
       const nextSession = {
         isSandbox: true,
         sandboxConfig: context.sandboxConfig,
@@ -354,6 +374,7 @@ function StartLaunchCoordinator({
         seed: context.seed,
       };
 
+      setSandboxLaunchError(null);
       autosaveContext?.markSessionBoundary?.({ resetCheckpointHistory: true });
       setRestoredSavePayload(null);
       sandboxConfigRef.current = context.sandboxConfig;
@@ -459,8 +480,36 @@ function StartLaunchCoordinator({
     });
   }, [handleStartGameLaunch]);
 
-  const handleOpenSettings = useCallback(() => {
+  const handleDeveloperUnlocked = useCallback(() => {
+    setIsDeveloperUnlocked(true);
+  }, []);
+
+  const handleOpenDeveloperSandbox = useCallback(() => {
     if (isTransitioningRef.current) return;
+    pendingStartLaunchRef.current = false;
+    setIsPendingStartLaunch(false);
+    setIsSettingsOpen(false);
+    setSaveLoadState({ open: false, mode: 'load' });
+    setIsHowToPlayOpen(false);
+    setIsAboutOpen(false);
+    setAuthModalState((prev) =>
+      prev.open ? { open: false, initialMode: 'sign_in', isLaunchGate: false } : prev
+    );
+    setSandboxLaunchError(null);
+    setIsSandboxConfigOpen(true);
+  }, []);
+
+  const handleCloseDeveloperSandbox = useCallback(() => {
+    setSandboxLaunchError(null);
+    setIsSandboxConfigOpen(false);
+  }, []);
+
+  const handleOpenSettings = useCallback((requestedTab = 'audio') => {
+    if (isTransitioningRef.current) return;
+    const resolvedTab =
+      typeof requestedTab === 'string' && requestedTab.trim()
+        ? requestedTab.trim()
+        : 'audio';
     pendingStartLaunchRef.current = false;
     setIsPendingStartLaunch(false);
     setSaveLoadState({ open: false, mode: 'load' });
@@ -469,6 +518,7 @@ function StartLaunchCoordinator({
     setAuthModalState((prev) =>
       prev.open ? { open: false, initialMode: 'sign_in', isLaunchGate: false } : prev
     );
+    setSettingsInitialTab(resolvedTab);
     setIsSettingsOpen(true);
   }, []);
 
@@ -481,6 +531,7 @@ function StartLaunchCoordinator({
     pendingStartLaunchRef.current = false;
     setIsPendingStartLaunch(false);
     setIsSettingsOpen(false);
+    setIsSandboxConfigOpen(false);
     setIsHowToPlayOpen(false);
     setIsAboutOpen(false);
     setAuthModalState((prev) =>
@@ -505,6 +556,7 @@ function StartLaunchCoordinator({
     pendingStartLaunchRef.current = false;
     setIsPendingStartLaunch(false);
     setIsSettingsOpen(false);
+    setIsSandboxConfigOpen(false);
     setSaveLoadState({ open: false, mode: 'load' });
     setIsAboutOpen(false);
     setAuthModalState((prev) =>
@@ -522,6 +574,7 @@ function StartLaunchCoordinator({
     pendingStartLaunchRef.current = false;
     setIsPendingStartLaunch(false);
     setIsSettingsOpen(false);
+    setIsSandboxConfigOpen(false);
     setSaveLoadState({ open: false, mode: 'load' });
     setIsHowToPlayOpen(false);
     setAuthModalState((prev) =>
@@ -592,6 +645,7 @@ function StartLaunchCoordinator({
       isTransitioningRef.current = false;
       setIsTransitioning(false);
       setIsSettingsOpen(false);
+      setSandboxLaunchError(null);
       setSaveLoadState({ open: false, mode: 'load' });
       setIsHowToPlayOpen(false);
       setIsAboutOpen(false);
@@ -607,6 +661,8 @@ function StartLaunchCoordinator({
       setIsViewportReady(false);
       setHasViewportError(false);
       setIsStartScreenMounted(true);
+      setIsDeveloperUnlocked(isDeveloperUnlockedSession());
+      setIsSandboxConfigOpen(nextReturnView === 'sandbox');
 
       if (
         nextReturnView === 'sandbox' &&
@@ -736,6 +792,9 @@ function StartLaunchCoordinator({
             onOpenSettings={handleOpenSettings}
             onOpenHowToPlay={handleOpenHowToPlay}
             onOpenAbout={handleOpenAbout}
+            onOpenDeveloperSandbox={handleOpenDeveloperSandbox}
+            isDeveloperUnlocked={isDeveloperUnlocked}
+            onDeveloperUnlocked={handleDeveloperUnlocked}
             onOpenAuthModal={handleOpenAuthModal}
             isAuthModalOpen={effectiveAuthModalOpen}
             isCheckingSession={Boolean(isAuthLoading && isPendingStartLaunch)}
@@ -743,8 +802,23 @@ function StartLaunchCoordinator({
           />
         </View>
       ) : null}
+      {isSandboxConfigOpen ? (
+        <DeveloperSandboxView
+          visible={!isSettingsOpen && !isTransitioning}
+          sandboxConfig={sandboxConfig}
+          isLoadingConfig={sandboxConfig === null}
+          isLaunching={isTransitioning}
+          launchError={sandboxLaunchError}
+          onChangeConfig={handleSandboxConfigUpdate}
+          onResetConfig={handleResetSandboxConfig}
+          onStartSandbox={handleStartSandboxSession}
+          onBackToMenu={handleCloseDeveloperSandbox}
+          onOpenSettings={handleOpenSettings}
+        />
+      ) : null}
       <SettingsView
         visible={isSettingsOpen && !isTransitioning}
+        initialTab={settingsInitialTab}
         onClose={handleCloseSettings}
       />
       <SaveLoadView
