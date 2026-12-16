@@ -73,6 +73,7 @@ import {
   createInitialGameState,
   createReplayLevelAction,
   createRestoreCloudSaveAction,
+  createStartSandboxAction,
   gameReducer,
   generateFreshBaseSeed,
 } from '../game/engine/gameReducer';
@@ -126,6 +127,12 @@ import {
   resolveAuthoritativeHudScore,
 } from '../game/mechanics/scoring';
 import { DEFAULT_MAX_WAYFINDER_HINTS } from '../game/mechanics/wayfinder';
+import { saveSandboxConfigAsync } from '../game/sandbox/sandboxConfig';
+import {
+  SANDBOX_RESET_MODES,
+  isSandboxSession,
+  resetSandboxSession,
+} from '../game/sandbox/sandboxSession';
 import { buildStaminaHudSnapshot } from '../game/three/staminaHudUtils';
 import { createMazeSceneData } from '../game/world/mazeSceneModel';
 import {
@@ -381,10 +388,49 @@ function buildInitialWeaponHud(sourceState = null) {
   };
 }
 
-function createInitialSessionProgressState(mazeSceneData, restoredSavePayload = null) {
+function createInitialSessionProgressState(
+  mazeSceneData,
+  restoredSavePayload = null,
+  options = {}
+) {
   const maze = mazeSceneData?.maze || null;
   const meta = mazeSceneData?.metadata || {};
-  const restoredGs = restoredSavePayload?.gameState || null;
+  const isSandboxMode = Boolean(
+    options?.isSandbox || isSandboxSession(maze) || isSandboxSession(meta)
+  );
+  const restoredGs = isSandboxMode
+    ? null
+    : restoredSavePayload?.gameState || null;
+
+  if (!restoredGs && isSandboxMode) {
+    const resolvedSandboxConfig =
+      options?.sandboxConfig ??
+      maze?.sandboxConfig ??
+      meta?.sandboxConfig ??
+      null;
+    const prebuiltAction =
+      options?.sandboxStartAction ||
+      (maze && Array.isArray(maze.grid)
+        ? {
+            type: 'START_SANDBOX',
+            maze,
+            level: meta.level ?? maze.level ?? 1,
+            seed: meta.seed ?? maze.seed,
+            baseSeed: meta.baseSeed ?? maze.baseSeed,
+            objectivesEnabled:
+              meta.objectivesEnabled !== undefined
+                ? meta.objectivesEnabled !== false
+                : maze.objectivesEnabled !== false,
+            sandboxConfig: resolvedSandboxConfig,
+          }
+        : createStartSandboxAction(resolvedSandboxConfig, {
+            level: meta.level ?? maze?.level ?? 1,
+            seed: meta.seed ?? maze?.seed,
+            baseSeed: meta.baseSeed ?? maze?.baseSeed,
+          }));
+    return gameReducer(undefined, prebuiltAction);
+  }
+
   const baseState = createInitialGameState({
     maze,
     level: restoredGs?.currentLevel ?? meta.level ?? maze?.level ?? 1,
@@ -403,8 +449,8 @@ function createInitialSessionProgressState(mazeSceneData, restoredSavePayload = 
     maxFlareAmmo: restoredGs?.maxFlareAmmo,
     flareAmmo: restoredGs?.flareAmmo,
     chamberLoaded: restoredGs?.chamberLoaded,
-    isSandbox: Boolean(maze?.isSandbox || meta?.isSandbox),
-    sandboxConfig: maze?.sandboxConfig ?? meta?.sandboxConfig ?? null,
+    isSandbox: false,
+    sandboxConfig: null,
   });
 
   if (restoredGs) {
@@ -431,6 +477,9 @@ export default function GameplayScreen({
   mazeSceneData: externalMazeSceneData = null,
   restoredSavePayload = null,
   isSandbox = false,
+  sandboxConfig = null,
+  onSandboxConfigUpdate = null,
+  onExitSandboxMode = null,
   onRestartNewSeed = null,
   onReturnToSandbox = null,
   onViewportReady = null,
@@ -485,14 +534,24 @@ export default function GameplayScreen({
   if (initialStaminaSnapshotRef.current === null) {
     initialStaminaSnapshotRef.current = buildStaminaHudSnapshot();
   }
+  const isInitialSandboxLaunch = Boolean(
+    isSandbox ||
+      sandboxConfig?.mode === 'sandbox' ||
+      isSandboxSession(externalMazeSceneData?.metadata) ||
+      isSandboxSession(externalMazeSceneData?.maze)
+  );
+  const effectiveInitialRestoredSave = isInitialSandboxLaunch
+    ? null
+    : restoredSavePayload;
+
   const initialFlashlightSnapshotRef = useRef(null);
   if (initialFlashlightSnapshotRef.current === null) {
     initialFlashlightSnapshotRef.current = buildFlashlightHudSnapshot(
-      restoredSavePayload?.gameState
+      effectiveInitialRestoredSave?.gameState
         ? {
             active: false,
-            battery: restoredSavePayload.gameState.battery,
-            maxBattery: restoredSavePayload.gameState.maxBattery,
+            battery: effectiveInitialRestoredSave.gameState.battery,
+            maxBattery: effectiveInitialRestoredSave.gameState.maxBattery,
           }
         : null
     );
@@ -508,7 +567,7 @@ export default function GameplayScreen({
     initialFlashlightSnapshotRef.current.active
   );
   const [weaponHud, setWeaponHud] = useState(() =>
-    buildInitialWeaponHud(restoredSavePayload?.gameState || null)
+    buildInitialWeaponHud(effectiveInitialRestoredSave?.gameState || null)
   );
   const weaponHudRef = useRef(weaponHud);
   const [specialCameraState, setSpecialCameraState] = useState(null);
@@ -556,13 +615,25 @@ export default function GameplayScreen({
 
   // Lazily create or restore the maze scene data once per gameplay session so
   // re-renders, resizes, settings changes, and GL recovery reuse the exact maze
-  // while Restart or Cloud Save Load explicitly swaps the active session.
+  // while Restart, New Seed, or Cloud Save Load explicitly swaps the active session.
   const [sessionMazeSceneData, setSessionMazeSceneData] = useState(() => {
-    if (restoredSavePayload?.gameState?.maze) {
-      return createMazeSceneData({ maze: restoredSavePayload.gameState.maze });
+    if (effectiveInitialRestoredSave?.gameState?.maze) {
+      return createMazeSceneData({
+        maze: effectiveInitialRestoredSave.gameState.maze,
+      });
     }
     if (externalMazeSceneData) {
       return externalMazeSceneData;
+    }
+    if (isInitialSandboxLaunch) {
+      const startAction = createStartSandboxAction(sandboxConfig, {
+        level: initialLevel,
+        ...(initialSeed !== undefined ? { seed: initialSeed } : {}),
+        ...(initialBaseSeed !== undefined
+          ? { baseSeed: initialBaseSeed }
+          : {}),
+      });
+      return createMazeSceneData({ maze: startAction.maze });
     }
     return createMazeSceneData({
       level: initialLevel,
@@ -573,8 +644,8 @@ export default function GameplayScreen({
 
   const [initialPersistenceSnapshot, setInitialPersistenceSnapshot] = useState(
     () =>
-      restoredSavePayload
-        ? buildPersistenceSnapshotFromRestoredState(restoredSavePayload)
+      effectiveInitialRestoredSave
+        ? buildPersistenceSnapshotFromRestoredState(effectiveInitialRestoredSave)
         : null
   );
 
@@ -584,7 +655,11 @@ export default function GameplayScreen({
     () =>
       createInitialSessionProgressState(
         sessionMazeSceneData,
-        restoredSavePayload
+        effectiveInitialRestoredSave,
+        {
+          isSandbox: isInitialSandboxLaunch,
+          sandboxConfig,
+        }
       )
   );
   const [wayfinderHintsRemaining, setWayfinderHintsRemaining] = useState(
@@ -593,18 +668,18 @@ export default function GameplayScreen({
   const [toasts, setToasts] = useState(EMPTY_ARRAY);
 
   const [savedBaseline, setSavedBaseline] = useState(() =>
-    restoredSavePayload?.gameState
+    effectiveInitialRestoredSave?.gameState
       ? createSavedBaseline({
           gameState: sessionProgress,
-          elapsedMs: restoredSavePayload.playtimeMs || 0,
+          elapsedMs: effectiveInitialRestoredSave.playtimeMs || 0,
         })
       : null
   );
 
   const [runTimer] = useState(() => {
     const timer = createRunTimer();
-    if (restoredSavePayload?.playtimeMs) {
-      timer.reset(restoredSavePayload.playtimeMs);
+    if (effectiveInitialRestoredSave?.playtimeMs) {
+      timer.reset(effectiveInitialRestoredSave.playtimeMs);
     }
     return timer;
   });
@@ -1680,15 +1755,17 @@ export default function GameplayScreen({
   }, []);
 
   const applyRestartStateReset = useCallback(
-    (action, nextMazeSceneData = null) => {
+    (action, nextMazeSceneData = null, options = {}) => {
       cancelActiveLevelTransition();
       stopElevatorCues?.({ immediate: true });
       resetEnemyAudio?.();
+      clearAudioSubtitles?.('restart_reset');
       touchRouter.resetAll();
       resetAllControlInputs();
       viewportBridgeRef.current?.setWeaponAiming?.(false);
       clearWeaponFeedback();
       clearNotifications();
+      autosaveContext?.markSessionBoundary?.({ resetCheckpointHistory: true });
 
       const current = sessionProgressRef.current;
       const nextProgress = gameReducer(current, action);
@@ -1743,7 +1820,9 @@ export default function GameplayScreen({
       runIdRef.current = nextRunId;
       pendingRestartRunIdRef.current = nextRunId;
       setPendingRestartRunId(nextRunId);
-      setArrivalEntryPath(ARRIVAL_ENTRY_PATHS.REPLAY_LEVEL);
+      setArrivalEntryPath(
+        options?.arrivalEntryPath || ARRIVAL_ENTRY_PATHS.REPLAY_LEVEL
+      );
       setSequenceState({
         spawnActive: false,
         spawnStage: SPAWN_SEQUENCE_STAGES.IDLE,
@@ -1754,7 +1833,9 @@ export default function GameplayScreen({
       setIsPauseMenuOpen(false);
     },
     [
+      autosaveContext,
       cancelActiveLevelTransition,
+      clearAudioSubtitles,
       clearNotifications,
       clearWeaponFeedback,
       resetAllControlInputs,
@@ -1770,7 +1851,9 @@ export default function GameplayScreen({
     }
     const current = sessionProgressRef.current;
     const replayAction = createReplayLevelAction(current);
-    applyRestartStateReset(replayAction, null);
+    applyRestartStateReset(replayAction, null, {
+      arrivalEntryPath: ARRIVAL_ENTRY_PATHS.REPLAY_LEVEL,
+    });
   }, [applyRestartStateReset]);
 
   const handleRestartNewSeed = useCallback(() => {
@@ -1782,6 +1865,71 @@ export default function GameplayScreen({
       return;
     }
     const current = sessionProgressRef.current;
+    const activeInSandbox = Boolean(
+      isSandboxSession(current) ||
+        isSandbox ||
+        sandboxConfig?.mode === 'sandbox'
+    );
+
+    if (activeInSandbox) {
+      const currentSandboxConfig =
+        current?.sandboxConfig ??
+        sandboxConfig ??
+        activeMazeSceneData?.maze?.sandboxConfig ??
+        null;
+      const previousSeed =
+        current?.baseSeed ??
+        current?.seed ??
+        activeMazeSceneData?.metadata?.baseSeed ??
+        initialBaseSeed ??
+        initialSeed ??
+        currentSandboxConfig?.seed ??
+        null;
+      const resetPlan = resetSandboxSession(
+        {
+          isSandbox: true,
+          sandboxConfig: currentSandboxConfig,
+          sandboxPayload: current?.sandboxPayload ?? null,
+          baseSeed: previousSeed,
+        },
+        {
+          resetMode: SANDBOX_RESET_MODES.NEW_SEED,
+          previousBaseSeed: previousSeed,
+          progressionConfig: current?.progressionConfig ?? undefined,
+        }
+      );
+
+      if (
+        currentSandboxConfig?.seed !== null &&
+        currentSandboxConfig?.seed !== undefined
+      ) {
+        saveSandboxConfigAsync(resetPlan.sandboxConfig).catch(() => {});
+        if (typeof onSandboxConfigUpdate === 'function') {
+          onSandboxConfigUpdate(resetPlan.sandboxConfig);
+        }
+      }
+
+      const startSandboxAction = createStartSandboxAction(
+        resetPlan.sandboxConfig,
+        {
+          baseSeed: resetPlan.baseSeed,
+          seed: resetPlan.seed,
+          level: resetPlan.level,
+          objectivesEnabled: resetPlan.objectivesEnabled,
+          ...(current?.progressionConfig
+            ? { progressionConfig: current.progressionConfig }
+            : {}),
+        }
+      );
+      const nextMazeSceneData = createMazeSceneData({
+        maze: startSandboxAction.maze,
+      });
+      applyRestartStateReset(startSandboxAction, nextMazeSceneData, {
+        arrivalEntryPath: ARRIVAL_ENTRY_PATHS.FRESH_GAME,
+      });
+      return;
+    }
+
     const currentLevel = normalizeLevel(
       current?.currentLevel ??
         activeMazeSceneData?.metadata?.level ??
@@ -1814,14 +1962,21 @@ export default function GameplayScreen({
       baseSeed: nextMazeSceneData.maze.baseSeed,
       objectivesEnabled,
     });
-    applyRestartStateReset(replayNewSeedAction, nextMazeSceneData);
+    applyRestartStateReset(replayNewSeedAction, nextMazeSceneData, {
+      arrivalEntryPath: ARRIVAL_ENTRY_PATHS.REPLAY_LEVEL,
+    });
   }, [
+    activeMazeSceneData?.maze?.sandboxConfig,
+    activeMazeSceneData?.metadata?.baseSeed,
     activeMazeSceneData?.metadata?.level,
     applyRestartStateReset,
     initialBaseSeed,
     initialLevel,
     initialSeed,
+    isSandbox,
     onRestartNewSeed,
+    onSandboxConfigUpdate,
+    sandboxConfig,
   ]);
 
   const effectiveTransitionTimings = useMemo(
@@ -2144,18 +2299,26 @@ export default function GameplayScreen({
 
   const handleApplyRestoredSave = useCallback(
     (restoredData) => {
-      if (!restoredData?.gameState?.maze) {
+      if (
+        !restoredData?.gameState?.maze ||
+        isSandboxSession(restoredData.gameState)
+      ) {
         return null;
       }
 
       cancelActiveLevelTransition();
       stopElevatorCues?.({ immediate: true });
       resetEnemyAudio?.();
+      clearAudioSubtitles?.('restore_cloud_save');
       touchRouter.resetAll();
       resetAllControlInputs();
       viewportBridgeRef.current?.setWeaponAiming?.(false);
       clearWeaponFeedback();
       clearNotifications();
+      autosaveContext?.markSessionBoundary?.({ resetCheckpointHistory: true });
+      if (typeof onExitSandboxMode === 'function') {
+        onExitSandboxMode();
+      }
 
       const nextMazeSceneData = createMazeSceneData({
         maze: restoredData.gameState.maze,
@@ -2230,9 +2393,12 @@ export default function GameplayScreen({
       return nextProgress;
     },
     [
+      autosaveContext,
       cancelActiveLevelTransition,
+      clearAudioSubtitles,
       clearNotifications,
       clearWeaponFeedback,
+      onExitSandboxMode,
       resetAllControlInputs,
       resetEnemyAudio,
       stopElevatorCues,
@@ -2333,34 +2499,49 @@ export default function GameplayScreen({
     [getSaveSnapshot]
   );
 
-  const handleExitToMenu = useCallback(() => {
+  const cleanupGameplayExitState = useCallback(() => {
     cancelActiveLevelTransition();
     stopElevatorCues?.({ immediate: true });
     stopEnemyAudio?.({ immediate: true });
+    clearAudioSubtitles?.('gameplay_exit');
     clearNotifications();
     touchRouter.resetAll();
     resetAllControlInputs();
     viewportBridgeRef.current?.setWeaponAiming?.(false);
     clearWeaponFeedback();
     stopPauseAmbience();
+    runTimerRef.current?.pause?.();
+    autosaveContext?.markSessionBoundary?.({ resetCheckpointHistory: true });
     pendingRestartRunIdRef.current = null;
     setPendingRestartRunId(null);
     setPauseSnapshot(null);
     setIsPauseMenuOpen(false);
-    if (typeof onExitToMenu === 'function') {
-      onExitToMenu();
-    }
   }, [
+    autosaveContext,
     cancelActiveLevelTransition,
+    clearAudioSubtitles,
     clearNotifications,
     clearWeaponFeedback,
-    onExitToMenu,
     resetAllControlInputs,
     stopElevatorCues,
     stopEnemyAudio,
     stopPauseAmbience,
     touchRouter,
   ]);
+
+  const handleExitToMenu = useCallback(() => {
+    cleanupGameplayExitState();
+    if (typeof onExitToMenu === 'function') {
+      onExitToMenu();
+    }
+  }, [cleanupGameplayExitState, onExitToMenu]);
+
+  const handleReturnToSandbox = useCallback(() => {
+    cleanupGameplayExitState();
+    if (typeof onReturnToSandbox === 'function') {
+      onReturnToSandbox();
+    }
+  }, [cleanupGameplayExitState, onReturnToSandbox]);
 
   const handleStaminaChange = useCallback((nextStaminaSnapshot) => {
     if (!nextStaminaSnapshot || typeof nextStaminaSnapshot !== 'object') {
@@ -2985,7 +3166,9 @@ export default function GameplayScreen({
 
   const isGameOver = Boolean(sessionProgress?.isGameOver);
   const hasWon = Boolean(sessionProgress?.hasWon);
-  const effectiveIsSandbox = Boolean(isSandbox || sessionProgress?.isSandbox);
+  const effectiveIsSandbox = Boolean(
+    sessionProgress ? isSandboxSession(sessionProgress) : isInitialSandboxLaunch
+  );
   const gameOverSummary = useMemo(() => {
     if (!isGameOver) {
       return null;
@@ -3269,11 +3452,16 @@ export default function GameplayScreen({
       clearLevelTransitionTimers();
       stopElevatorCues?.({ immediate: true });
       stopEnemyAudio?.({ immediate: true });
+      clearAudioSubtitles?.('unmount');
       clearNotifications();
       touchRouter.resetAll();
       resetAllControlInputs();
+      runTimerRef.current?.pause?.();
+      autosaveContext?.markSessionBoundary?.({ resetCheckpointHistory: true });
     },
     [
+      autosaveContext,
+      clearAudioSubtitles,
       clearLevelTransitionTimers,
       clearNotifications,
       resetAllControlInputs,
@@ -5138,6 +5326,12 @@ export default function GameplayScreen({
         objectivesEnabled={sessionProgress?.objectivesEnabled !== false}
         onAdvanceLevel={handleAdvanceLevel}
         onReplayLevel={handleRestart}
+        onRestartNewSeed={effectiveIsSandbox ? handleRestartNewSeed : null}
+        onReturnToSandbox={
+          effectiveIsSandbox && typeof onReturnToSandbox === 'function'
+            ? handleReturnToSandbox
+            : null
+        }
         onMainMenu={handleExitToMenu}
       />
 
@@ -5157,7 +5351,7 @@ export default function GameplayScreen({
         onRestartNewSeed={handleRestartNewSeed}
         onReturnToSandbox={
           effectiveIsSandbox && typeof onReturnToSandbox === 'function'
-            ? onReturnToSandbox
+            ? handleReturnToSandbox
             : null
         }
         onMainMenu={handleExitToMenu}
@@ -5193,8 +5387,12 @@ export default function GameplayScreen({
             onRestart={handleRestart}
             onMainMenu={handleExitToMenu}
             isSandbox={effectiveIsSandbox}
-            onRestartNewSeed={onRestartNewSeed}
-            onReturnToSandbox={onReturnToSandbox}
+            onRestartNewSeed={effectiveIsSandbox ? handleRestartNewSeed : null}
+            onReturnToSandbox={
+              effectiveIsSandbox && typeof onReturnToSandbox === 'function'
+                ? handleReturnToSandbox
+                : null
+            }
             onOpenAuthModal={onOpenAuthModal}
             inventory={pauseGameState?.inventory}
             activeEffects={pauseGameState?.activeEffects}
@@ -5214,7 +5412,7 @@ export default function GameplayScreen({
             getSaveSnapshot={getSaveSnapshot}
             restorationAdapters={restorationAdapters}
             onSaveCompleted={handleSaveCompleted}
-            autosaveController={autosaveContext?.controller || null}
+            autosaveController={autosaveContext?.getController?.() || null}
             onMarkManualSaveBaseline={autosaveContext?.markManualSaveBaseline}
             onMarkRestoredSaveBaseline={
               autosaveContext?.markRestoredSaveBaseline

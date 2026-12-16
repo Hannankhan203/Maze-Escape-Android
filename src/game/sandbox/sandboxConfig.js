@@ -7,6 +7,7 @@
  * missing Web-only hazard runtime modules (`src/game/generation/hazardTypes.js`).
  */
 
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { PROP_TYPES } from '../generation/environmentalPropPlacement';
 import { ENEMY_ARCHETYPES, ENEMY_TYPES } from '../generation/enemyPlacement';
 import {
@@ -1817,6 +1818,18 @@ function resolveSandboxStorage(customStorage) {
   return null;
 }
 
+function resolveSandboxAsyncStorage(customStorage) {
+  if (customStorage !== undefined) return customStorage;
+  if (
+    AsyncStorage &&
+    typeof AsyncStorage.getItem === 'function' &&
+    typeof AsyncStorage.setItem === 'function'
+  ) {
+    return AsyncStorage;
+  }
+  return resolveSandboxStorage(undefined);
+}
+
 /**
  * Pure synchronous loader for developer sandbox configuration when a synchronous
  * Storage implementation is provided or `globalThis.localStorage` is available.
@@ -1829,20 +1842,27 @@ export function loadSandboxConfig(storage) {
   }
   try {
     let raw = targetStorage.getItem(SANDBOX_STORAGE_KEY);
+    let loadedFromLegacy = false;
     if (typeof raw !== 'string' || !raw.trim()) {
       const legacyRaw = targetStorage.getItem(LEGACY_SANDBOX_STORAGE_KEY);
       if (typeof legacyRaw === 'string' && legacyRaw.trim()) {
         raw = legacyRaw;
-        if (typeof targetStorage.setItem === 'function') {
-          targetStorage.setItem(SANDBOX_STORAGE_KEY, raw);
-        }
+        loadedFromLegacy = true;
       }
     }
     if (typeof raw !== 'string' || !raw.trim()) {
       return createDefaultSandboxConfig();
     }
     const parsed = JSON.parse(raw);
-    return normalizeSandboxConfig(parsed).config;
+    const normalized = normalizeSandboxConfig(parsed).config;
+    if (loadedFromLegacy && typeof targetStorage.setItem === 'function') {
+      try {
+        targetStorage.setItem(SANDBOX_STORAGE_KEY, JSON.stringify(normalized));
+      } catch {
+        // Ignore migration write failures
+      }
+    }
+    return normalized;
   } catch {
     return createDefaultSandboxConfig();
   }
@@ -1877,13 +1897,15 @@ export function resetPersistedSandboxConfig(storage) {
   const defaults = createDefaultSandboxConfig();
   const targetStorage = resolveSandboxStorage(storage);
   if (targetStorage && typeof targetStorage.removeItem === 'function') {
-    try {
-      const result = targetStorage.removeItem(SANDBOX_STORAGE_KEY);
-      if (result && typeof result.then === 'function') {
-        result.catch(() => {});
+    for (const key of [SANDBOX_STORAGE_KEY, LEGACY_SANDBOX_STORAGE_KEY]) {
+      try {
+        const result = targetStorage.removeItem(key);
+        if (result && typeof result.then === 'function') {
+          result.catch(() => {});
+        }
+      } catch {
+        // Ignore storage removal errors
       }
-    } catch {
-      // Ignore storage removal errors
     }
   }
   return {
@@ -1897,26 +1919,36 @@ export function resetPersistedSandboxConfig(storage) {
  * storage interface). Never touches Adventure persistence keys.
  */
 export async function loadSandboxConfigAsync(storage) {
-  const targetStorage = resolveSandboxStorage(storage);
+  const targetStorage = resolveSandboxAsyncStorage(storage);
   if (!targetStorage || typeof targetStorage.getItem !== 'function') {
     return createDefaultSandboxConfig();
   }
   try {
     let raw = await targetStorage.getItem(SANDBOX_STORAGE_KEY);
+    let loadedFromLegacy = false;
     if (typeof raw !== 'string' || !raw.trim()) {
       const legacyRaw = await targetStorage.getItem(LEGACY_SANDBOX_STORAGE_KEY);
       if (typeof legacyRaw === 'string' && legacyRaw.trim()) {
         raw = legacyRaw;
-        if (typeof targetStorage.setItem === 'function') {
-          await targetStorage.setItem(SANDBOX_STORAGE_KEY, raw);
-        }
+        loadedFromLegacy = true;
       }
     }
     if (typeof raw !== 'string' || !raw.trim()) {
       return createDefaultSandboxConfig();
     }
     const parsed = JSON.parse(raw);
-    return normalizeSandboxConfig(parsed).config;
+    const normalized = normalizeSandboxConfig(parsed).config;
+    if (loadedFromLegacy && typeof targetStorage.setItem === 'function') {
+      try {
+        await targetStorage.setItem(
+          SANDBOX_STORAGE_KEY,
+          JSON.stringify(normalized)
+        );
+      } catch {
+        // Ignore migration write failures
+      }
+    }
+    return normalized;
   } catch {
     return createDefaultSandboxConfig();
   }
@@ -1924,7 +1956,7 @@ export async function loadSandboxConfigAsync(storage) {
 
 export async function saveSandboxConfigAsync(config, storage) {
   const { config: normalized, notices } = normalizeSandboxConfig(config);
-  const targetStorage = resolveSandboxStorage(storage);
+  const targetStorage = resolveSandboxAsyncStorage(storage);
   let saved = false;
   if (targetStorage && typeof targetStorage.setItem === 'function') {
     try {
@@ -1946,12 +1978,14 @@ export async function saveSandboxConfigAsync(config, storage) {
 
 export async function resetPersistedSandboxConfigAsync(storage) {
   const defaults = createDefaultSandboxConfig();
-  const targetStorage = resolveSandboxStorage(storage);
+  const targetStorage = resolveSandboxAsyncStorage(storage);
   if (targetStorage && typeof targetStorage.removeItem === 'function') {
-    try {
-      await targetStorage.removeItem(SANDBOX_STORAGE_KEY);
-    } catch {
-      // Ignore storage removal errors
+    for (const key of [SANDBOX_STORAGE_KEY, LEGACY_SANDBOX_STORAGE_KEY]) {
+      try {
+        await targetStorage.removeItem(key);
+      } catch {
+        // Ignore storage removal errors
+      }
     }
   }
   return {

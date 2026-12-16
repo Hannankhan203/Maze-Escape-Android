@@ -38,6 +38,15 @@ import {
 } from './src/game/engine/AutosaveContext';
 import { createAndroidRestorationAdapters } from './src/game/engine/androidCloudSaveAdapters';
 import {
+  loadSandboxConfigAsync,
+  resetPersistedSandboxConfigAsync,
+  saveSandboxConfigAsync,
+} from './src/game/sandbox/sandboxConfig';
+import {
+  isSandboxSession,
+  resolveSandboxGenerationContext,
+} from './src/game/sandbox/sandboxSession';
+import {
   ModalPortalHost,
   ModalPortalProvider,
 } from './src/components/common/ModalPortal';
@@ -82,6 +91,9 @@ const FONT_ASSETS = {
 function StartLaunchCoordinator({
   reducedMotion = false,
   onGameLaunchComplete = null,
+  initialSandboxSession = null,
+  onReturnToSandboxConfig = null,
+  onSandboxLifecycleReady = null,
 }) {
   const { hasActiveSession, isLoading: isAuthLoading } = useAuth();
   const settingsContext = useSettingsOptional();
@@ -92,6 +104,10 @@ function StartLaunchCoordinator({
   const [isGameplayMounted, setIsGameplayMounted] = useState(false);
   const [gameplayLaunchId, setGameplayLaunchId] = useState(0);
   const [restoredSavePayload, setRestoredSavePayload] = useState(null);
+  const [sandboxConfig, setSandboxConfig] = useState(null);
+  const [sandboxLaunchSession, setSandboxLaunchSession] = useState(() =>
+    isSandboxSession(initialSandboxSession) ? initialSandboxSession : null
+  );
   const [isStartScreenMounted, setIsStartScreenMounted] = useState(true);
   const [isViewportReady, setIsViewportReady] = useState(false);
   const [hasViewportError, setHasViewportError] = useState(false);
@@ -119,6 +135,8 @@ function StartLaunchCoordinator({
   const completedSessionIdRef = useRef(0);
   const startScreenHideTimerRef = useRef(null);
   const onGameLaunchCompleteRef = useRef(onGameLaunchComplete);
+  const onReturnToSandboxConfigRef = useRef(onReturnToSandboxConfig);
+  const sandboxConfigRef = useRef(sandboxConfig);
 
   const clearStartScreenHideTimer = useCallback(() => {
     if (startScreenHideTimerRef.current !== null) {
@@ -138,6 +156,28 @@ function StartLaunchCoordinator({
   useEffect(() => {
     onGameLaunchCompleteRef.current = onGameLaunchComplete;
   }, [onGameLaunchComplete]);
+
+  useEffect(() => {
+    onReturnToSandboxConfigRef.current = onReturnToSandboxConfig;
+  }, [onReturnToSandboxConfig]);
+
+  useEffect(() => {
+    sandboxConfigRef.current = sandboxConfig;
+  }, [sandboxConfig]);
+
+  useEffect(() => {
+    let active = true;
+    loadSandboxConfigAsync()
+      .then((loadedConfig) => {
+        if (active) {
+          setSandboxConfig((prev) => prev || loadedConfig);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -182,13 +222,14 @@ function StartLaunchCoordinator({
   );
 
   const handleStartGameLaunch = useCallback(
-    (authLaunchPayload = null) => {
+    (authLaunchPayload = null, launchOptions = {}) => {
       if (isTransitioningRef.current) {
         return;
       }
 
+      const bypassAuthGate = Boolean(launchOptions?.bypassAuthGate);
       const isAuthorizedSession = Boolean(
-        hasActiveSessionRef.current || authLaunchPayload?.user
+        bypassAuthGate || hasActiveSessionRef.current || authLaunchPayload?.user
       );
       if (!isAuthorizedSession) {
         return;
@@ -235,11 +276,78 @@ function StartLaunchCoordinator({
     [clearStartScreenHideTimer, effectiveReducedMotion, fadeOutForGameTransition]
   );
 
-  const handleApplyStartScreenRestoredSave = useCallback(
-    (restoredData) => {
-      if (!restoredData?.gameState?.maze) {
+  const handleSandboxConfigUpdate = useCallback((nextConfig) => {
+    setSandboxConfig(nextConfig);
+    setSandboxLaunchSession((prev) =>
+      prev?.isSandbox ? { ...prev, sandboxConfig: nextConfig } : prev
+    );
+    saveSandboxConfigAsync(nextConfig)
+      .then((result) => {
+        if (!isMountedRef.current || !result?.config) return;
+        setSandboxConfig(result.config);
+        setSandboxLaunchSession((prev) =>
+          prev?.isSandbox ? { ...prev, sandboxConfig: result.config } : prev
+        );
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleResetSandboxConfig = useCallback(() => {
+    return resetPersistedSandboxConfigAsync()
+      .then((result) => {
+        if (!isMountedRef.current) return result?.config || null;
+        if (result?.config) {
+          setSandboxConfig(result.config);
+        }
+        return result?.config || null;
+      })
+      .catch(() => null);
+  }, []);
+
+  const handleStartSandboxSession = useCallback(
+    (overrideConfig = null, options = {}) => {
+      if (isTransitioningRef.current) {
         return null;
       }
+
+      const targetConfig = overrideConfig ?? sandboxConfigRef.current;
+      const context = resolveSandboxGenerationContext(targetConfig, options);
+      const nextSession = {
+        isSandbox: true,
+        sandboxConfig: context.sandboxConfig,
+        level: context.level,
+        baseSeed: context.baseSeed,
+        seed: context.seed,
+      };
+
+      autosaveContext?.markSessionBoundary?.({ resetCheckpointHistory: true });
+      setRestoredSavePayload(null);
+      setSandboxConfig(context.sandboxConfig);
+      setSandboxLaunchSession(nextSession);
+
+      if (options?.persist !== false) {
+        saveSandboxConfigAsync(context.sandboxConfig).catch(() => {});
+      }
+
+      handleStartGameLaunch(null, { bypassAuthGate: true });
+      return nextSession;
+    },
+    [autosaveContext, handleStartGameLaunch]
+  );
+
+  const handleClearSandboxLaunchSession = useCallback(() => {
+    setSandboxLaunchSession(null);
+  }, []);
+
+  const handleApplyStartScreenRestoredSave = useCallback(
+    (restoredData) => {
+      if (
+        !restoredData?.gameState?.maze ||
+        isSandboxSession(restoredData.gameState)
+      ) {
+        return null;
+      }
+      setSandboxLaunchSession(null);
       setRestoredSavePayload(restoredData);
       setSaveLoadState({ open: false, mode: 'load' });
       handleStartGameLaunch();
@@ -267,6 +375,7 @@ function StartLaunchCoordinator({
     ) {
       return;
     }
+    setSandboxLaunchSession(null);
     handleStartGameLaunch();
   }, [isAuthLoading, hasActiveSession, handleStartGameLaunch]);
 
@@ -274,6 +383,8 @@ function StartLaunchCoordinator({
     if (isTransitioningRef.current) {
       return;
     }
+
+    setSandboxLaunchSession(null);
 
     if (!isAuthLoadingRef.current && hasActiveSessionRef.current) {
       setRestoredSavePayload(null);
@@ -420,25 +531,72 @@ function StartLaunchCoordinator({
     setHasViewportError(true);
   }, []);
 
+  const resetMountedGameplaySession = useCallback(
+    ({ nextReturnView = 'menu' } = {}) => {
+      clearStartScreenHideTimer();
+      pendingStartLaunchRef.current = false;
+      setIsPendingStartLaunch(false);
+      isTransitioningRef.current = false;
+      setIsTransitioning(false);
+      setIsSettingsOpen(false);
+      setSaveLoadState({ open: false, mode: 'load' });
+      setIsHowToPlayOpen(false);
+      setIsAboutOpen(false);
+      setAuthModalState({
+        open: false,
+        initialMode: 'sign_in',
+        isLaunchGate: false,
+      });
+      autosaveContext?.markSessionBoundary?.({ resetCheckpointHistory: true });
+      setIsGameplayMounted(false);
+      setSandboxLaunchSession(null);
+      setRestoredSavePayload(null);
+      setIsViewportReady(false);
+      setHasViewportError(false);
+      setIsStartScreenMounted(true);
+
+      if (
+        nextReturnView === 'sandbox' &&
+        typeof onReturnToSandboxConfigRef.current === 'function'
+      ) {
+        onReturnToSandboxConfigRef.current({
+          sandboxConfig: sandboxConfigRef.current,
+        });
+      }
+    },
+    [autosaveContext, clearStartScreenHideTimer]
+  );
+
   const handleExitToMainMenu = useCallback(() => {
-    clearStartScreenHideTimer();
-    isTransitioningRef.current = false;
-    setIsTransitioning(false);
-    setIsSettingsOpen(false);
-    setSaveLoadState({ open: false, mode: 'load' });
-    setIsHowToPlayOpen(false);
-    setIsAboutOpen(false);
-    setAuthModalState({
-      open: false,
-      initialMode: 'sign_in',
-      isLaunchGate: false,
-    });
-    setIsGameplayMounted(false);
-    setRestoredSavePayload(null);
-    setIsViewportReady(false);
-    setHasViewportError(false);
-    setIsStartScreenMounted(true);
-  }, [clearStartScreenHideTimer]);
+    resetMountedGameplaySession({ nextReturnView: 'menu' });
+  }, [resetMountedGameplaySession]);
+
+  const handleReturnToSandboxConfig = useCallback(() => {
+    resetMountedGameplaySession({ nextReturnView: 'sandbox' });
+  }, [resetMountedGameplaySession]);
+
+  useEffect(() => {
+    if (typeof onSandboxLifecycleReady === 'function') {
+      onSandboxLifecycleReady({
+        sandboxConfig,
+        sandboxLaunchSession,
+        startSandboxSession: handleStartSandboxSession,
+        updateSandboxConfig: handleSandboxConfigUpdate,
+        resetSandboxConfig: handleResetSandboxConfig,
+        returnToSandboxConfig: handleReturnToSandboxConfig,
+        exitToMainMenu: handleExitToMainMenu,
+      });
+    }
+  }, [
+    handleExitToMainMenu,
+    handleResetSandboxConfig,
+    handleReturnToSandboxConfig,
+    handleSandboxConfigUpdate,
+    handleStartSandboxSession,
+    onSandboxLifecycleReady,
+    sandboxConfig,
+    sandboxLaunchSession,
+  ]);
 
   const handleTransitionComplete = useCallback((transitionResult = {}) => {
     const activeSessionId = transitionSessionIdRef.current;
@@ -485,7 +643,29 @@ function StartLaunchCoordinator({
           reducedMotion={effectiveReducedMotion}
           isTransitioning={isTransitioning}
           isExternalOverlayOpen={isExternalGameplayOverlayOpen}
-          restoredSavePayload={restoredSavePayload}
+          initialLevel={sandboxLaunchSession?.isSandbox ? sandboxLaunchSession.level : 1}
+          initialSeed={
+            sandboxLaunchSession?.isSandbox ? sandboxLaunchSession.seed : undefined
+          }
+          initialBaseSeed={
+            sandboxLaunchSession?.isSandbox
+              ? sandboxLaunchSession.baseSeed
+              : undefined
+          }
+          restoredSavePayload={
+            sandboxLaunchSession?.isSandbox ? null : restoredSavePayload
+          }
+          isSandbox={Boolean(sandboxLaunchSession?.isSandbox)}
+          sandboxConfig={
+            sandboxLaunchSession?.isSandbox
+              ? sandboxLaunchSession.sandboxConfig
+              : null
+          }
+          onSandboxConfigUpdate={handleSandboxConfigUpdate}
+          onExitSandboxMode={handleClearSandboxLaunchSession}
+          onReturnToSandbox={
+            sandboxLaunchSession?.isSandbox ? handleReturnToSandboxConfig : null
+          }
           onViewportReady={handleViewportReady}
           onViewportError={handleViewportError}
           onExitToMenu={handleExitToMainMenu}

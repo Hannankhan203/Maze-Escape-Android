@@ -796,6 +796,8 @@ export const LevelCompleteModal = memo(function LevelCompleteModal({
   objectivesEnabled = true,
   onAdvanceLevel = null,
   onReplayLevel = null,
+  onRestartNewSeed = null,
+  onReturnToSandbox = null,
   onMainMenu = null,
 }) {
   if (!visible || !summary) return null;
@@ -909,8 +911,30 @@ export const LevelCompleteModal = memo(function LevelCompleteModal({
               onPress={onReplayLevel}
               testID="victory-replay-btn"
             >
-              Replay Level
+              {isSandbox ? 'Restart (Same Seed)' : 'Replay Level'}
             </Button>
+
+            {isSandbox && typeof onRestartNewSeed === 'function' ? (
+              <Button
+                variant="secondary"
+                size="md"
+                onPress={onRestartNewSeed}
+                testID="victory-restart-new-seed-btn"
+              >
+                Restart (New Seed)
+              </Button>
+            ) : null}
+
+            {isSandbox && typeof onReturnToSandbox === 'function' ? (
+              <Button
+                variant="secondary"
+                size="md"
+                onPress={onReturnToSandbox}
+                testID="victory-sandbox-config-btn"
+              >
+                Sandbox Config
+              </Button>
+            ) : null}
 
             <Button
               variant="ghost"

@@ -90,10 +90,21 @@ export function createInitialAndroidSessionProgress(mazeSceneData) {
   const keycards =
     objectivesEnabled && Array.isArray(maze?.keycards) ? maze.keycards : [];
   const remainingKeycardIds = keycards.map((k) => k?.id).filter(Boolean);
+  const isSandbox = Boolean(
+    maze?.isSandbox ||
+      meta?.isSandbox ||
+      maze?.gameMode === GAME_MODES.SANDBOX ||
+      meta?.gameMode === GAME_MODES.SANDBOX
+  );
+  const gameMode = isSandbox ? GAME_MODES.SANDBOX : GAME_MODES.STANDARD;
+  const sandboxConfig = isSandbox
+    ? (maze?.sandboxConfig ?? meta?.sandboxConfig ?? null)
+    : null;
 
   return {
-    gameMode: GAME_MODES.STANDARD,
-    isSandbox: false,
+    gameMode,
+    isSandbox,
+    ...(sandboxConfig ? { sandboxConfig } : {}),
     currentLevel: meta.level ?? maze?.level ?? 1,
     levelsCompleted: 0,
     highestLevelReached: meta.level ?? maze?.level ?? 1,
@@ -256,11 +267,20 @@ export function buildLiveGameplaySaveState({
   const serializedIncapacitated = Array.isArray(incapacitatedEnemies)
     ? normalizeIncapacitatedEnemiesList(incapacitatedEnemies)
     : normalizeIncapacitatedEnemiesList(base.incapacitatedEnemies);
+  const isSandbox = Boolean(
+    base?.isSandbox ||
+      base?.gameMode === GAME_MODES.SANDBOX ||
+      meta?.isSandbox ||
+      maze?.isSandbox ||
+      maze?.gameMode === GAME_MODES.SANDBOX ||
+      meta?.gameMode === GAME_MODES.SANDBOX
+  );
+  const gameMode = isSandbox ? GAME_MODES.SANDBOX : GAME_MODES.STANDARD;
 
   return {
     ...base,
-    gameMode: GAME_MODES.STANDARD,
-    isSandbox: false,
+    gameMode,
+    isSandbox,
     baseSeed: normalizeBaseSeed(meta.baseSeed ?? base.baseSeed ?? 1),
     seed: normalizeSeed(meta.seed ?? base.seed ?? 1),
     currentLevel: base.currentLevel ?? meta.level ?? 1,
