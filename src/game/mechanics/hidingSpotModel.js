@@ -81,6 +81,15 @@ function buildStaticArchetypeMetadata(type) {
     type === HIDING_SPOT_TYPES.MACHINERY_HIDING ||
     type === HIDING_SPOT_TYPES.STORAGE_SHELVES ||
     type === HIDING_SPOT_TYPES.HEAVY_INDUSTRIAL_CURTAINS;
+  const suppressVerticalGrounding =
+    type === HIDING_SPOT_TYPES.ELEVATED_PLATFORM ||
+    type === HIDING_SPOT_TYPES.MACHINERY_HIDING ||
+    type === HIDING_SPOT_TYPES.FLOOR_HATCH;
+  const deckY = Number.isFinite(placement.deckY)
+    ? placement.deckY
+    : Number.isFinite(cfg.verticalElevation)
+      ? cfg.verticalElevation
+      : Number(cfg.cameraPose?.playerOffsetY) || 0;
 
   const halfWidth = Number.isFinite(placement.halfWidth) ? placement.halfWidth : 0.7;
   const halfDepthBack = Number.isFinite(placement.halfDepthBack)
@@ -114,13 +123,15 @@ function buildStaticArchetypeMetadata(type) {
       enemyOnlyWhenOccupied: isSolidGroundSpot,
       blocksVision,
       supportsColliderSuppression,
+      suppressVerticalGrounding,
+      requiresGroundingSuppression: suppressVerticalGrounding,
+      raisedDeck: type === HIDING_SPOT_TYPES.MACHINERY_HIDING,
+      deckY,
       hasDoor,
       hasLatch,
       hasCurtain,
       hasFloorCutout,
-      verticalElevation: Number.isFinite(cfg.verticalElevation)
-        ? cfg.verticalElevation
-        : Number(cfg.cameraPose?.playerOffsetY) || 0,
+      verticalElevation: deckY,
       ledgeGrabHeight: Number.isFinite(cfg.ledgeGrabHeight)
         ? cfg.ledgeGrabHeight
         : null,
@@ -143,13 +154,38 @@ function buildStaticArchetypeMetadata(type) {
       exitPrompt: cfg.exitPrompt,
       entryLocal: Object.freeze({
         x: Number(placement.entryLocal?.x) || 0,
+        y: Number(placement.entryLocal?.y) || 0,
         z: Number(placement.entryLocal?.z) || 0.9,
       }),
+      exitLocal: Object.freeze({
+        x: Number(placement.exitLocal?.x ?? placement.entryLocal?.x) || 0,
+        y: Number(placement.exitLocal?.y ?? placement.entryLocal?.y) || 0,
+        z: Number(placement.exitLocal?.z ?? placement.entryLocal?.z) || 0.9,
+      }),
+      approachLocal: placement.approachLocal
+        ? Object.freeze({
+            x: Number(placement.approachLocal.x) || 0,
+            y: Number(placement.approachLocal.y) || 0,
+            z: Number(placement.approachLocal.z) || 0,
+          })
+        : null,
+      thresholdLocal: placement.thresholdLocal
+        ? Object.freeze({
+            x: Number(placement.thresholdLocal.x) || 0,
+            y: Number(placement.thresholdLocal.y) || 0,
+            z: Number(placement.thresholdLocal.z) || 0,
+          })
+        : null,
       interiorLocal: Object.freeze({
         x: Number(placement.interiorLocal?.x) || 0,
-        y: Number(placement.interiorLocal?.y) || 0,
+        y: Number(placement.interiorLocal?.y) || deckY,
         z: Number(placement.interiorLocal?.z) || 0,
       }),
+      concealedYawOffset: Number.isFinite(placement.concealedYawOffset)
+        ? placement.concealedYawOffset
+        : 0,
+      deckY,
+      suppressVerticalGrounding,
     }),
     dimensions: Object.freeze({
       width: normalizeZero(halfWidth * 2),

@@ -2548,10 +2548,12 @@ export class NativeSceneSession {
     if (this.playerController && !this.playerController.isDisposed) {
       const elevatedMount = Boolean(
         resolved.spotType === 'elevated_platform' ||
+          resolved.spotType === 'machinery_hiding' ||
+          resolved.suppressVerticalGrounding ||
           (Number.isFinite(resolved.playerOffsetY) &&
-            resolved.playerOffsetY > 0.1) ||
+            resolved.playerOffsetY > 0.05) ||
           (Number.isFinite(resolved.playerPosition?.y) &&
-            resolved.playerPosition.y > 0.1)
+            resolved.playerPosition.y > 0.05)
       );
       this.playerController.setVerticalGroundingSuppressed?.(elevatedMount, {
         syncFloorHeight: !elevatedMount,
@@ -2586,6 +2588,18 @@ export class NativeSceneSession {
     this._publishWeaponHud(true);
     this._publishSpecialCameraState(true);
     return this.getSpecialCameraState();
+  }
+
+  get hidingSpotManager() {
+    return this.mazeController?.hidingSpotManager || null;
+  }
+
+  getPlayerAnchorMetadata(spotId) {
+    return this.hidingSpotManager?.getPlayerAnchorMetadata?.(spotId) || null;
+  }
+
+  getPlayerPositioningMetadata(spotId) {
+    return this.hidingSpotManager?.getPlayerPositioningMetadata?.(spotId) || null;
   }
 
   updateHidingPoseHeights(

@@ -968,6 +968,18 @@ function buildPipeCrawlspace(root, userData, qualityPreset) {
   userData.curtainCutawayOpacity = 1;
   userData.indicatorMesh = indicatorMesh;
   userData.indicatorMat = indicatorMat;
+  userData.entryLocal = { x: 0, y: 0, z: 0.95 };
+  userData.exitLocal = { x: 0, y: 0, z: 0.95 };
+  userData.approachLocal = { x: 0, y: 0, z: 0.86 };
+  userData.thresholdLocal = { x: 0, y: 0, z: 0.28 };
+  userData.interiorLocal = { x: 0, y: 0, z: -0.175 };
+  userData.curtainPlaneLocal = { x: 0, y: 1.335, z: 0.375 };
+  userData.deckY = 0;
+  userData.overheadClearance = 1.1014;
+  userData.lowestObstacleHeight = 1.1014;
+  userData.clearSpanWidth = 1.34;
+  userData.concealedYawOffset = 0.28;
+  userData.suppressVerticalGrounding = false;
   userData.materials = [
     pipeMat,
     shroudMat,
@@ -1240,6 +1252,26 @@ function buildMachineryHiding(root, userData, qualityPreset) {
   userData.doorCutawayOpacity = 1;
   userData.indicatorMesh = indicatorMesh;
   userData.indicatorMat = indicatorMat;
+  userData.entryLocal = { x: -0.04, y: 0, z: 0.92 };
+  userData.exitLocal = { x: -0.04, y: 0, z: 0.92 };
+  userData.approachLocal = { x: -0.04, y: 0, z: 0.92 };
+  userData.thresholdLocal = { x: 0.36, y: 0.06, z: 0.45 };
+  userData.interiorLocal = { x: 0.38, y: 0.12, z: -0.09 };
+  userData.latchLocal = { x: 0.12, y: 0.93, z: 0.405 };
+  userData.hingeLocal = { x: 0.7, y: 0.87, z: 0.38 };
+  userData.interiorHandleLocal = { x: -0.56, y: 0.06, z: -0.032 };
+  userData.platformDeckY = 0.12;
+  userData.deckY = 0.12;
+  userData.playerOffsetY = 0.12;
+  userData.lintelHeight = 1.58;
+  userData.sillHeight = 0.14;
+  userData.bayInteriorHeight = 1.6;
+  userData.bayInteriorWidth = 0.7;
+  userData.bayInteriorDepth = 0.76;
+  userData.doorwayWidth = 0.64;
+  userData.louverEyeSlotWorldY = 1.265;
+  userData.concealedYawOffset = -0.26;
+  userData.suppressVerticalGrounding = true;
   userData.materials = [
     skidMat,
     housingMat,

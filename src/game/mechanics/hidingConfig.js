@@ -29,6 +29,8 @@ export const ALL_HIDING_SPOT_TYPES = Object.freeze([
 export const HIDING_SPOT_SELECTION_COUNT = 4;
 export const MIN_HIDING_SPOT_INSTANCES_PER_TYPE = 2;
 export const DEFAULT_HIDING_INTERACT_RANGE = 2.35;
+export const PIPE_CRAWLSPACE_CONCEALED_BODY_YAW_OFFSET = 0.28;
+export const MACHINERY_CONCEALED_BODY_YAW_OFFSET = -0.26;
 
 /**
  * Balanced stealth, geometry, camera, audio, and placement specs per hiding type.
@@ -206,7 +208,21 @@ export const HIDING_SPOT_CONFIG = Object.freeze({
       halfDepthFront: 0.42,
       wallGap: 0.04,
       interiorLocal: { x: 0, y: 0, z: -0.175 },
-      entryLocal: { x: 0, z: 0.95 },
+      entryLocal: { x: 0, y: 0, z: 0.95 },
+      exitLocal: { x: 0, y: 0, z: 0.95 },
+      approachLocal: { x: 0, y: 0, z: 0.86 },
+      thresholdLocal: { x: 0, y: 0, z: 0.28 },
+      curtainPlaneLocal: { x: 0, y: 1.335, z: 0.375 },
+      verticalElevation: 0,
+      deckY: 0,
+      suppressVerticalGrounding: false,
+      overheadClearance: 1.1014,
+      lowestObstacleHeight: 1.1014,
+      lowestPipeUndersideY: 1.13,
+      curtainRailY: 1.335,
+      clearSpanWidth: 1.34,
+      concealedYawOffset: 0.28,
+      crouchWeight: 1.0,
       colliderSpec: {
         kind: 'obb',
         localX: 0,
@@ -234,6 +250,7 @@ export const HIDING_SPOT_CONFIG = Object.freeze({
     ejectSoundRange: 8.8,
     noiseDamping: 0.52,
     closeDiscoveryRadius: 0,
+    verticalElevation: 0.12,
     flashlightExposureRate: 0.46,
     flashlightDetectRange: 8.0,
     triggerRadius: 2.45,
@@ -269,9 +286,25 @@ export const HIDING_SPOT_CONFIG = Object.freeze({
       halfDepthFront: 0.48,
       wallGap: 0.04,
       interiorLocal: { x: 0.38, y: 0.12, z: -0.09 },
-      entryLocal: { x: -0.04, z: 0.92 },
+      entryLocal: { x: -0.04, y: 0, z: 0.92 },
+      exitLocal: { x: -0.04, y: 0, z: 0.92 },
+      approachLocal: { x: -0.04, y: 0, z: 0.92 },
+      thresholdLocal: { x: 0.36, y: 0.06, z: 0.45 },
       latchLocal: { x: 0.12, y: 0.93, z: 0.405 },
       hingeLocal: { x: 0.7, y: 0.87, z: 0.38 },
+      interiorHandleLocal: { x: -0.56, y: 0.06, z: -0.032 },
+      deckY: 0.12,
+      verticalElevation: 0.12,
+      suppressVerticalGrounding: true,
+      lintelHeight: 1.58,
+      sillHeight: 0.14,
+      interiorHeight: 1.6,
+      interiorWidth: 0.7,
+      interiorDepth: 0.76,
+      doorwayWidth: 0.64,
+      louverEyeSlotWorldY: 1.265,
+      concealedYawOffset: -0.26,
+      crouchWeight: 0.52,
       colliderSpec: {
         kind: 'obb',
         localX: 0,
@@ -565,7 +598,23 @@ export function isCrouchedHidingSpot(spotOrType) {
  * Converts local `(lx, lz)` coordinates relative to a hiding spot center/yaw
  * into world-space `{ x, z }`.
  */
-export function localToWorldSpotOffset(centerX, centerZ, yaw, lx = 0, lz = 0) {
+export function localToWorldSpotOffset(arg1, arg2, arg3, arg4, arg5) {
+  let centerX, centerZ, yaw, lx, lz;
+  if (arg4 !== undefined && arg5 !== undefined) {
+    // 5-argument form: (centerX, centerZ, yaw, lx, lz)
+    centerX = Number(arg1) || 0;
+    centerZ = Number(arg2) || 0;
+    yaw = Number(arg3) || 0;
+    lx = Number(arg4) || 0;
+    lz = Number(arg5) || 0;
+  } else {
+    // 3-argument form: (lx, lz, yaw)
+    centerX = 0;
+    centerZ = 0;
+    lx = Number(arg1) || 0;
+    lz = Number(arg2) || 0;
+    yaw = Number(arg3) || 0;
+  }
   const cos = Math.cos(yaw || 0);
   const sin = Math.sin(yaw || 0);
   return {

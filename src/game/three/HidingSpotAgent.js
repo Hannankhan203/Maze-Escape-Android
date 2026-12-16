@@ -2,12 +2,27 @@ import {
   DEFAULT_HIDING_INTERACT_RANGE,
   HIDING_SPOT_CONFIG,
   HIDING_SPOT_TYPES,
+  MACHINERY_CONCEALED_BODY_YAW_OFFSET,
+  PIPE_CRAWLSPACE_CONCEALED_BODY_YAW_OFFSET,
   localToWorldSpotOffset,
 } from '../mechanics/hidingConfig';
 import {
   HIDING_SPOT_CATEGORY,
   createHidingSpotRecord,
 } from '../mechanics/hidingSpotModel';
+
+const TWO_PI = Math.PI * 2;
+
+function normalizeZero(value) {
+  return Math.abs(value) < 1e-9 ? 0 : value;
+}
+
+function normalizeAngleSigned(angle) {
+  if (!Number.isFinite(angle)) return 0;
+  let a = (angle + Math.PI) % TWO_PI;
+  if (a < 0) a += TWO_PI;
+  return a - Math.PI;
+}
 import { hasLineOfSightInMaze } from '../world/gridCollision';
 import {
   DEFAULT_RENDER_QUALITY_PRESET,
@@ -298,9 +313,11 @@ export class HidingSpotAgent {
     const ud = this.mesh?.userData || null;
     const deckY = Number.isFinite(ud?.platformDeckY)
       ? ud.platformDeckY
-      : Number.isFinite(this.config?.verticalElevation)
-        ? this.config.verticalElevation
-        : 0;
+      : Number.isFinite(ud?.deckY)
+        ? ud.deckY
+        : Number.isFinite(this.config?.verticalElevation)
+          ? this.config.verticalElevation
+          : Number(this.config?.cameraPose?.playerOffsetY) || 0;
     const grabLocal = ud?.grabEdgeLocal || placement.grabEdgeLocal || null;
     const climbLocal = ud?.climbEdgeLocal || placement.climbEdgeLocal || null;
     const interiorLocal = ud?.interiorLocal || placement.interiorLocal || {
@@ -317,20 +334,33 @@ export class HidingSpotAgent {
     const toWorld = (localPt) => {
       if (!localPt) return null;
       const off = localToWorldSpotOffset(
+        this.worldPos.x,
+        this.worldPos.z,
+        this.wallYaw,
         Number(localPt.x) || 0,
-        Number(localPt.z) || 0,
-        this.wallYaw
+        Number(localPt.z) || 0
       );
       return {
-        x: this.worldPos.x + off.x,
-        y: (this.worldPos.y || 0) + (Number(localPt.y) || 0),
-        z: this.worldPos.z + off.z,
+        x: normalizeZero(off.x),
+        y: normalizeZero((this.worldPos.y || 0) + (Number(localPt.y) || 0)),
+        z: normalizeZero(off.z),
       };
     };
 
+    const suppressVerticalGrounding = Boolean(
+      this.type === HIDING_SPOT_TYPES.ELEVATED_PLATFORM ||
+      this.type === HIDING_SPOT_TYPES.MACHINERY_HIDING ||
+      this.type === HIDING_SPOT_TYPES.FLOOR_HATCH ||
+      ud?.suppressVerticalGrounding ||
+      this.staticConfig?.capabilities?.suppressVerticalGrounding
+    );
+
     return {
-      hasElevation: deckY > 0.1 || Boolean(this.staticConfig?.capabilities?.elevated),
+      hasElevation: deckY > 0.05 || Boolean(this.staticConfig?.capabilities?.elevated),
       deckY,
+      playerOffsetY: deckY,
+      suppressVerticalGrounding,
+      requiresGroundingSuppression: suppressVerticalGrounding,
       ledgeGrabHeight: Number.isFinite(this.config?.ledgeGrabHeight)
         ? this.config.ledgeGrabHeight
         : grabLocal
@@ -344,6 +374,207 @@ export class HidingSpotAgent {
       interiorWorld: toWorld(interiorLocal),
       entryLocal: entryLocal ? { ...entryLocal } : null,
       entryWorld: toWorld(entryLocal),
+    };
+  }
+
+  getPlayerPositioningMetadata() {
+    return this.getPlayerAnchorMetadata();
+  }
+
+  getPlayerAnchorMetadata() {
+    const staticMeta = this.staticConfig;
+    const placement = this.config?.placement || {};
+    const pose = this.config?.cameraPose || {};
+    const ud = this.mesh?.userData || null;
+
+    const wallYaw = this.wallYaw || 0;
+    const facingEntryYaw = normalizeAngleSigned(wallYaw);
+    const facingOutwardYaw = normalizeAngleSigned(wallYaw + Math.PI);
+
+    let concealedYawOffset = 0;
+    if (Number.isFinite(ud?.concealedYawOffset)) {
+      concealedYawOffset = ud.concealedYawOffset;
+    } else if (this.type === HIDING_SPOT_TYPES.PIPE_CRAWLSPACE) {
+      concealedYawOffset = PIPE_CRAWLSPACE_CONCEALED_BODY_YAW_OFFSET;
+    } else if (this.type === HIDING_SPOT_TYPES.MACHINERY_HIDING) {
+      concealedYawOffset = MACHINERY_CONCEALED_BODY_YAW_OFFSET;
+    } else if (this.type === HIDING_SPOT_TYPES.METAL_CUPBOARD) {
+      concealedYawOffset = -0.22;
+    } else if (this.type === HIDING_SPOT_TYPES.STORAGE_SHELVES) {
+      concealedYawOffset = 0.24;
+    }
+
+    const concealedBodyYaw = normalizeAngleSigned(facingOutwardYaw + concealedYawOffset);
+
+    const toWorld = (localPt) => {
+      if (!localPt) return null;
+      const off = localToWorldSpotOffset(
+        this.worldPos.x,
+        this.worldPos.z,
+        wallYaw,
+        Number(localPt.x) || 0,
+        Number(localPt.z) || 0
+      );
+      return {
+        x: normalizeZero(off.x),
+        y: normalizeZero((this.worldPos.y || 0) + (Number(localPt.y) || 0)),
+        z: normalizeZero(off.z),
+      };
+    };
+
+    const entryLocal = ud?.entryLocal || placement.entryLocal || { x: 0, y: 0, z: 0.95 };
+    const entryAnchor = this.entryAnchor ? { ...this.entryAnchor } : toWorld(entryLocal);
+    const exitLocal = ud?.exitLocal || placement.exitLocal || entryLocal;
+    const exitAnchor = toWorld(exitLocal) || { ...entryAnchor };
+
+    const approachLocal = ud?.approachLocal || placement.approachLocal || entryLocal;
+    const approachAnchor = toWorld(approachLocal);
+
+    const thresholdLocal = ud?.thresholdLocal || placement.thresholdLocal || null;
+    const thresholdAnchor = toWorld(thresholdLocal);
+
+    const deckY = Number.isFinite(ud?.platformDeckY)
+      ? ud.platformDeckY
+      : Number.isFinite(ud?.deckY)
+        ? ud.deckY
+        : Number.isFinite(this.config?.verticalElevation)
+          ? this.config.verticalElevation
+          : Number(pose.playerOffsetY) || Number(placement.interiorLocal?.y) || 0;
+
+    const interiorLocal = ud?.interiorLocal || placement.interiorLocal || {
+      x: 0,
+      y: deckY,
+      z: 0,
+    };
+    const interiorAnchor = this.interiorAnchor ? { ...this.interiorAnchor } : toWorld(interiorLocal);
+
+    const hasElevation = deckY > 0.05 || Boolean(staticMeta?.capabilities?.elevated);
+    const playerOffsetY = Number.isFinite(pose.playerOffsetY) ? pose.playerOffsetY : deckY;
+    const suppressVerticalGrounding = Boolean(
+      this.type === HIDING_SPOT_TYPES.ELEVATED_PLATFORM ||
+      this.type === HIDING_SPOT_TYPES.MACHINERY_HIDING ||
+      this.type === HIDING_SPOT_TYPES.FLOOR_HATCH ||
+      ud?.suppressVerticalGrounding ||
+      staticMeta?.capabilities?.suppressVerticalGrounding
+    );
+
+    const crouched = Boolean(
+      staticMeta?.capabilities?.crouched || this.config?.enclosure === 'crouched'
+    );
+    const eyeHeight = Number.isFinite(pose.eyeHeight) ? pose.eyeHeight : 1.65;
+    const fpEyeHeight = Number.isFinite(pose.fpEyeHeight) ? pose.fpEyeHeight : eyeHeight;
+    const fpForwardOffset = Number.isFinite(pose.fpForwardOffset) ? pose.fpForwardOffset : 0;
+    const worldEyeY = normalizeZero(interiorAnchor.y + fpEyeHeight);
+
+    const crouchWeight = crouched
+      ? 1.0
+      : this.type === HIDING_SPOT_TYPES.MACHINERY_HIDING
+        ? 0.52
+        : 0;
+
+    let clearance = null;
+    if (this.type === HIDING_SPOT_TYPES.PIPE_CRAWLSPACE) {
+      clearance = {
+        lowestObstacleHeight: 1.1014,
+        lowestPipeUndersideY: 1.13,
+        curtainRailY: 1.335,
+        clearSpanWidth: 1.34,
+        curtainPlaneLocal: ud?.curtainPlaneLocal || placement.curtainPlaneLocal || { x: 0, y: 1.335, z: 0.375 },
+        curtainPlaneWorld: toWorld(ud?.curtainPlaneLocal || placement.curtainPlaneLocal || { x: 0, y: 1.335, z: 0.375 }),
+        mustCrouchToEnter: true,
+        standingAllowed: false,
+      };
+    } else if (this.type === HIDING_SPOT_TYPES.MACHINERY_HIDING) {
+      clearance = {
+        lintelHeight: 1.58,
+        sillHeight: 0.14,
+        deckHeight: 0.12,
+        interiorHeight: 1.60,
+        interiorWidth: 0.70,
+        interiorDepth: 0.76,
+        doorwayWidth: 0.64,
+        latchLocal: ud?.latchLocal || placement.latchLocal || { x: 0.12, y: 0.93, z: 0.405 },
+        latchWorld: toWorld(ud?.latchLocal || placement.latchLocal || { x: 0.12, y: 0.93, z: 0.405 }),
+        hingeLocal: ud?.hingeLocal || placement.hingeLocal || { x: 0.70, y: 0.87, z: 0.38 },
+        hingeWorld: toWorld(ud?.hingeLocal || placement.hingeLocal || { x: 0.70, y: 0.87, z: 0.38 }),
+        interiorHandleLocal: ud?.interiorHandleLocal || { x: -0.56, y: 0.06, z: -0.032 },
+        louverEyeSlotWorldY: 1.265,
+        mustDuckToEnter: true,
+        standingAllowed: false,
+      };
+    } else if (this.type === HIDING_SPOT_TYPES.ELEVATED_PLATFORM) {
+      const grabLocal = ud?.grabEdgeLocal || placement.grabEdgeLocal || { x: 0, y: 1.86, z: 0.505 };
+      const climbLocal = ud?.climbEdgeLocal || placement.climbEdgeLocal || { x: 0, y: 1.86, z: 0.76 };
+      clearance = {
+        deckHeight: 1.88,
+        ledgeGrabHeight: Number.isFinite(this.config?.ledgeGrabHeight) ? this.config.ledgeGrabHeight : 1.86,
+        grabEdgeLocal: { ...grabLocal },
+        grabEdgeWorld: toWorld(grabLocal),
+        climbEdgeLocal: { ...climbLocal },
+        climbEdgeWorld: toWorld(climbLocal),
+        mustClimbToEnter: true,
+        standingAllowed: true,
+      };
+    }
+
+    return {
+      spotId: this.id,
+      spotType: this.type,
+      wallYaw,
+      entryAnchor: { ...entryAnchor },
+      exitAnchor: { ...exitAnchor },
+      interiorAnchor: { ...interiorAnchor },
+      interiorPosition: { ...interiorAnchor },
+      approachAnchor: approachAnchor ? { ...approachAnchor } : null,
+      thresholdAnchor: thresholdAnchor ? { ...thresholdAnchor } : null,
+      entryLocal: { ...entryLocal },
+      exitLocal: { ...exitLocal },
+      interiorLocal: { ...interiorLocal },
+      approachLocal: approachLocal ? { ...approachLocal } : null,
+      thresholdLocal: thresholdLocal ? { ...thresholdLocal } : null,
+      orientation: {
+        facingEntryYaw,
+        facingOutwardYaw,
+        concealedBodyYaw,
+        concealedYawOffset,
+        exitFacingYaw: facingOutwardYaw,
+      },
+      playerOrientation: {
+        facingEntryYaw,
+        facingOutwardYaw,
+        concealedBodyYaw,
+        concealedYawOffset,
+        exitFacingYaw: facingOutwardYaw,
+      },
+      elevation: {
+        groundY: 0,
+        deckY,
+        playerOffsetY,
+        hasElevation,
+        suppressVerticalGrounding,
+        requiresGroundingSuppression: suppressVerticalGrounding,
+      },
+      posture: {
+        crouched,
+        crouchWeight,
+        standingEyeHeight: 1.65,
+        eyeHeight,
+        fpEyeHeight,
+        fpForwardOffset,
+        worldEyeY,
+      },
+      clearance,
+      constraints: {
+        lockMovement: true,
+        disallowWeapon: true,
+        suppressCollidersDuringTransition: Boolean(staticMeta?.capabilities?.supportsColliderSuppression),
+        enemyOnlyWhenOccupied: Boolean(staticMeta?.capabilities?.enemyOnlyWhenOccupied),
+        lookLimits: {
+          yawHalfArc: pose.yawHalfArc ?? null,
+          minPitch: pose.minPitch ?? null,
+          maxPitch: pose.maxPitch ?? null,
+        },
+      },
     };
   }
 

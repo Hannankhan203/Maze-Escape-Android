@@ -178,6 +178,21 @@ export class HidingSpotManager {
     return list;
   }
 
+  getPlayerAnchorMetadata(spotId) {
+    const spot = this.getHidingSpot(spotId);
+    return spot ? spot.getPlayerAnchorMetadata() : null;
+  }
+
+  getPlayerPositioningMetadata(spotId) {
+    const spot = this.getHidingSpot(spotId);
+    return spot ? spot.getPlayerPositioningMetadata() : null;
+  }
+
+  getElevationMetadata(spotId) {
+    const spot = this.getHidingSpot(spotId);
+    return spot ? spot.getElevationMetadata() : null;
+  }
+
   _indexSpotByType(agent) {
     let bucket = this._spotsByType.get(agent.type);
     if (!bucket) {
