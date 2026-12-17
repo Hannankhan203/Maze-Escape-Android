@@ -1110,6 +1110,12 @@ function createResetRevealState() {
   };
 }
 
+function getCollectionCount(collection) {
+  if (!collection) return 0;
+  if (Array.isArray(collection)) return collection.length;
+  return Number.isFinite(collection.size) ? collection.size : 0;
+}
+
 function createResetSceneState() {
   return {
     runKey: '',
@@ -1135,6 +1141,7 @@ function createResetSceneState() {
     wfBeacon: false,
     wfLabel: null,
     hasEnemies: false,
+    enemyCount: -1,
     enemyBucket: -1,
     enemyRow: -1,
     enemyCol: -1,
@@ -1182,6 +1189,7 @@ function createResetLayerCache() {
     enemiesRunKey: '',
     enemiesDiscoveredCount: -1,
     enemiesRef: null,
+    enemiesCount: -1,
     enemiesBucket: -1,
     enemiesRow: -1,
     enemiesCol: -1,
@@ -1240,8 +1248,10 @@ const Minimap3D = forwardRef(function Minimap3D(
   const runKey = `${resolvedLevel}-${maze?.id || 'none'}-${maze?.seed ?? 's'}-${runId}`;
 
   const explorationRef = useRef(null);
+  const lastEffectRunKeyRef = useRef(runKey);
   const liveMotionRef = useRef({
     runKey,
+    syncedMaze: null,
     hasCell: Boolean(playerCell),
     cell: {
       row: Number.isInteger(playerCell?.row) ? playerCell.row : -1,
@@ -1251,6 +1261,7 @@ const Minimap3D = forwardRef(function Minimap3D(
     worldPos: { x: 0, y: 0, z: 0 },
     yaw: 0,
     enemies: null,
+    enemyCount: 0,
     hazards: null,
   });
   const coordsScratchRef = useRef(null);
@@ -1543,10 +1554,12 @@ const Minimap3D = forwardRef(function Minimap3D(
       wayfinderFormatOptionsScratchRef.current.playerWorldPos = null;
       wayfinderFormatOptionsScratchRef.current.scratch = null;
       liveMotionRef.current.runKey = '';
+      liveMotionRef.current.syncedMaze = null;
       liveMotionRef.current.hasCell = false;
       liveMotionRef.current.hasWorldPos = false;
       liveMotionRef.current.yaw = 0;
       liveMotionRef.current.enemies = null;
+      liveMotionRef.current.enemyCount = 0;
       liveMotionRef.current.hazards = null;
       resetInstanceCaches();
     };
@@ -1578,6 +1591,7 @@ const Minimap3D = forwardRef(function Minimap3D(
         explorationRef.current = nextExp;
         const seedCell = data.playerCell || data.maze.start || null;
         liveMotionRef.current.runKey = data.runKey;
+        liveMotionRef.current.syncedMaze = null;
         if (seedCell && Number.isInteger(seedCell.row) && Number.isInteger(seedCell.col)) {
           liveMotionRef.current.cell.row = seedCell.row;
           liveMotionRef.current.cell.col = seedCell.col;
@@ -1588,6 +1602,7 @@ const Minimap3D = forwardRef(function Minimap3D(
         liveMotionRef.current.hasWorldPos = false;
         liveMotionRef.current.yaw = 0;
         liveMotionRef.current.enemies = null;
+        liveMotionRef.current.enemyCount = 0;
         liveMotionRef.current.hazards = null;
         resetInstanceCaches();
       }
@@ -1774,12 +1789,8 @@ const Minimap3D = forwardRef(function Minimap3D(
 
       const activeEnemies = motion.enemies ?? data.enemies;
       const activeHazards = motion.hazards ?? data.hazards ?? data.maze?.hazards;
-      const hasEnemies = Boolean(
-        activeEnemies &&
-          (Array.isArray(activeEnemies)
-            ? activeEnemies.length > 0
-            : (activeEnemies.size || 0) > 0)
-      );
+      const enemyCount = getCollectionCount(activeEnemies);
+      const hasEnemies = enemyCount > 0;
 
       let enemyBucket = -1;
       let enemyRow = -1;
@@ -1843,6 +1854,7 @@ const Minimap3D = forwardRef(function Minimap3D(
         lastScene.wfBeacon === isBeaconActive &&
         lastScene.wfLabel === activeHintLabel &&
         lastScene.hasEnemies === hasEnemies &&
+        lastScene.enemyCount === enemyCount &&
         lastScene.enemyBucket === enemyBucket &&
         lastScene.enemyRow === enemyRow &&
         lastScene.enemyCol === enemyCol &&
@@ -1876,6 +1888,7 @@ const Minimap3D = forwardRef(function Minimap3D(
       lastScene.wfBeacon = isBeaconActive;
       lastScene.wfLabel = activeHintLabel;
       lastScene.hasEnemies = hasEnemies;
+      lastScene.enemyCount = enemyCount;
       lastScene.enemyBucket = enemyBucket;
       lastScene.enemyRow = enemyRow;
       lastScene.enemyCol = enemyCol;
@@ -2071,6 +2084,7 @@ const Minimap3D = forwardRef(function Minimap3D(
         layerCache.enemiesRunKey !== data.runKey ||
         layerCache.enemiesDiscoveredCount !== exploration.discoveredCount ||
         layerCache.enemiesRef !== activeEnemies ||
+        layerCache.enemiesCount !== enemyCount ||
         layerCache.enemiesBucket !== enemyBucket ||
         layerCache.enemiesRow !== enemyRow ||
         layerCache.enemiesCol !== enemyCol ||
@@ -2079,6 +2093,7 @@ const Minimap3D = forwardRef(function Minimap3D(
         layerCache.enemiesRunKey = data.runKey;
         layerCache.enemiesDiscoveredCount = exploration.discoveredCount;
         layerCache.enemiesRef = activeEnemies;
+        layerCache.enemiesCount = enemyCount;
         layerCache.enemiesBucket = enemyBucket;
         layerCache.enemiesRow = enemyRow;
         layerCache.enemiesCol = enemyCol;
@@ -2147,22 +2162,34 @@ const Minimap3D = forwardRef(function Minimap3D(
   );
 
   useEffect(() => {
-    const isRunChange = liveMotionRef.current.runKey !== runKey;
+    const isRunChange =
+      lastEffectRunKeyRef.current !== runKey ||
+      liveMotionRef.current.runKey !== runKey;
+    lastEffectRunKeyRef.current = runKey;
     if (isRunChange) {
-      const seedCell = playerCell || maze?.start || null;
-      liveMotionRef.current.runKey = runKey;
-      if (seedCell && Number.isInteger(seedCell.row) && Number.isInteger(seedCell.col)) {
-        liveMotionRef.current.cell.row = seedCell.row;
-        liveMotionRef.current.cell.col = seedCell.col;
-        liveMotionRef.current.hasCell = true;
-      } else {
-        liveMotionRef.current.hasCell = false;
+      const alreadySyncedForCurrentMaze = Boolean(
+        maze &&
+          liveMotionRef.current.runKey === runKey &&
+          liveMotionRef.current.syncedMaze === maze
+      );
+      if (!alreadySyncedForCurrentMaze) {
+        const seedCell = playerCell || maze?.start || null;
+        liveMotionRef.current.runKey = runKey;
+        liveMotionRef.current.syncedMaze = null;
+        if (seedCell && Number.isInteger(seedCell.row) && Number.isInteger(seedCell.col)) {
+          liveMotionRef.current.cell.row = seedCell.row;
+          liveMotionRef.current.cell.col = seedCell.col;
+          liveMotionRef.current.hasCell = true;
+        } else {
+          liveMotionRef.current.hasCell = false;
+        }
+        liveMotionRef.current.hasWorldPos = false;
+        liveMotionRef.current.yaw = 0;
+        liveMotionRef.current.enemies = null;
+        liveMotionRef.current.enemyCount = 0;
+        liveMotionRef.current.hazards = null;
+        resetInstanceCaches();
       }
-      liveMotionRef.current.hasWorldPos = false;
-      liveMotionRef.current.yaw = 0;
-      liveMotionRef.current.enemies = null;
-      liveMotionRef.current.hazards = null;
-      resetInstanceCaches();
 
       if (hintTimeoutRef.current) {
         clearTimeout(hintTimeoutRef.current);
@@ -2315,7 +2342,18 @@ const Minimap3D = forwardRef(function Minimap3D(
     () => ({
       syncFrame(frameData) {
         if (!frameData) return;
+        const data = latestDataRef.current;
+        if (frameData.maze && data.maze && frameData.maze !== data.maze) {
+          return;
+        }
+        // Ensure runKey exploration/cache reset completes BEFORE writing live pose/enemies
+        // so frames published during NativeGameplayViewport's setMaze() effect are preserved.
+        ensureExploration(data);
+
         const motion = liveMotionRef.current;
+        if (frameData.maze && frameData.maze === data.maze) {
+          motion.syncedMaze = frameData.maze;
+        }
         let discreteChange = Boolean(frameData.force);
 
         if (
@@ -2350,13 +2388,26 @@ const Minimap3D = forwardRef(function Minimap3D(
           motion.yaw = frameData.yaw;
         }
         if (frameData.enemies !== undefined) {
-          if (motion.enemies !== frameData.enemies) discreteChange = true;
-          motion.enemies = frameData.enemies;
-        } else if (frameData.enemyManager?.enemies) {
-          if (motion.enemies !== frameData.enemyManager.enemies) {
+          const nextCount = getCollectionCount(frameData.enemies);
+          if (
+            motion.enemies !== frameData.enemies ||
+            motion.enemyCount !== nextCount
+          ) {
             discreteChange = true;
           }
-          motion.enemies = frameData.enemyManager.enemies;
+          motion.enemies = frameData.enemies;
+          motion.enemyCount = nextCount;
+        } else if (frameData.enemyManager?.enemies) {
+          const nextEnemies = frameData.enemyManager.enemies;
+          const nextCount = getCollectionCount(nextEnemies);
+          if (
+            motion.enemies !== nextEnemies ||
+            motion.enemyCount !== nextCount
+          ) {
+            discreteChange = true;
+          }
+          motion.enemies = nextEnemies;
+          motion.enemyCount = nextCount;
         }
         if (frameData.hazards !== undefined) {
           if (motion.hazards !== frameData.hazards) discreteChange = true;

@@ -151,8 +151,9 @@ const FP_HAZARD_MIN_TORSO_CLEARANCE = 0.186;
 const FP_HAZARD_MAX_EXTRA_REAR_Z = 0.065;
 const FP_HAZARD_REAR_WALL_RADIUS = 0.24;
 
-// Minimap telemetry publish cadence (~18 Hz; immediate flush on discrete transitions)
+// Minimap telemetry publish cadence (~18 Hz; ~8 Hz enemy heartbeat when stationary; immediate flush on discrete transitions)
 const MINIMAP_TELEMETRY_INTERVAL_MS = 55;
+const MINIMAP_ENEMY_TELEMETRY_INTERVAL_MS = 128;
 const MINIMAP_POS_DELTA_SQ_EPSILON = 1e-4;
 const MINIMAP_YAW_DELTA_EPSILON = 0.005;
 
@@ -447,6 +448,7 @@ export class NativeSceneSession {
 
     // Reusable zero-allocation minimap frame payload & collectible/exit tracking
     this._minimapFrameScratch = {
+      maze: null,
       playerGridCell: { row: 1, col: 1 },
       playerWorldPos: { x: 0, y: 0, z: 0 },
       yaw: 0,
@@ -454,6 +456,8 @@ export class NativeSceneSession {
       hazards: null,
     };
     this._lastMinimapPublishMs = -Infinity;
+    this._lastMinimapEnemyPublishMs = -Infinity;
+    this._lastMinimapEnemyCount = -1;
     this._lastMinimapCellRow = -1;
     this._lastMinimapCellCol = -1;
     this._lastMinimapWorldX = NaN;
@@ -7133,7 +7137,12 @@ export class NativeSceneSession {
     const scratch = this._minimapFrameScratch;
     if (!scratch) return;
 
-    const immediate = force || this._minimapDirty;
+    const liveEnemies = this.enemyManager?.getEnemies?.() || null;
+    const enemyCount = Array.isArray(liveEnemies)
+      ? liveEnemies.length
+      : liveEnemies?.size || 0;
+    const enemyCountChanged = enemyCount !== this._lastMinimapEnemyCount;
+    const immediate = force || this._minimapDirty || enemyCountChanged;
     const nowMs = nowMilliseconds();
     if (!immediate && nowMs - this._lastMinimapPublishMs < MINIMAP_TELEMETRY_INTERVAL_MS) {
       return;
@@ -7167,17 +7176,27 @@ export class NativeSceneSession {
       const dx = x - this._lastMinimapWorldX;
       const dz = z - this._lastMinimapWorldZ;
       const yawDelta = Math.abs(normalizeAngle(yaw - this._lastMinimapYaw));
-      if (
+      const isPlayerStationary =
         cellRow === this._lastMinimapCellRow &&
         cellCol === this._lastMinimapCellCol &&
         dx * dx + dz * dz < MINIMAP_POS_DELTA_SQ_EPSILON &&
-        yawDelta < MINIMAP_YAW_DELTA_EPSILON
-      ) {
-        return;
+        yawDelta < MINIMAP_YAW_DELTA_EPSILON;
+      if (isPlayerStationary) {
+        const enemyHeartbeatDue =
+          enemyCount > 0 &&
+          nowMs - this._lastMinimapEnemyPublishMs >=
+            MINIMAP_ENEMY_TELEMETRY_INTERVAL_MS;
+        if (!enemyHeartbeatDue) {
+          return;
+        }
       }
     }
 
     this._lastMinimapPublishMs = nowMs;
+    if (enemyCount > 0 || enemyCountChanged) {
+      this._lastMinimapEnemyPublishMs = nowMs;
+    }
+    this._lastMinimapEnemyCount = enemyCount;
     this._lastMinimapCellRow = cellRow;
     this._lastMinimapCellCol = cellCol;
     this._lastMinimapWorldX = x;
@@ -7185,13 +7204,14 @@ export class NativeSceneSession {
     this._lastMinimapYaw = yaw;
     this._minimapDirty = false;
 
+    scratch.maze = maze;
     scratch.playerWorldPos.x = x;
     scratch.playerWorldPos.y = y;
     scratch.playerWorldPos.z = z;
     scratch.playerGridCell.row = cellRow;
     scratch.playerGridCell.col = cellCol;
     scratch.yaw = yaw;
-    scratch.enemies = this.enemyManager?.getEnemies?.() || null;
+    scratch.enemies = liveEnemies;
     scratch.hazards = null;
 
     try {
@@ -8544,6 +8564,8 @@ export class NativeSceneSession {
         this._lastEmittedCellKey = initialCell
           ? `${initialCell.row},${initialCell.col}`
           : null;
+        this._lastMinimapEnemyPublishMs = -Infinity;
+        this._lastMinimapEnemyCount = -1;
         this._minimapDirty = true;
 
         const hasRestoredPlayer = Boolean(snapshot && snapshot.player);
@@ -9194,6 +9216,8 @@ export class NativeSceneSession {
     this._minimapFrameScratch = null;
     this._currCellScratch = null;
     this._lastMinimapPublishMs = -Infinity;
+    this._lastMinimapEnemyPublishMs = -Infinity;
+    this._lastMinimapEnemyCount = -1;
     this._minimapDirty = false;
     this._lastRejectedNotifyById?.clear?.();
     this._rejectedProximityById?.clear?.();
