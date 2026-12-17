@@ -1,756 +1,1938 @@
+// Procedural 3D enemy builder for Wraith, Phantom, and Revenant archetypes.
 import * as THREE from 'three';
-import { ENEMY_TYPES, normalizeEnemyType } from '../generation/enemyPlacement.js';
+import { normalizeEnemyType } from '../generation/enemyPlacement.js';
 import { gridToWorld } from '../world/worldCoords.js';
+import {
+  buildPhantomForearmGeometry,
+  buildPhantomHandGeometry,
+  buildPhantomHeadAndEyesGeometries,
+  buildPhantomNeckGeometry,
+  buildPhantomShinAndFootGeometry,
+  buildPhantomSleeveRagGeometry,
+  buildPhantomThighTrouserGeometry,
+  buildPhantomTorsoGeometries,
+  buildPhantomUpperArmGeometry,
+} from './phantomGeometry.js';
 import {
   DEFAULT_RENDER_QUALITY_PRESET,
   normalizeQualityPreset,
 } from './renderConfig.js';
 import {
+  buildRevenantForearmGeometry,
+  buildRevenantHandGeometry,
+  buildRevenantHeadAndEyesGeometries,
+  buildRevenantLegShadowGeometry,
+  buildRevenantNeckGeometry,
+  buildRevenantParticlesGeometries,
+  buildRevenantShoulderRagGeometry,
+  buildRevenantTorsoGeometries,
+  buildRevenantUpperArmGeometry,
+} from './revenantGeometry.js';
+import {
   applyMaterialTierToObject3D,
   createTieredMaterial,
   disposeMaterialWithTierPeer,
+  getMaterialForQualityTier,
+  isSharedResource,
   markSharedResource,
   registerSharedPoolClearer,
 } from './sharedResources.js';
+import {
+  buildWraithClawHandGeometry,
+  buildWraithForearmGeometry,
+  buildWraithHeadAndEyesGeometries,
+  buildWraithNeckGeometry,
+  buildWraithRobeAndMistGeometries,
+  buildWraithTorsoGeometry,
+  buildWraithUpperArmGeometry,
+} from './wraithGeometry.js';
 
-/**
- * Procedural 3D enemy character rig builders for THE ABYSS Android.
- *
- * Builds articulated Wraith, Phantom, and Revenant horror rigs using mobile-safe
- * Three.js primitive geometries + createTieredMaterial (zero external models,
- * zero CanvasTexture, zero onBeforeCompile, zero shadow maps).
- *
- * Joint hierarchy preserves the exact pivot names expected by EnemyAgent.js
- * locomotion/attack/incapacitation tracks and highContrastOutlines.js.
- */
+export const ENEMY_PALETTE = {
+  chassis: 0x18212e,
+  plating: 0x27354b,
+  joints: 0x111824,
+  spines: 0x3e516e,
+  accentHardware: 0x64748b,
+  sensorNormal: 0xf59e0b,
+  sensorNormalEmissive: 0xd97706,
+  sensorAlert: 0xf97316,
+  sensorAlertEmissive: 0xea580c,
+  sensorChase: 0xef4444,
+  sensorChaseEmissive: 0xdc2626,
+};
 
-let sharedGeos = null;
+export const ENEMY_VISUAL_PRESETS = {
+  wraith: {
+    scaleX: 1.0,
+    scaleY: 1.0,
+    scaleZ: 1.0,
+    chassis: 0x10141c,
+    plating: 0x9ab0c4,
+    spines: 0x1a2230,
+    hardware: 0x7a96ad,
+    sensorNormal: 0x7dd3fc,
+    sensorAlert: 0xa5f3fc,
+    sensorChase: 0xf43f5e,
+    lightDistance: 8.5,
+    lightIntensity: 2.2,
+  },
+  phantom: {
+    scaleX: 0.9,
+    scaleY: 0.93,
+    scaleZ: 0.95,
+    chassis: 0x2c2722,
+    plating: 0x7b8072,
+    spines: 0x1d1a18,
+    hardware: 0x64685e,
+    sensorNormal: 0x14b8a6,
+    sensorAlert: 0xfacc15,
+    sensorChase: 0xf43f5e,
+    lightDistance: 10.0,
+    lightIntensity: 2.4,
+  },
+  revenant: {
+    scaleX: 1.12,
+    scaleY: 1.18,
+    scaleZ: 1.12,
+    chassis: 0x0b0912,
+    plating: 0x1a1529,
+    spines: 0x2d2444,
+    hardware: 0xc4b5fd,
+    sensorNormal: 0xf97316,
+    sensorAlert: 0xfb923c,
+    sensorChase: 0xff1e00,
+    lightDistance: 8.0,
+    lightIntensity: 2.6,
+  },
+};
 
-function makeSharedGeo(geo) {
-  return markSharedResource(geo);
+export const ENEMY_ARCHETYPE_MODEL_RADII = Object.freeze({
+  wraith: 0.55,
+  phantom: 0.5,
+  revenant: 0.64,
+});
+
+export const DEFAULT_ENEMY_MODEL_CONFIG = {
+  height: 2.15,
+  eyeHeight: 1.88,
+  radius: 0.55,
+  lightIntensity: 2.2,
+  lightDistance: 8.5,
+};
+
+const enemyGeoPool = new Map();
+const enemyMatPool = new Map();
+const enemyTexPool = new Map();
+
+function shouldUseLambertForPreset(qualityPreset) {
+  return normalizeQualityPreset(qualityPreset) === 'performance';
 }
 
-function getSharedGeos() {
-  if (sharedGeos) return sharedGeos;
-
-  sharedGeos = {
-    unitBox: makeSharedGeo(new THREE.BoxGeometry(1, 1, 1)),
-    cyl8: makeSharedGeo(new THREE.CylinderGeometry(0.5, 0.5, 1, 8)),
-    taperCyl8: makeSharedGeo(new THREE.CylinderGeometry(0.36, 0.56, 1, 8)),
-    cone8: makeSharedGeo(new THREE.ConeGeometry(0.5, 1, 8)),
-    sphere10: makeSharedGeo(new THREE.SphereGeometry(0.5, 10, 8)),
-    octahedron: makeSharedGeo(new THREE.OctahedronGeometry(0.5, 0)),
-    ring12: makeSharedGeo(new THREE.TorusGeometry(0.5, 0.04, 6, 16)),
-  };
-
-  return sharedGeos;
+function getDetailLevelForPreset(qualityPreset) {
+  return normalizeQualityPreset(qualityPreset) === 'performance' ? 'low' : 'high';
 }
 
-registerSharedPoolClearer(() => {
-  if (!sharedGeos) return;
-  for (const geo of Object.values(sharedGeos)) {
+function getPooledGeometry(key, factory) {
+  let geo = enemyGeoPool.get(key);
+  if (!geo) {
+    geo = markSharedResource(factory());
+    enemyGeoPool.set(key, geo);
+  }
+  return geo;
+}
+
+function setPooledGeometryIfMissing(key, geo) {
+  if (!geo) return null;
+  if (!enemyGeoPool.has(key)) {
+    enemyGeoPool.set(key, markSharedResource(geo));
+    return geo;
+  }
+  try {
+    geo.dispose?.();
+  } catch {
+    // Guard against already-lost GL context.
+  }
+  return enemyGeoPool.get(key);
+}
+
+function getPooledMaterial(key, factory) {
+  let mat = enemyMatPool.get(key);
+  if (!mat) {
+    mat = markSharedResource(factory());
+    enemyMatPool.set(key, mat);
+  }
+  return mat;
+}
+
+function getPooledTieredMaterial(key, standardParams, { useLambert, lambertColorLift = 0.04 } = {}) {
+  const canonical = getPooledMaterial(key, () =>
+    createTieredMaterial(standardParams, {
+      useLambert: false,
+      lambertColorLift,
+    })
+  );
+  return getMaterialForQualityTier(canonical, useLambert);
+}
+
+function getRevenantMoteTexture() {
+  const key = 'revenant:moteSprite';
+  let tex = enemyTexPool.get(key);
+  if (tex) return tex;
+
+  const size = 16;
+  const data = new Uint8Array(size * size * 4);
+  const half = (size - 1) * 0.5;
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      const dx = (x - half) / half;
+      const dy = (y - half) / half;
+      const r2 = dx * dx + dy * dy;
+      const falloff = r2 >= 1 ? 0 : Math.pow(1 - r2, 1.8);
+      const idx = (y * size + x) * 4;
+      data[idx] = 255;
+      data[idx + 1] = 255;
+      data[idx + 2] = 255;
+      data[idx + 3] = Math.round(falloff * 255);
+    }
+  }
+
+  tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat, THREE.UnsignedByteType);
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  markSharedResource(tex);
+  enemyTexPool.set(key, tex);
+  return tex;
+}
+
+export function disposeEnemyPools() {
+  for (const geo of enemyGeoPool.values()) {
     try {
       geo?.dispose?.();
     } catch {
       // Guard teardown against already-lost GL contexts.
     }
   }
-  sharedGeos = null;
-});
+  enemyGeoPool.clear();
 
-function shouldUseLambertForPreset(qualityPreset) {
-  return normalizeQualityPreset(qualityPreset) === 'performance';
-}
-
-const ARCHETYPE_PALETTES = Object.freeze({
-  [ENEMY_TYPES.WRAITH]: Object.freeze({
-    body: 0x1a1824,
-    robe: 0x100f18,
-    bone: 0x5c5868,
-    eyeIdle: 0xe63946,
-    eyeChase: 0xff2a3c,
-    eyeAlert: 0xff8c42,
-    coreIdle: 0x8b1e3f,
-    sensorColor: 0xff3048,
-    hipHeight: 1.08,
-    scale: 1.0,
-  }),
-  [ENEMY_TYPES.PHANTOM]: Object.freeze({
-    body: 0x222933,
-    robe: 0x161b22,
-    bone: 0x737e8c,
-    eyeIdle: 0x56cfe1,
-    eyeChase: 0xff3b5c,
-    eyeAlert: 0xf4a261,
-    coreIdle: 0x2ec4b6,
-    sensorColor: 0x64dfdf,
-    hipHeight: 0.948,
-    scale: 0.96,
-  }),
-  [ENEMY_TYPES.REVENANT]: Object.freeze({
-    body: 0x24161a,
-    robe: 0x140b0e,
-    bone: 0x6a5559,
-    eyeIdle: 0xff4d4d,
-    eyeChase: 0xff1e2d,
-    eyeAlert: 0xff9f1c,
-    coreIdle: 0xb5172e,
-    sensorColor: 0xff2838,
-    hipHeight: 1.05,
-    scale: 1.08,
-  }),
-});
-
-function addPart(parent, geo, mat, { pos = null, rot = null, scale = null, name = '' } = {}) {
-  const mesh = new THREE.Mesh(geo, mat);
-  if (name) mesh.name = name;
-  mesh.castShadow = false;
-  mesh.receiveShadow = false;
-  if (pos) mesh.position.set(pos[0], pos[1], pos[2]);
-  if (rot) mesh.rotation.set(rot[0], rot[1], rot[2]);
-  if (scale) mesh.scale.set(scale[0], scale[1], scale[2]);
-  parent.add(mesh);
-  return mesh;
-}
-
-function buildSpectralRingGroup(geo, mat, radius, count, yBase, seedOffset) {
-  const group = new THREE.Group();
-  for (let i = 0; i < count; i += 1) {
-    const angle = (i / count) * Math.PI * 2 + seedOffset;
-    const mote = new THREE.Mesh(geo, mat);
-    mote.castShadow = false;
-    mote.receiveShadow = false;
-    const r = radius * (0.86 + ((i * 37) % 10) * 0.025);
-    const y = yBase + (((i * 53) % 10) - 5) * 0.11;
-    mote.position.set(Math.cos(angle) * r, y, Math.sin(angle) * r);
-    const s = 0.045 + ((i * 19) % 4) * 0.014;
-    mote.scale.set(s, s * 1.4, s);
-    group.add(mote);
+  for (const mat of enemyMatPool.values()) {
+    disposeMaterialWithTierPeer(mat, { allowShared: true });
   }
-  return group;
+  enemyMatPool.clear();
+
+  for (const tex of enemyTexPool.values()) {
+    try {
+      tex?.dispose?.();
+    } catch {
+      // Guard teardown against already-lost GL contexts.
+    }
+  }
+  enemyTexPool.clear();
 }
 
-function buildArmChain(geos, boneMat, darkMat, clawMat, sideSign, config) {
-  const { upperLen, forearmLen, limbThick, shoulderX, shoulderY, clawLen } = config;
-  const sideLabel = sideSign < 0 ? 'left' : 'right';
+export function getEnemyPoolStats() {
+  return {
+    geometries: enemyGeoPool.size,
+    materials: enemyMatPool.size,
+    textures: enemyTexPool.size,
+  };
+}
 
-  const armPivot = new THREE.Group();
-  armPivot.name = `${sideLabel}-arm-pivot`;
-  armPivot.position.set(shoulderX * sideSign, shoulderY, 0);
+registerSharedPoolClearer(disposeEnemyPools);
 
-  addPart(armPivot, geos.sphere10, darkMat, {
-    scale: [limbThick * 1.35, limbThick * 1.35, limbThick * 1.35],
-    name: `${sideLabel}-shoulder`,
-  });
-  addPart(armPivot, geos.cyl8, darkMat, {
-    pos: [0, -upperLen * 0.5, 0],
-    scale: [limbThick, upperLen, limbThick],
-    name: `${sideLabel}-upper-arm`,
-  });
+function ensureWraithPooledGeometries(qualityPreset) {
+  const detail = getDetailLevelForPreset(qualityPreset);
+  const suffix = `:${detail}`;
 
-  const elbowPivot = new THREE.Group();
-  elbowPivot.name = `${sideLabel}-elbow-pivot`;
-  elbowPivot.position.set(0, -upperLen, 0);
-  armPivot.add(elbowPivot);
-
-  addPart(elbowPivot, geos.cyl8, boneMat, {
-    pos: [0, -forearmLen * 0.5, 0],
-    scale: [limbThick * 0.85, forearmLen, limbThick * 0.85],
-    name: `${sideLabel}-forearm`,
-  });
-
-  const wristPivot = new THREE.Group();
-  wristPivot.name = `${sideLabel}-wrist-pivot`;
-  wristPivot.position.set(0, -forearmLen, 0);
-  elbowPivot.add(wristPivot);
-
-  addPart(wristPivot, geos.unitBox, boneMat, {
-    pos: [0, -0.05, 0],
-    scale: [limbThick * 0.9, 0.1, limbThick * 0.6],
-    name: `${sideLabel}-hand`,
-  });
-
-  for (let c = -1; c <= 1; c += 1) {
-    addPart(wristPivot, geos.cone8, clawMat, {
-      pos: [c * 0.024, -0.09 - clawLen * 0.45, -0.025],
-      rot: [Math.PI + 0.16, 0, c * 0.08],
-      scale: [0.022, clawLen, 0.022],
-      name: `${sideLabel}-claw-${c + 1}`,
-    });
+  if (
+    !enemyGeoPool.has(`wraith:headSkin${suffix}`) ||
+    !enemyGeoPool.has(`wraith:eyes${suffix}`)
+  ) {
+    const { headSkin, eyes } = buildWraithHeadAndEyesGeometries({ detail });
+    setPooledGeometryIfMissing(`wraith:headSkin${suffix}`, headSkin);
+    setPooledGeometryIfMissing(`wraith:eyes${suffix}`, eyes);
   }
 
-  return { armPivot, elbowPivot, wristPivot };
-}
-
-function buildLegChain(geos, robeMat, boneMat, sideSign, config) {
-  const { hipY, hipX, thighLen, shinLen, thick, isFloatingTrail } = config;
-  const sideLabel = sideSign < 0 ? 'left' : 'right';
-
-  const legPivot = new THREE.Group();
-  legPivot.name = `${sideLabel}-leg-pivot`;
-  legPivot.position.set(hipX * sideSign, hipY, 0);
-
-  const kneePivot = new THREE.Group();
-  kneePivot.name = `${sideLabel}-knee-pivot`;
-
-  if (isFloatingTrail) {
-    addPart(legPivot, geos.taperCyl8, robeMat, {
-      pos: [0, -thighLen * 0.5, 0.02],
-      scale: [thick * 1.1, thighLen, thick * 1.1],
-      name: `${sideLabel}-wisp-upper`,
-    });
-    kneePivot.position.set(0, -thighLen, 0);
-    legPivot.add(kneePivot);
-    addPart(kneePivot, geos.cone8, robeMat, {
-      pos: [0, -shinLen * 0.45, 0.04],
-      rot: [Math.PI, 0, 0],
-      scale: [thick * 0.85, shinLen, thick * 0.85],
-      name: `${sideLabel}-wisp-tail`,
-    });
-  } else {
-    addPart(legPivot, geos.cyl8, robeMat, {
-      pos: [0, -thighLen * 0.5, 0],
-      scale: [thick, thighLen, thick],
-      name: `${sideLabel}-thigh`,
-    });
-    kneePivot.position.set(0, -thighLen, 0);
-    legPivot.add(kneePivot);
-    addPart(kneePivot, geos.cyl8, boneMat, {
-      pos: [0, -shinLen * 0.5, 0],
-      scale: [thick * 0.78, shinLen, thick * 0.78],
-      name: `${sideLabel}-shin`,
-    });
-    addPart(kneePivot, geos.unitBox, robeMat, {
-      pos: [0, -shinLen + 0.04, -0.04],
-      scale: [thick * 0.9, 0.08, 0.22],
-      name: `${sideLabel}-foot`,
-    });
+  if (
+    !enemyGeoPool.has(`wraith:robeTorso${suffix}`) ||
+    !enemyGeoPool.has(`wraith:robeVeilUpper${suffix}`) ||
+    !enemyGeoPool.has(`wraith:robeSkirt${suffix}`) ||
+    !enemyGeoPool.has(`wraith:mistVeil${suffix}`) ||
+    !enemyGeoPool.has(`wraith:mistTendril${suffix}`)
+  ) {
+    const robeAndMist = buildWraithRobeAndMistGeometries({ detail });
+    setPooledGeometryIfMissing(`wraith:robeTorso${suffix}`, robeAndMist.robeTorso);
+    setPooledGeometryIfMissing(`wraith:robeVeilUpper${suffix}`, robeAndMist.robeVeilUpper);
+    setPooledGeometryIfMissing(`wraith:robeSkirt${suffix}`, robeAndMist.robeSkirt);
+    setPooledGeometryIfMissing(`wraith:mistVeil${suffix}`, robeAndMist.mistVeil);
+    setPooledGeometryIfMissing(`wraith:mistTendril${suffix}`, robeAndMist.mistTendril);
   }
 
-  return { legPivot, kneePivot };
-}
-
-export function buildEnemy({
-  id = 'wraith-1',
-  type = ENEMY_TYPES.WRAITH,
-  maze = null,
-  spawnCell = null,
-  position = null,
-  yaw = 0,
-  sensorLightEnabled = true,
-  qualityPreset = DEFAULT_RENDER_QUALITY_PRESET,
-  config = null,
-} = {}) {
-  const enemyType = normalizeEnemyType(type);
-  const palette = ARCHETYPE_PALETTES[enemyType] || ARCHETYPE_PALETTES[ENEMY_TYPES.WRAITH];
-  const geos = getSharedGeos();
-  const normalizedPreset = normalizeQualityPreset(qualityPreset);
-  const useLambert = shouldUseLambertForPreset(normalizedPreset);
-  const scaleFactor = Number.isFinite(config?.scale) ? config.scale : palette.scale;
-  const hipHeight = palette.hipHeight;
-
-  const root = new THREE.Group();
-  root.name = `enemy-${enemyType}-${id}`;
-
-  const scaleGroup = new THREE.Group();
-  scaleGroup.name = 'enemy-scale-group';
-  scaleGroup.scale.setScalar(scaleFactor);
-  root.add(scaleGroup);
-
-  const bodyMat = createTieredMaterial(
-    {
-      color: palette.body,
-      roughness: 0.78,
-      metalness: 0.14,
-    },
-    { useLambert, lambertColorLift: 0.04 }
+  getPooledGeometry(`wraith:torsoSkin${suffix}`, () =>
+    buildWraithTorsoGeometry({ detail })
   );
-  const robeMat = createTieredMaterial(
+  getPooledGeometry(`wraith:neckSkin${suffix}`, () =>
+    buildWraithNeckGeometry({ detail })
+  );
+
+  for (const sign of [-1, 1]) {
+    const capSide = sign < 0 ? 'Left' : 'Right';
+    getPooledGeometry(`wraith:upperArm${capSide}${suffix}`, () =>
+      buildWraithUpperArmGeometry(sign, { detail })
+    );
+    getPooledGeometry(`wraith:forearm${capSide}${suffix}`, () =>
+      buildWraithForearmGeometry(sign, { detail })
+    );
+    getPooledGeometry(`wraith:clawHand${capSide}${suffix}`, () =>
+      buildWraithClawHandGeometry(sign, { detail })
+    );
+  }
+
+  return suffix;
+}
+
+function ensurePhantomPooledGeometries(qualityPreset) {
+  const detail = getDetailLevelForPreset(qualityPreset);
+  const suffix = `:${detail}`;
+
+  if (
+    !enemyGeoPool.has(`phantom:torsoFlesh${suffix}`) ||
+    !enemyGeoPool.has(`phantom:torsoClothes${suffix}`)
+  ) {
+    const { torsoFlesh, torsoClothes } = buildPhantomTorsoGeometries({ detail });
+    setPooledGeometryIfMissing(`phantom:torsoFlesh${suffix}`, torsoFlesh);
+    setPooledGeometryIfMissing(`phantom:torsoClothes${suffix}`, torsoClothes);
+  }
+
+  if (
+    !enemyGeoPool.has(`phantom:headFlesh${suffix}`) ||
+    !enemyGeoPool.has(`phantom:headHair${suffix}`) ||
+    !enemyGeoPool.has(`phantom:eyes${suffix}`)
+  ) {
+    const { headFlesh, headHair, eyes } = buildPhantomHeadAndEyesGeometries({ detail });
+    setPooledGeometryIfMissing(`phantom:headFlesh${suffix}`, headFlesh);
+    setPooledGeometryIfMissing(`phantom:headHair${suffix}`, headHair);
+    setPooledGeometryIfMissing(`phantom:eyes${suffix}`, eyes);
+  }
+
+  getPooledGeometry(`phantom:neckFlesh${suffix}`, () =>
+    buildPhantomNeckGeometry({ detail })
+  );
+  getPooledGeometry(`phantom:sleeveRag${suffix}`, () =>
+    buildPhantomSleeveRagGeometry({ detail })
+  );
+  getPooledGeometry(`phantom:thighTrouser${suffix}`, () =>
+    buildPhantomThighTrouserGeometry({ detail })
+  );
+  getPooledGeometry(`phantom:shinFootLeft${suffix}`, () =>
+    buildPhantomShinAndFootGeometry(false, { detail })
+  );
+  getPooledGeometry(`phantom:shinFootRight${suffix}`, () =>
+    buildPhantomShinAndFootGeometry(true, { detail })
+  );
+
+  for (const sign of [-1, 1]) {
+    const capSide = sign < 0 ? 'Left' : 'Right';
+    getPooledGeometry(`phantom:upperArm${capSide}${suffix}`, () =>
+      buildPhantomUpperArmGeometry(sign, { detail })
+    );
+    getPooledGeometry(`phantom:forearm${capSide}${suffix}`, () =>
+      buildPhantomForearmGeometry(sign, { detail })
+    );
+    getPooledGeometry(`phantom:hand${capSide}${suffix}`, () =>
+      buildPhantomHandGeometry(sign, { detail })
+    );
+  }
+
+  return suffix;
+}
+
+function ensureRevenantPooledGeometries(qualityPreset) {
+  const normalizedPreset = normalizeQualityPreset(qualityPreset);
+  const detail = getDetailLevelForPreset(normalizedPreset);
+  const suffix = `:${detail}`;
+  const particleSuffix = `:${normalizedPreset}`;
+
+  if (
+    !enemyGeoPool.has(`revenant:torsoCore${suffix}`) ||
+    !enemyGeoPool.has(`revenant:torsoShroud${suffix}`)
+  ) {
+    const { torsoCore, torsoShroud } = buildRevenantTorsoGeometries({ detail });
+    setPooledGeometryIfMissing(`revenant:torsoCore${suffix}`, torsoCore);
+    setPooledGeometryIfMissing(`revenant:torsoShroud${suffix}`, torsoShroud);
+  }
+
+  if (
+    !enemyGeoPool.has(`revenant:headCore${suffix}`) ||
+    !enemyGeoPool.has(`revenant:headVeil${suffix}`) ||
+    !enemyGeoPool.has(`revenant:eyes${suffix}`)
+  ) {
+    const { headCore, headVeil, eyes } = buildRevenantHeadAndEyesGeometries({ detail });
+    setPooledGeometryIfMissing(`revenant:headCore${suffix}`, headCore);
+    setPooledGeometryIfMissing(`revenant:headVeil${suffix}`, headVeil);
+    setPooledGeometryIfMissing(`revenant:eyes${suffix}`, eyes);
+  }
+
+  if (
+    !enemyGeoPool.has(`revenant:particlesInner${particleSuffix}`) ||
+    !enemyGeoPool.has(`revenant:particlesOuter${particleSuffix}`)
+  ) {
+    const { particlesInner, particlesOuter } = buildRevenantParticlesGeometries({
+      tier: normalizedPreset,
+    });
+    setPooledGeometryIfMissing(
+      `revenant:particlesInner${particleSuffix}`,
+      particlesInner
+    );
+    setPooledGeometryIfMissing(
+      `revenant:particlesOuter${particleSuffix}`,
+      particlesOuter
+    );
+  }
+
+  getPooledGeometry(`revenant:neckCore${suffix}`, () =>
+    buildRevenantNeckGeometry({ detail })
+  );
+  getPooledGeometry(`revenant:upperArm${suffix}`, () =>
+    buildRevenantUpperArmGeometry({ detail })
+  );
+  getPooledGeometry(`revenant:forearm${suffix}`, () =>
+    buildRevenantForearmGeometry({ detail })
+  );
+  getPooledGeometry(`revenant:shoulderRag${suffix}`, () =>
+    buildRevenantShoulderRagGeometry({ detail })
+  );
+  getPooledGeometry(`revenant:legShadow${suffix}`, () =>
+    buildRevenantLegShadowGeometry({ detail })
+  );
+
+  for (const sign of [-1, 1]) {
+    const capSide = sign < 0 ? 'Left' : 'Right';
+    getPooledGeometry(`revenant:hand${capSide}${suffix}`, () =>
+      buildRevenantHandGeometry(sign, { detail })
+    );
+  }
+
+  return { suffix, particleSuffix };
+}
+
+function getMeshGeometryForPreset(enemyType, baseKey, qualityPreset) {
+  const normalizedPreset = normalizeQualityPreset(qualityPreset);
+  const detail = getDetailLevelForPreset(normalizedPreset);
+
+  if (
+    baseKey === 'revenant:particlesInner' ||
+    baseKey === 'revenant:particlesOuter'
+  ) {
+    ensureRevenantPooledGeometries(normalizedPreset);
+    return enemyGeoPool.get(`${baseKey}:${normalizedPreset}`) || null;
+  }
+
+  if (enemyType === 'wraith') {
+    ensureWraithPooledGeometries(normalizedPreset);
+    return enemyGeoPool.get(`${baseKey}:${detail}`) || null;
+  }
+  if (enemyType === 'phantom') {
+    ensurePhantomPooledGeometries(normalizedPreset);
+    return enemyGeoPool.get(`${baseKey}:${detail}`) || null;
+  }
+  if (enemyType === 'revenant') {
+    ensureRevenantPooledGeometries(normalizedPreset);
+    return enemyGeoPool.get(`${baseKey}:${detail}`) || null;
+  }
+  return null;
+}
+
+function createEnemyMaterials(enemyType, preset, useLambert) {
+  const joints = getPooledTieredMaterial(
+    'shared:joints',
     {
-      color: palette.robe,
+      color: ENEMY_PALETTE.joints,
       roughness: 0.9,
-      metalness: 0.06,
-      transparent: enemyType !== ENEMY_TYPES.PHANTOM,
-      opacity: enemyType === ENEMY_TYPES.PHANTOM ? 1.0 : 0.94,
+      metalness: 0.12,
     },
     { useLambert, lambertColorLift: 0.03 }
   );
-  const boneMat = createTieredMaterial(
-    {
-      color: palette.bone,
-      roughness: 0.62,
-      metalness: 0.22,
-    },
-    { useLambert, lambertColorLift: 0.04 }
-  );
-  const eyeMat = createTieredMaterial(
-    {
-      color: palette.eyeIdle,
-      emissive: palette.eyeIdle,
-      emissiveIntensity: 2.2,
-      roughness: 0.2,
-      metalness: 0.05,
-    },
-    { useLambert, lambertColorLift: 0.08 }
-  );
-  const coreMat = createTieredMaterial(
-    {
-      color: palette.coreIdle,
-      emissive: palette.coreIdle,
-      emissiveIntensity: 1.15,
-      roughness: 0.3,
-      metalness: 0.1,
-    },
-    { useLambert, lambertColorLift: 0.06 }
-  );
-  const clawMat = createTieredMaterial(
-    {
-      color: 0x3b353c,
-      emissive: palette.coreIdle,
-      emissiveIntensity: 0.25,
-      roughness: 0.45,
-      metalness: 0.38,
-    },
-    { useLambert, lambertColorLift: 0.04 }
-  );
-  const particleMat = new THREE.MeshBasicMaterial({
-    color: palette.eyeIdle,
-    transparent: true,
-    opacity: 0.75,
-  });
-  const revealRingMat = new THREE.MeshBasicMaterial({
-    color: 0x4deeea,
-    transparent: true,
-    opacity: 0.85,
-  });
 
-  const upperBodyPivot = new THREE.Group();
-  upperBodyPivot.name = 'upper-body-pivot';
-  upperBodyPivot.position.set(0, hipHeight, 0);
-  scaleGroup.add(upperBodyPivot);
+  if (enemyType === 'wraith') {
+    const chassis = getPooledTieredMaterial(
+      'wraith:chassis',
+      {
+        color: preset.chassis,
+        roughness: 0.94,
+        metalness: 0.02,
+        side: THREE.DoubleSide,
+        vertexColors: true,
+      },
+      { useLambert, lambertColorLift: 0.03 }
+    );
 
-  const isPhantom = enemyType === ENEMY_TYPES.PHANTOM;
-  const isRevenant = enemyType === ENEMY_TYPES.REVENANT;
+    const plating = getPooledTieredMaterial(
+      'wraith:plating',
+      {
+        color: preset.plating,
+        roughness: 0.72,
+        metalness: 0.04,
+        vertexColors: true,
+      },
+      { useLambert, lambertColorLift: 0.04 }
+    );
 
-  // Lower drape / shroud
-  const lowerRobePivot = new THREE.Group();
-  lowerRobePivot.name = 'lower-robe-pivot';
-  lowerRobePivot.position.set(0, -0.04, 0);
-  upperBodyPivot.add(lowerRobePivot);
+    const spines = getPooledTieredMaterial(
+      'wraith:spines',
+      {
+        color: preset.spines,
+        roughness: 0.9,
+        metalness: 0.02,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        vertexColors: true,
+      },
+      { useLambert, lambertColorLift: 0.03 }
+    );
 
-  if (!isPhantom) {
-    addPart(lowerRobePivot, geos.taperCyl8, robeMat, {
-      pos: [0, -0.44, 0.02],
-      scale: [isRevenant ? 0.56 : 0.48, 0.88, isRevenant ? 0.48 : 0.44],
-      name: 'lower-robe',
-    });
+    const hardware = getPooledTieredMaterial(
+      'wraith:hardware',
+      {
+        color: preset.hardware,
+        emissive: 0x1e3a52,
+        emissiveIntensity: 0.36,
+        roughness: 0.85,
+        metalness: 0.0,
+        transparent: true,
+        opacity: 0.42,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        vertexColors: true,
+      },
+      { useLambert, lambertColorLift: 0.04 }
+    );
+
+    const sensor = createTieredMaterial(
+      {
+        color: preset.sensorNormal,
+        emissive: preset.sensorNormal,
+        emissiveIntensity: 0.85,
+        roughness: 0.25,
+        metalness: 0.05,
+        vertexColors: true,
+      },
+      { useLambert, lambertColorLift: 0.08 }
+    );
+
+    return { chassis, plating, joints, spines, hardware, sensor };
   }
 
-  let shroudPivot = null;
-  let particleInner = null;
-  let particleOuter = null;
+  if (enemyType === 'phantom') {
+    const chassis = getPooledTieredMaterial(
+      'phantom:chassis',
+      {
+        color: preset.chassis,
+        roughness: 0.96,
+        metalness: 0.01,
+        side: THREE.DoubleSide,
+        vertexColors: true,
+      },
+      { useLambert, lambertColorLift: 0.04 }
+    );
+
+    const plating = getPooledTieredMaterial(
+      'phantom:plating',
+      {
+        color: 0xffffff,
+        roughness: 0.78,
+        metalness: 0.02,
+        vertexColors: true,
+      },
+      { useLambert, lambertColorLift: 0.03 }
+    );
+
+    const spines = getPooledTieredMaterial(
+      'phantom:spines',
+      {
+        color: preset.spines,
+        roughness: 0.96,
+        metalness: 0.0,
+        side: THREE.DoubleSide,
+        vertexColors: true,
+      },
+      { useLambert, lambertColorLift: 0.03 }
+    );
+
+    const sensor = createTieredMaterial(
+      {
+        color: preset.sensorNormal,
+        emissive: preset.sensorNormal,
+        emissiveIntensity: 0.32,
+        roughness: 0.42,
+        metalness: 0.04,
+        vertexColors: true,
+      },
+      { useLambert, lambertColorLift: 0.06 }
+    );
+
+    return { chassis, plating, joints, spines, hardware: chassis, sensor };
+  }
+
+  const chassis = getPooledTieredMaterial(
+    'revenant:chassis',
+    {
+      color: preset.chassis,
+      roughness: 0.88,
+      metalness: 0.04,
+      transparent: false,
+      vertexColors: true,
+    },
+    { useLambert, lambertColorLift: 0.03 }
+  );
+
+  const plating = getPooledTieredMaterial(
+    'revenant:plating',
+    {
+      color: preset.plating,
+      roughness: 0.92,
+      metalness: 0.0,
+      transparent: true,
+      opacity: 0.48,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      vertexColors: true,
+    },
+    { useLambert, lambertColorLift: 0.04 }
+  );
+
+  const spines = getPooledTieredMaterial(
+    'revenant:spines',
+    {
+      color: preset.spines,
+      emissive: 0x160e2a,
+      emissiveIntensity: 0.4,
+      roughness: 0.8,
+      metalness: 0.0,
+      transparent: true,
+      opacity: 0.36,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      vertexColors: true,
+    },
+    { useLambert, lambertColorLift: 0.04 }
+  );
+
   const particleUniforms = {
     uTime: { value: 0 },
     uMotionScale: { value: 1 },
     uAlertBoost: { value: 0 },
   };
+  const moteTex = getRevenantMoteTexture();
+  const hardware = new THREE.PointsMaterial({
+    color: 0xffffff,
+    map: moteTex,
+    alphaTest: 0.01,
+    size: 0.088,
+    sizeAttenuation: true,
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.78,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  hardware.userData.particleUniforms = particleUniforms;
 
-  if (isRevenant) {
-    shroudPivot = new THREE.Group();
-    shroudPivot.name = 'revenant-shroud-pivot';
-    shroudPivot.position.set(0, 0.25, 0);
-    upperBodyPivot.add(shroudPivot);
+  const sensor = createTieredMaterial(
+    {
+      color: preset.sensorNormal,
+      emissive: preset.sensorNormal,
+      emissiveIntensity: 0.95,
+      roughness: 0.22,
+      metalness: 0.04,
+      vertexColors: true,
+    },
+    { useLambert, lambertColorLift: 0.08 }
+  );
 
-    addPart(shroudPivot, geos.taperCyl8, robeMat, {
-      pos: [0, 0.05, 0.04],
-      scale: [0.84, 0.92, 0.62],
-      name: 'revenant-shroud-mantle',
-    });
-    addPart(shroudPivot, geos.unitBox, boneMat, {
-      pos: [-0.3, 0.34, 0.01],
-      rot: [0, 0, 0.24],
-      scale: [0.24, 0.1, 0.32],
-      name: 'revenant-pauldron-l',
-    });
-    addPart(shroudPivot, geos.unitBox, boneMat, {
-      pos: [0.3, 0.34, 0.01],
-      rot: [0, 0, -0.24],
-      scale: [0.24, 0.1, 0.32],
-      name: 'revenant-pauldron-r',
-    });
+  return { chassis, plating, joints, spines, hardware, sensor, particleUniforms };
+}
 
-    particleInner = buildSpectralRingGroup(geos.octahedron, particleMat, 0.52, 8, 1.1, 0);
-    particleInner.name = 'revenant-particles-inner';
-    scaleGroup.add(particleInner);
+function buildWraithRig(
+  rigScaleGroup,
+  mats,
+  sensorLightEnabled,
+  preset,
+  config,
+  qualityPreset
+) {
+  const hipHeight = 1.08;
+  const lowerRobeOffsetY = 0.04;
+  const neckPivotOffsetY = 0.71;
+  const headPivotOffsetY = 0.2;
+  const shoulderOffsetY = 0.675;
 
-    particleOuter = buildSpectralRingGroup(geos.octahedron, particleMat, 0.78, 10, 1.05, 0.4);
-    particleOuter.name = 'revenant-particles-outer';
-    scaleGroup.add(particleOuter);
+  const suffix = ensureWraithPooledGeometries(qualityPreset);
+
+  const torsoGeo = enemyGeoPool.get(`wraith:torsoSkin${suffix}`);
+  const neckGeo = enemyGeoPool.get(`wraith:neckSkin${suffix}`);
+  const headGeo = enemyGeoPool.get(`wraith:headSkin${suffix}`);
+  const eyesGeo = enemyGeoPool.get(`wraith:eyes${suffix}`);
+  const robeTorsoGeo = enemyGeoPool.get(`wraith:robeTorso${suffix}`);
+  const robeVeilUpperGeo = enemyGeoPool.get(`wraith:robeVeilUpper${suffix}`);
+  const robeSkirtGeo = enemyGeoPool.get(`wraith:robeSkirt${suffix}`);
+  const mistVeilGeo = enemyGeoPool.get(`wraith:mistVeil${suffix}`);
+  const mistTendrilGeo = enemyGeoPool.get(`wraith:mistTendril${suffix}`);
+
+  const upperBodyPivot = new THREE.Group();
+  upperBodyPivot.name = 'maze-enemy-upper-body';
+  upperBodyPivot.position.set(0, hipHeight, 0);
+  rigScaleGroup.add(upperBodyPivot);
+
+  const legPivots = { left: null, right: null };
+  const tendrilOffsets = [-0.11, 0.11];
+  for (let i = 0; i < tendrilOffsets.length; i += 1) {
+    const sideTag = i === 0 ? 'left' : 'right';
+    const legPivot = new THREE.Group();
+    legPivot.name = `maze-enemy-leg-pivot-${sideTag}`;
+    legPivot.position.set(tendrilOffsets[i], 0.02, 0.02);
+    upperBodyPivot.add(legPivot);
+    legPivots[sideTag] = legPivot;
+
+    const tendril = new THREE.Mesh(mistTendrilGeo, mats.hardware);
+    tendril.name = `maze-enemy-wraith-mist-tendril-${sideTag}`;
+    if (i === 1) {
+      tendril.rotation.y = Math.PI * 0.65;
+    }
+    tendril.renderOrder = 2;
+    tendril.userData.geoPoolKey = 'wraith:mistTendril';
+    legPivot.add(tendril);
   }
 
-  // Torso + ribs + core
-  const torsoHeight = isRevenant ? 0.64 : isPhantom ? 0.52 : 0.56;
-  const torsoWidth = isRevenant ? 0.44 : isPhantom ? 0.32 : 0.34;
-  addPart(upperBodyPivot, geos.taperCyl8, bodyMat, {
-    pos: [0, torsoHeight * 0.48, 0],
-    scale: [torsoWidth * 1.15, torsoHeight, torsoWidth * 0.85],
-    name: 'torso-core',
-  });
-  addPart(upperBodyPivot, geos.sphere10, coreMat, {
-    pos: [0, torsoHeight * 0.55, -torsoWidth * 0.26],
-    scale: [0.14, 0.18, 0.1],
-    name: 'chest-core-ember',
-  });
-  // Rib / spine ridges
-  for (let r = 0; r < 3; r += 1) {
-    addPart(upperBodyPivot, geos.unitBox, boneMat, {
-      pos: [0, 0.22 + r * 0.11, -torsoWidth * 0.22],
-      scale: [torsoWidth * 0.92 - r * 0.02, 0.036, 0.14],
-      name: `torso-rib-${r}`,
-    });
-  }
+  const torsoMesh = new THREE.Mesh(torsoGeo, mats.plating);
+  torsoMesh.name = 'maze-enemy-wraith-torso';
+  torsoMesh.userData.geoPoolKey = 'wraith:torsoSkin';
+  upperBodyPivot.add(torsoMesh);
 
-  // Neck & Head
+  const robeUpperMesh = new THREE.Mesh(robeTorsoGeo, mats.chassis);
+  robeUpperMesh.name = 'maze-enemy-wraith-robe-upper';
+  robeUpperMesh.userData.geoPoolKey = 'wraith:robeTorso';
+  upperBodyPivot.add(robeUpperMesh);
+
+  const robeVeilUpperMesh = new THREE.Mesh(robeVeilUpperGeo, mats.spines);
+  robeVeilUpperMesh.name = 'maze-enemy-wraith-veil-upper';
+  robeVeilUpperMesh.renderOrder = 2;
+  robeVeilUpperMesh.userData.geoPoolKey = 'wraith:robeVeilUpper';
+  upperBodyPivot.add(robeVeilUpperMesh);
+
+  const lowerRobePivot = new THREE.Group();
+  lowerRobePivot.name = 'maze-enemy-wraith-lower-robe-pivot';
+  lowerRobePivot.position.set(0, lowerRobeOffsetY, 0);
+  upperBodyPivot.add(lowerRobePivot);
+
+  const robeSkirtMesh = new THREE.Mesh(robeSkirtGeo, mats.chassis);
+  robeSkirtMesh.name = 'maze-enemy-wraith-robe-skirt';
+  robeSkirtMesh.userData.geoPoolKey = 'wraith:robeSkirt';
+  lowerRobePivot.add(robeSkirtMesh);
+
+  const mistSkirtMesh = new THREE.Mesh(mistVeilGeo, mats.hardware);
+  mistSkirtMesh.name = 'maze-enemy-wraith-mist-skirt';
+  mistSkirtMesh.renderOrder = 2;
+  mistSkirtMesh.userData.geoPoolKey = 'wraith:mistVeil';
+  lowerRobePivot.add(mistSkirtMesh);
+
   const neckPivot = new THREE.Group();
-  neckPivot.name = 'neck-pivot';
-  neckPivot.position.set(0, torsoHeight + 0.02, -0.02);
+  neckPivot.name = 'maze-enemy-wraith-neck-pivot';
+  neckPivot.position.set(0, neckPivotOffsetY, -0.015);
   upperBodyPivot.add(neckPivot);
 
-  addPart(neckPivot, geos.cyl8, boneMat, {
-    pos: [0, 0.07, 0],
-    scale: [0.11, 0.14, 0.11],
-    name: 'neck',
-  });
+  const neckMesh = new THREE.Mesh(neckGeo, mats.plating);
+  neckMesh.name = 'maze-enemy-wraith-neck';
+  neckMesh.userData.geoPoolKey = 'wraith:neckSkin';
+  neckPivot.add(neckMesh);
 
   const headPivot = new THREE.Group();
-  headPivot.name = 'head-pivot';
-  headPivot.position.set(0, 0.13, -0.01);
+  headPivot.name = 'maze-enemy-head-pivot';
+  headPivot.position.set(0, headPivotOffsetY, -0.012);
   neckPivot.add(headPivot);
 
-  addPart(headPivot, geos.sphere10, boneMat, {
-    pos: [0, 0.11, 0],
-    scale: [isRevenant ? 0.27 : 0.23, isRevenant ? 0.32 : 0.28, 0.25],
-    name: 'skull',
-  });
-  addPart(headPivot, geos.unitBox, bodyMat, {
-    pos: [0, 0.03, -0.04],
-    scale: [0.14, 0.09, 0.15],
-    name: 'jaw',
-  });
-  // Hood / cowl or horns
-  if (isRevenant) {
-    addPart(headPivot, geos.cone8, boneMat, {
-      pos: [-0.11, 0.26, 0.01],
-      rot: [-0.18, 0, 0.35],
-      scale: [0.06, 0.22, 0.06],
-      name: 'horn-l',
-    });
-    addPart(headPivot, geos.cone8, boneMat, {
-      pos: [0.11, 0.26, 0.01],
-      rot: [-0.18, 0, -0.35],
-      scale: [0.06, 0.22, 0.06],
-      name: 'horn-r',
-    });
-  } else {
-    addPart(headPivot, geos.cone8, robeMat, {
-      pos: [0, 0.16, 0.04],
-      rot: [-0.36, 0, 0],
-      scale: [0.34, 0.34, 0.34],
-      name: 'hood',
-    });
-  }
+  const headMesh = new THREE.Mesh(headGeo, mats.plating);
+  headMesh.name = 'maze-enemy-wraith-head';
+  headMesh.userData.geoPoolKey = 'wraith:headSkin';
+  headPivot.add(headMesh);
 
-  // Glowing eyes facing -Z
-  addPart(headPivot, geos.sphere10, eyeMat, {
-    pos: [-0.055, 0.12, -0.115],
-    scale: [0.042, isRevenant ? 0.028 : 0.036, 0.032],
-    name: 'eye-l',
-  });
-  addPart(headPivot, geos.sphere10, eyeMat, {
-    pos: [0.055, 0.12, -0.115],
-    scale: [0.042, isRevenant ? 0.028 : 0.036, 0.032],
-    name: 'eye-r',
-  });
+  const sensorMesh = new THREE.Mesh(eyesGeo, mats.sensor);
+  sensorMesh.name = 'maze-enemy-sensor-eye';
+  sensorMesh.userData.geoPoolKey = 'wraith:eyes';
+  headPivot.add(sensorMesh);
 
-  // Sensor PointLight (only when allowed by preset budget)
   let sensorLight = null;
   if (sensorLightEnabled) {
-    sensorLight = new THREE.PointLight(palette.sensorColor, 0.65, 4.4, 2);
-    sensorLight.position.set(0, 0.14, -0.18);
+    sensorLight = new THREE.PointLight(
+      preset.sensorNormal,
+      config.lightIntensity,
+      config.lightDistance,
+      2
+    );
+    sensorLight.name = 'maze-enemy-sensor-light';
+    sensorLight.position.set(0, 0.145, -0.24);
     headPivot.add(sensorLight);
   }
 
-  // Arms
-  const armCfg = {
-    upperLen: isRevenant ? 0.4 : isPhantom ? 0.36 : 0.38,
-    forearmLen: isRevenant ? 0.42 : isPhantom ? 0.38 : 0.4,
-    limbThick: isRevenant ? 0.1 : isPhantom ? 0.072 : 0.078,
-    shoulderX: isRevenant ? 0.29 : isPhantom ? 0.21 : 0.23,
-    shoulderY: torsoHeight - 0.06,
-    clawLen: isRevenant ? 0.16 : 0.13,
+  const armPivots = { left: null, right: null };
+  const elbowPivots = { left: null, right: null };
+  const wristPivots = { left: null, right: null };
+  const signs = [-1, 1];
+
+  for (let i = 0; i < signs.length; i += 1) {
+    const sign = signs[i];
+    const sideTag = sign < 0 ? 'left' : 'right';
+    const capSide = sign < 0 ? 'Left' : 'Right';
+
+    const upperArmGeo = enemyGeoPool.get(`wraith:upperArm${capSide}${suffix}`);
+    const forearmGeo = enemyGeoPool.get(`wraith:forearm${capSide}${suffix}`);
+    const clawHandGeo = enemyGeoPool.get(`wraith:clawHand${capSide}${suffix}`);
+
+    const armPivot = new THREE.Group();
+    armPivot.name = `maze-enemy-arm-pivot-${sideTag}`;
+    armPivot.position.set(sign * 0.215, shoulderOffsetY, -0.005);
+    upperBodyPivot.add(armPivot);
+    armPivots[sideTag] = armPivot;
+
+    const upperArmMesh = new THREE.Mesh(upperArmGeo, mats.plating);
+    upperArmMesh.name = `maze-enemy-wraith-upper-arm-${sideTag}`;
+    upperArmMesh.userData.geoPoolKey = `wraith:upperArm${capSide}`;
+    armPivot.add(upperArmMesh);
+
+    const elbowPivot = new THREE.Group();
+    elbowPivot.name = `maze-enemy-elbow-pivot-${sideTag}`;
+    elbowPivot.position.set(sign * 0.008, -0.42, 0);
+    armPivot.add(elbowPivot);
+    elbowPivots[sideTag] = elbowPivot;
+
+    const forearmMesh = new THREE.Mesh(forearmGeo, mats.plating);
+    forearmMesh.name = `maze-enemy-wraith-forearm-${sideTag}`;
+    forearmMesh.userData.geoPoolKey = `wraith:forearm${capSide}`;
+    elbowPivot.add(forearmMesh);
+
+    const wristPivot = new THREE.Group();
+    wristPivot.name = `maze-enemy-wrist-pivot-${sideTag}`;
+    wristPivot.position.set(sign * 0.003, -0.44, 0);
+    elbowPivot.add(wristPivot);
+    wristPivots[sideTag] = wristPivot;
+
+    const clawHandMesh = new THREE.Mesh(clawHandGeo, mats.plating);
+    clawHandMesh.name = `maze-enemy-wraith-claw-hand-${sideTag}`;
+    clawHandMesh.userData.geoPoolKey = `wraith:clawHand${capSide}`;
+    wristPivot.add(clawHandMesh);
+  }
+
+  return {
+    scaleGroup: rigScaleGroup,
+    upperBodyPivot,
+    lowerRobePivot,
+    neckPivot,
+    headPivot,
+    leftLegPivot: legPivots.left,
+    rightLegPivot: legPivots.right,
+    leftArmPivot: armPivots.left,
+    rightArmPivot: armPivots.right,
+    leftElbowPivot: elbowPivots.left,
+    rightElbowPivot: elbowPivots.right,
+    leftWristPivot: wristPivots.left,
+    rightWristPivot: wristPivots.right,
+    sensorMesh,
+    sensorLight,
+    eyeMat: mats.sensor,
+    palette: preset,
+    materials: mats,
+    restPose: {
+      hipHeight,
+      lowerRobeOffsetY,
+      neckPivotOffsetY,
+      shoulderOffsetY,
+      headPivotOffsetY,
+    },
   };
-  const leftArm = buildArmChain(geos, boneMat, bodyMat, clawMat, -1, armCfg);
-  const rightArm = buildArmChain(geos, boneMat, bodyMat, clawMat, 1, armCfg);
-  upperBodyPivot.add(leftArm.armPivot);
-  upperBodyPivot.add(rightArm.armPivot);
+}
 
-  // Legs
-  const legCfg = {
-    hipY: hipHeight,
-    hipX: isRevenant ? 0.14 : 0.11,
-    thighLen: hipHeight * 0.48,
-    shinLen: hipHeight * 0.48,
-    thick: isRevenant ? 0.11 : 0.085,
-    isFloatingTrail: !isPhantom,
+function buildPhantomRig(
+  rigScaleGroup,
+  mats,
+  sensorLightEnabled,
+  preset,
+  config,
+  qualityPreset
+) {
+  const hipHeight = 0.948;
+  const neckPivotOffsetY = 0.62;
+  const headPivotOffsetY = 0.14;
+  const leftShoulderOffsetY = 0.545;
+  const rightShoulderOffsetY = 0.6;
+
+  const suffix = ensurePhantomPooledGeometries(qualityPreset);
+
+  const torsoFleshGeo = enemyGeoPool.get(`phantom:torsoFlesh${suffix}`);
+  const torsoClothesGeo = enemyGeoPool.get(`phantom:torsoClothes${suffix}`);
+  const neckGeo = enemyGeoPool.get(`phantom:neckFlesh${suffix}`);
+  const headGeo = enemyGeoPool.get(`phantom:headFlesh${suffix}`);
+  const hairGeo = enemyGeoPool.get(`phantom:headHair${suffix}`);
+  const eyesGeo = enemyGeoPool.get(`phantom:eyes${suffix}`);
+  const sleeveRagGeo = enemyGeoPool.get(`phantom:sleeveRag${suffix}`);
+  const thighTrouserGeo = enemyGeoPool.get(`phantom:thighTrouser${suffix}`);
+
+  const legPivots = { left: null, right: null };
+  const kneePivots = { left: null, right: null };
+  const legSpecs = [
+    { sideTag: 'left', capSide: 'Left', isRight: false, x: -0.145, z: 0.02, rotZ: -0.04 },
+    { sideTag: 'right', capSide: 'Right', isRight: true, x: 0.155, z: -0.01, rotZ: 0.025 },
+  ];
+
+  for (let i = 0; i < legSpecs.length; i += 1) {
+    const spec = legSpecs[i];
+    const shinFootGeo = enemyGeoPool.get(`phantom:shinFoot${spec.capSide}${suffix}`);
+
+    const legPivot = new THREE.Group();
+    legPivot.name = `maze-enemy-leg-pivot-${spec.sideTag}`;
+    legPivot.position.set(spec.x, hipHeight, spec.z);
+    legPivot.rotation.z = spec.rotZ;
+    rigScaleGroup.add(legPivot);
+    legPivots[spec.sideTag] = legPivot;
+
+    const thighMesh = new THREE.Mesh(thighTrouserGeo, mats.chassis);
+    thighMesh.name = `maze-enemy-phantom-thigh-${spec.sideTag}`;
+    if (spec.isRight) thighMesh.rotation.y = 0.28;
+    thighMesh.userData.geoPoolKey = 'phantom:thighTrouser';
+    legPivot.add(thighMesh);
+
+    const kneePivot = new THREE.Group();
+    kneePivot.name = `maze-enemy-knee-pivot-${spec.sideTag}`;
+    kneePivot.position.set(0, -0.44, 0);
+    kneePivot.rotation.x = spec.isRight ? -0.06 : -0.14;
+    legPivot.add(kneePivot);
+    kneePivots[spec.sideTag] = kneePivot;
+
+    const shinMesh = new THREE.Mesh(shinFootGeo, mats.plating);
+    shinMesh.name = `maze-enemy-phantom-shin-${spec.sideTag}`;
+    shinMesh.userData.geoPoolKey = `phantom:shinFoot${spec.capSide}`;
+    kneePivot.add(shinMesh);
+  }
+
+  const upperBodyPivot = new THREE.Group();
+  upperBodyPivot.name = 'maze-enemy-upper-body';
+  upperBodyPivot.position.set(0, hipHeight, 0);
+  upperBodyPivot.rotation.set(-0.14, 0.05, -0.055);
+  rigScaleGroup.add(upperBodyPivot);
+
+  const torsoFleshMesh = new THREE.Mesh(torsoFleshGeo, mats.plating);
+  torsoFleshMesh.name = 'maze-enemy-phantom-flesh';
+  torsoFleshMesh.userData.geoPoolKey = 'phantom:torsoFlesh';
+  upperBodyPivot.add(torsoFleshMesh);
+
+  const torsoClothesMesh = new THREE.Mesh(torsoClothesGeo, mats.chassis);
+  torsoClothesMesh.name = 'maze-enemy-phantom-torso';
+  torsoClothesMesh.userData.geoPoolKey = 'phantom:torsoClothes';
+  upperBodyPivot.add(torsoClothesMesh);
+
+  const neckPivot = new THREE.Group();
+  neckPivot.name = 'maze-enemy-phantom-neck-pivot';
+  neckPivot.position.set(0.01, neckPivotOffsetY, -0.018);
+  neckPivot.rotation.set(-0.12, -0.03, 0.085);
+  upperBodyPivot.add(neckPivot);
+
+  const neckMesh = new THREE.Mesh(neckGeo, mats.plating);
+  neckMesh.name = 'maze-enemy-phantom-neck';
+  neckMesh.userData.geoPoolKey = 'phantom:neckFlesh';
+  neckPivot.add(neckMesh);
+
+  const headPivot = new THREE.Group();
+  headPivot.name = 'maze-enemy-head-pivot';
+  headPivot.position.set(0.008, headPivotOffsetY, -0.012);
+  headPivot.rotation.set(0.1, 0.02, -0.11);
+  neckPivot.add(headPivot);
+
+  const headMesh = new THREE.Mesh(headGeo, mats.plating);
+  headMesh.name = 'maze-enemy-phantom-head';
+  headMesh.userData.geoPoolKey = 'phantom:headFlesh';
+  headPivot.add(headMesh);
+
+  const hairMesh = new THREE.Mesh(hairGeo, mats.spines);
+  hairMesh.name = 'maze-enemy-phantom-hair';
+  hairMesh.userData.geoPoolKey = 'phantom:headHair';
+  headPivot.add(hairMesh);
+
+  const sensorMesh = new THREE.Mesh(eyesGeo, mats.sensor);
+  sensorMesh.name = 'maze-enemy-sensor-eye';
+  sensorMesh.userData.geoPoolKey = 'phantom:eyes';
+  headPivot.add(sensorMesh);
+
+  let sensorLight = null;
+  if (sensorLightEnabled) {
+    sensorLight = new THREE.PointLight(
+      preset.sensorNormal,
+      config.lightIntensity,
+      config.lightDistance,
+      2
+    );
+    sensorLight.name = 'maze-enemy-sensor-light';
+    sensorLight.position.set(0, 0.125, -0.22);
+    headPivot.add(sensorLight);
+  }
+
+  const armPivots = { left: null, right: null };
+  const elbowPivots = { left: null, right: null };
+  const wristPivots = { left: null, right: null };
+  const armSpecs = [
+    {
+      sign: -1,
+      sideTag: 'left',
+      capSide: 'Left',
+      posX: -0.205,
+      posY: leftShoulderOffsetY,
+      posZ: 0.02,
+      armRotZ: -0.06,
+      elbowRotX: 0.24,
+      sleeveRotZ: 0.06,
+      sleeveRotY: 0.2,
+    },
+    {
+      sign: 1,
+      sideTag: 'right',
+      capSide: 'Right',
+      posX: 0.215,
+      posY: rightShoulderOffsetY,
+      posZ: -0.015,
+      armRotZ: 0.06,
+      elbowRotX: 0.58,
+      sleeveRotZ: -0.05,
+      sleeveRotY: -0.35,
+    },
+  ];
+
+  for (let i = 0; i < armSpecs.length; i += 1) {
+    const spec = armSpecs[i];
+    const upperArmGeo = enemyGeoPool.get(`phantom:upperArm${spec.capSide}${suffix}`);
+    const forearmGeo = enemyGeoPool.get(`phantom:forearm${spec.capSide}${suffix}`);
+    const handGeo = enemyGeoPool.get(`phantom:hand${spec.capSide}${suffix}`);
+
+    const armPivot = new THREE.Group();
+    armPivot.name = `maze-enemy-arm-pivot-${spec.sideTag}`;
+    armPivot.position.set(spec.posX, spec.posY, spec.posZ);
+    armPivot.rotation.z = spec.armRotZ;
+    upperBodyPivot.add(armPivot);
+    armPivots[spec.sideTag] = armPivot;
+
+    const upperArmMesh = new THREE.Mesh(upperArmGeo, mats.plating);
+    upperArmMesh.name = `maze-enemy-phantom-upper-arm-${spec.sideTag}`;
+    upperArmMesh.userData.geoPoolKey = `phantom:upperArm${spec.capSide}`;
+    armPivot.add(upperArmMesh);
+
+    const sleeveMesh = new THREE.Mesh(sleeveRagGeo, mats.chassis);
+    sleeveMesh.name = `maze-enemy-phantom-sleeve-${spec.sideTag}`;
+    sleeveMesh.rotation.set(0, spec.sleeveRotY, spec.sleeveRotZ);
+    sleeveMesh.userData.geoPoolKey = 'phantom:sleeveRag';
+    armPivot.add(sleeveMesh);
+
+    const elbowPivot = new THREE.Group();
+    elbowPivot.name = `maze-enemy-elbow-pivot-${spec.sideTag}`;
+    elbowPivot.position.set(spec.sign * 0.008, -0.37, 0);
+    elbowPivot.rotation.x = spec.elbowRotX;
+    armPivot.add(elbowPivot);
+    elbowPivots[spec.sideTag] = elbowPivot;
+
+    const forearmMesh = new THREE.Mesh(forearmGeo, mats.plating);
+    forearmMesh.name = `maze-enemy-phantom-forearm-${spec.sideTag}`;
+    forearmMesh.userData.geoPoolKey = `phantom:forearm${spec.capSide}`;
+    elbowPivot.add(forearmMesh);
+
+    const wristPivot = new THREE.Group();
+    wristPivot.name = `maze-enemy-wrist-pivot-${spec.sideTag}`;
+    wristPivot.position.set(spec.sign * 0.003, -0.39, 0);
+    elbowPivot.add(wristPivot);
+    wristPivots[spec.sideTag] = wristPivot;
+
+    const handMesh = new THREE.Mesh(handGeo, mats.plating);
+    handMesh.name = `maze-enemy-phantom-hand-${spec.sideTag}`;
+    handMesh.userData.geoPoolKey = `phantom:hand${spec.capSide}`;
+    wristPivot.add(handMesh);
+  }
+
+  return {
+    scaleGroup: rigScaleGroup,
+    upperBodyPivot,
+    neckPivot,
+    headPivot,
+    leftLegPivot: legPivots.left,
+    rightLegPivot: legPivots.right,
+    leftKneePivot: kneePivots.left,
+    rightKneePivot: kneePivots.right,
+    leftArmPivot: armPivots.left,
+    rightArmPivot: armPivots.right,
+    leftElbowPivot: elbowPivots.left,
+    rightElbowPivot: elbowPivots.right,
+    leftWristPivot: wristPivots.left,
+    rightWristPivot: wristPivots.right,
+    sensorMesh,
+    sensorLight,
+    eyeMat: mats.sensor,
+    palette: preset,
+    materials: mats,
+    restPose: {
+      hipHeight,
+      neckPivotOffsetY,
+      headPivotOffsetY,
+      leftShoulderOffsetY,
+      rightShoulderOffsetY,
+    },
   };
-  const leftLeg = buildLegChain(geos, robeMat, boneMat, -1, legCfg);
-  const rightLeg = buildLegChain(geos, robeMat, boneMat, 1, legCfg);
-  scaleGroup.add(leftLeg.legPivot);
-  scaleGroup.add(rightLeg.legPivot);
+}
 
-  // Watcher's Eye reveal halo around enemy feet
-  const revealRing = new THREE.Mesh(geos.ring12, revealRingMat);
-  revealRing.name = 'watchers-eye-reveal-ring';
-  revealRing.rotation.x = Math.PI / 2;
-  revealRing.position.set(0, 0.08, 0);
-  revealRing.scale.setScalar(1.35);
-  revealRing.visible = false;
-  scaleGroup.add(revealRing);
+function buildRevenantRig(
+  rigScaleGroup,
+  mats,
+  sensorLightEnabled,
+  preset,
+  config,
+  qualityPreset
+) {
+  const hipHeight = 1.05;
+  const neckPivotOffsetY = 0.65;
+  const headPivotOffsetY = 0.185;
+  const leftShoulderOffsetY = 0.625;
+  const rightShoulderOffsetY = 0.555;
 
-  // Initial world transform
-  let initX = 0;
-  let initY = 0;
-  let initZ = 0;
-  if (position && Number.isFinite(position.x) && Number.isFinite(position.z)) {
-    initX = position.x;
-    initY = Number.isFinite(position.y) ? position.y : 0;
-    initZ = position.z;
-  } else if (maze && spawnCell) {
-    const world = gridToWorld(spawnCell.row, spawnCell.col, maze);
-    if (world) {
-      initX = world.x;
-      initZ = world.z;
+  const { suffix, particleSuffix } = ensureRevenantPooledGeometries(qualityPreset);
+
+  const torsoCoreGeo = enemyGeoPool.get(`revenant:torsoCore${suffix}`);
+  const torsoShroudGeo = enemyGeoPool.get(`revenant:torsoShroud${suffix}`);
+  const neckGeo = enemyGeoPool.get(`revenant:neckCore${suffix}`);
+  const headCoreGeo = enemyGeoPool.get(`revenant:headCore${suffix}`);
+  const headVeilGeo = enemyGeoPool.get(`revenant:headVeil${suffix}`);
+  const eyesGeo = enemyGeoPool.get(`revenant:eyes${suffix}`);
+  const upperArmGeo = enemyGeoPool.get(`revenant:upperArm${suffix}`);
+  const forearmGeo = enemyGeoPool.get(`revenant:forearm${suffix}`);
+  const shoulderRagGeo = enemyGeoPool.get(`revenant:shoulderRag${suffix}`);
+  const legShadowGeo = enemyGeoPool.get(`revenant:legShadow${suffix}`);
+  const particlesInnerGeo = enemyGeoPool.get(`revenant:particlesInner${particleSuffix}`);
+  const particlesOuterGeo = enemyGeoPool.get(`revenant:particlesOuter${particleSuffix}`);
+
+  const upperBodyPivot = new THREE.Group();
+  upperBodyPivot.name = 'maze-enemy-upper-body';
+  upperBodyPivot.position.set(0, hipHeight, 0);
+  upperBodyPivot.rotation.set(-0.11, 0.0, 0.035);
+  rigScaleGroup.add(upperBodyPivot);
+
+  const legPivots = { left: null, right: null };
+  const legSpecs = [
+    { sideTag: 'left', x: -0.17, z: 0.015, rotY: 0.14, rotZ: -0.04 },
+    { sideTag: 'right', x: 0.17, z: -0.01, rotY: -0.22, rotZ: 0.035 },
+  ];
+  for (let i = 0; i < legSpecs.length; i += 1) {
+    const spec = legSpecs[i];
+    const legPivot = new THREE.Group();
+    legPivot.name = `maze-enemy-leg-pivot-${spec.sideTag}`;
+    legPivot.position.set(spec.x, 0, spec.z);
+    legPivot.rotation.z = spec.rotZ;
+    upperBodyPivot.add(legPivot);
+    legPivots[spec.sideTag] = legPivot;
+
+    const legMesh = new THREE.Mesh(legShadowGeo, mats.chassis);
+    legMesh.name = `maze-enemy-revenant-leg-${spec.sideTag}`;
+    legMesh.rotation.y = spec.rotY;
+    legMesh.userData.geoPoolKey = 'revenant:legShadow';
+    legPivot.add(legMesh);
+  }
+
+  const torsoMesh = new THREE.Mesh(torsoCoreGeo, mats.chassis);
+  torsoMesh.name = 'maze-enemy-revenant-torso';
+  torsoMesh.userData.geoPoolKey = 'revenant:torsoCore';
+  upperBodyPivot.add(torsoMesh);
+
+  const shroudPivot = new THREE.Group();
+  shroudPivot.name = 'maze-enemy-revenant-shroud-pivot';
+  upperBodyPivot.add(shroudPivot);
+
+  const shroudMesh = new THREE.Mesh(torsoShroudGeo, mats.plating);
+  shroudMesh.name = 'maze-enemy-revenant-shroud';
+  shroudMesh.renderOrder = 2;
+  shroudMesh.userData.geoPoolKey = 'revenant:torsoShroud';
+  shroudPivot.add(shroudMesh);
+
+  const neckPivot = new THREE.Group();
+  neckPivot.name = 'maze-enemy-revenant-neck-pivot';
+  neckPivot.position.set(0.014, neckPivotOffsetY, -0.042);
+  neckPivot.rotation.set(-0.16, 0.0, -0.09);
+  upperBodyPivot.add(neckPivot);
+
+  const neckMesh = new THREE.Mesh(neckGeo, mats.chassis);
+  neckMesh.name = 'maze-enemy-revenant-neck';
+  neckMesh.userData.geoPoolKey = 'revenant:neckCore';
+  neckPivot.add(neckMesh);
+
+  const headPivot = new THREE.Group();
+  headPivot.name = 'maze-enemy-head-pivot';
+  headPivot.position.set(0.018, headPivotOffsetY, -0.052);
+  headPivot.rotation.set(0.1, 0.0, 0.13);
+  neckPivot.add(headPivot);
+
+  const headMesh = new THREE.Mesh(headCoreGeo, mats.chassis);
+  headMesh.name = 'maze-enemy-revenant-head';
+  headMesh.userData.geoPoolKey = 'revenant:headCore';
+  headPivot.add(headMesh);
+
+  const veilMesh = new THREE.Mesh(headVeilGeo, mats.spines);
+  veilMesh.name = 'maze-enemy-revenant-veil';
+  veilMesh.renderOrder = 2;
+  veilMesh.userData.geoPoolKey = 'revenant:headVeil';
+  headPivot.add(veilMesh);
+
+  const sensorMesh = new THREE.Mesh(eyesGeo, mats.sensor);
+  sensorMesh.name = 'maze-enemy-sensor-eye';
+  sensorMesh.userData.geoPoolKey = 'revenant:eyes';
+  headPivot.add(sensorMesh);
+
+  let sensorLight = null;
+  if (sensorLightEnabled) {
+    sensorLight = new THREE.PointLight(
+      preset.sensorNormal,
+      config.lightIntensity,
+      config.lightDistance,
+      2
+    );
+    sensorLight.name = 'maze-enemy-sensor-light';
+    sensorLight.position.set(0, 0.145, -0.22);
+    headPivot.add(sensorLight);
+  }
+
+  const armPivots = { left: null, right: null };
+  const elbowPivots = { left: null, right: null };
+  const wristPivots = { left: null, right: null };
+  const armSpecs = [
+    {
+      sign: -1,
+      sideTag: 'left',
+      capSide: 'Left',
+      posX: -0.26,
+      posY: leftShoulderOffsetY,
+      posZ: -0.02,
+      armRotZ: -0.08,
+      ragRotY: 0.25,
+    },
+    {
+      sign: 1,
+      sideTag: 'right',
+      capSide: 'Right',
+      posX: 0.24,
+      posY: rightShoulderOffsetY,
+      posZ: 0.015,
+      armRotZ: 0.09,
+      ragRotY: -0.35,
+    },
+  ];
+
+  for (let i = 0; i < armSpecs.length; i += 1) {
+    const spec = armSpecs[i];
+    const handGeo = enemyGeoPool.get(`revenant:hand${spec.capSide}${suffix}`);
+
+    const armPivot = new THREE.Group();
+    armPivot.name = `maze-enemy-arm-pivot-${spec.sideTag}`;
+    armPivot.position.set(spec.posX, spec.posY, spec.posZ);
+    armPivot.rotation.z = spec.armRotZ;
+    upperBodyPivot.add(armPivot);
+    armPivots[spec.sideTag] = armPivot;
+
+    const upperArmMesh = new THREE.Mesh(upperArmGeo, mats.chassis);
+    upperArmMesh.name = `maze-enemy-revenant-upper-arm-${spec.sideTag}`;
+    upperArmMesh.userData.geoPoolKey = 'revenant:upperArm';
+    armPivot.add(upperArmMesh);
+
+    const shoulderRagMesh = new THREE.Mesh(shoulderRagGeo, mats.plating);
+    shoulderRagMesh.name = `maze-enemy-revenant-shoulder-rag-${spec.sideTag}`;
+    shoulderRagMesh.rotation.y = spec.ragRotY;
+    shoulderRagMesh.renderOrder = 2;
+    shoulderRagMesh.userData.geoPoolKey = 'revenant:shoulderRag';
+    armPivot.add(shoulderRagMesh);
+
+    const elbowPivot = new THREE.Group();
+    elbowPivot.name = `maze-enemy-elbow-pivot-${spec.sideTag}`;
+    elbowPivot.position.set(0, -0.46, 0);
+    elbowPivot.rotation.x = 0.3;
+    armPivot.add(elbowPivot);
+    elbowPivots[spec.sideTag] = elbowPivot;
+
+    const forearmMesh = new THREE.Mesh(forearmGeo, mats.chassis);
+    forearmMesh.name = `maze-enemy-revenant-forearm-${spec.sideTag}`;
+    forearmMesh.userData.geoPoolKey = 'revenant:forearm';
+    elbowPivot.add(forearmMesh);
+
+    const wristPivot = new THREE.Group();
+    wristPivot.name = `maze-enemy-wrist-pivot-${spec.sideTag}`;
+    wristPivot.position.set(0, -0.49, 0);
+    elbowPivot.add(wristPivot);
+    wristPivots[spec.sideTag] = wristPivot;
+
+    const handMesh = new THREE.Mesh(handGeo, mats.chassis);
+    handMesh.name = `maze-enemy-revenant-hand-${spec.sideTag}`;
+    handMesh.userData.geoPoolKey = `revenant:hand${spec.capSide}`;
+    wristPivot.add(handMesh);
+  }
+
+  const particleInner = new THREE.Points(particlesInnerGeo, mats.hardware);
+  particleInner.name = 'maze-enemy-revenant-particles-inner';
+  particleInner.renderOrder = 3;
+  particleInner.userData.geoPoolKey = 'revenant:particlesInner';
+  rigScaleGroup.add(particleInner);
+
+  const particleOuter = new THREE.Points(particlesOuterGeo, mats.hardware);
+  particleOuter.name = 'maze-enemy-revenant-particles-outer';
+  particleOuter.renderOrder = 3;
+  particleOuter.userData.geoPoolKey = 'revenant:particlesOuter';
+  rigScaleGroup.add(particleOuter);
+
+  return {
+    scaleGroup: rigScaleGroup,
+    upperBodyPivot,
+    shroudPivot,
+    neckPivot,
+    headPivot,
+    leftLegPivot: legPivots.left,
+    rightLegPivot: legPivots.right,
+    leftArmPivot: armPivots.left,
+    rightArmPivot: armPivots.right,
+    leftElbowPivot: elbowPivots.left,
+    rightElbowPivot: elbowPivots.right,
+    leftWristPivot: wristPivots.left,
+    rightWristPivot: wristPivots.right,
+    particleInner,
+    particleOuter,
+    particleUniforms: mats.particleUniforms || null,
+    particleMat: mats.hardware,
+    sensorMesh,
+    sensorLight,
+    eyeMat: mats.sensor,
+    palette: preset,
+    materials: mats,
+    restPose: {
+      hipHeight,
+      neckPivotOffsetY,
+      headPivotOffsetY,
+      leftShoulderOffsetY,
+      rightShoulderOffsetY,
+    },
+  };
+}
+
+/**
+ * Builds a procedural 3D horror enemy character ('wraith', 'phantom', or 'revenant')
+ * with Web-matched silhouette, vertex-baked AO, tiered materials, and articulated rig pivots.
+ */
+export function buildEnemy(options = {}) {
+  const enemyType = normalizeEnemyType(options?.type);
+  const preset = ENEMY_VISUAL_PRESETS[enemyType] || ENEMY_VISUAL_PRESETS.wraith;
+
+  const archetypeRadius =
+    ENEMY_ARCHETYPE_MODEL_RADII[enemyType] ?? DEFAULT_ENEMY_MODEL_CONFIG.radius;
+
+  const config = {
+    ...DEFAULT_ENEMY_MODEL_CONFIG,
+    radius: archetypeRadius,
+    lightIntensity: preset.lightIntensity,
+    lightDistance: preset.lightDistance,
+    ...(options?.config || {}),
+  };
+
+  const sensorLightEnabled =
+    typeof options?.sensorLightEnabled === 'boolean'
+      ? options.sensorLightEnabled
+      : typeof config.sensorLightEnabled === 'boolean'
+        ? config.sensorLightEnabled
+        : true;
+
+  const normalizedPreset = normalizeQualityPreset(
+    options?.qualityPreset || DEFAULT_RENDER_QUALITY_PRESET
+  );
+  const useLambert = shouldUseLambertForPreset(normalizedPreset);
+  const scaleFactor = Number.isFinite(options?.config?.scale)
+    ? options.config.scale
+    : 1;
+
+  const root = new THREE.Group();
+  root.name = `maze-enemy-root-${enemyType}-${options?.id || 'default'}`;
+  root.visible = options?.visible !== false;
+
+  const rigScaleGroup = new THREE.Group();
+  rigScaleGroup.name = 'maze-enemy-scale-group';
+  rigScaleGroup.scale.set(
+    preset.scaleX * scaleFactor,
+    preset.scaleY * scaleFactor,
+    preset.scaleZ * scaleFactor
+  );
+  root.add(rigScaleGroup);
+
+  const mats = createEnemyMaterials(enemyType, preset, useLambert);
+
+  let rig;
+  let modelHeight;
+
+  if (enemyType === 'wraith') {
+    rig = buildWraithRig(
+      rigScaleGroup,
+      mats,
+      sensorLightEnabled,
+      preset,
+      config,
+      normalizedPreset
+    );
+    modelHeight = 2.28 * preset.scaleY * scaleFactor;
+  } else if (enemyType === 'phantom') {
+    rig = buildPhantomRig(
+      rigScaleGroup,
+      mats,
+      sensorLightEnabled,
+      preset,
+      config,
+      normalizedPreset
+    );
+    modelHeight = 1.88 * preset.scaleY * scaleFactor;
+  } else {
+    rig = buildRevenantRig(
+      rigScaleGroup,
+      mats,
+      sensorLightEnabled,
+      preset,
+      config,
+      normalizedPreset
+    );
+    modelHeight = 2.14 * preset.scaleY * scaleFactor;
+  }
+
+  if (
+    options?.position &&
+    Number.isFinite(options.position.x) &&
+    Number.isFinite(options.position.z)
+  ) {
+    root.position.set(
+      options.position.x,
+      Number.isFinite(options.position.y) ? options.position.y : 0,
+      options.position.z
+    );
+  } else if (options?.maze && options?.spawnCell) {
+    const worldPos = gridToWorld(
+      options.spawnCell.row,
+      options.spawnCell.col,
+      options.maze
+    );
+    if (worldPos) {
+      root.position.set(worldPos.x, 0, worldPos.z);
     }
   }
-  root.position.set(initX, initY, initZ);
-  root.rotation.y = Number.isFinite(yaw) ? yaw : 0;
+
+  if (Number.isFinite(options?.yaw)) {
+    root.rotation.y = options.yaw;
+  }
 
   root.userData = {
-    enemyId: id,
-    enemyType,
     isEnemy: true,
-    state: 'patrol',
+    isEnemyModel: true,
+    enemyType,
+    enemyId: options?.id || enemyType,
+    id: options?.id || enemyType,
+    height: modelHeight,
+    radius: Number.isFinite(config.radius) ? config.radius : archetypeRadius,
+    typePalette: preset,
+    lightConfig: {
+      intensity: config.lightIntensity,
+      distance: config.lightDistance,
+    },
     sensorLightEnabled: Boolean(sensorLightEnabled),
     watchersEyeRevealEnabled: false,
     qualityPreset: normalizedPreset,
-    rig: {
-      scaleGroup,
-      upperBodyPivot,
-      lowerRobePivot,
-      shroudPivot,
-      neckPivot,
-      headPivot,
-      leftArmPivot: leftArm.armPivot,
-      rightArmPivot: rightArm.armPivot,
-      leftElbowPivot: leftArm.elbowPivot,
-      rightElbowPivot: rightArm.elbowPivot,
-      leftWristPivot: leftArm.wristPivot,
-      rightWristPivot: rightArm.wristPivot,
-      leftLegPivot: leftLeg.legPivot,
-      rightLegPivot: rightLeg.legPivot,
-      leftKneePivot: leftLeg.kneePivot,
-      rightKneePivot: rightLeg.kneePivot,
-      eyeMat,
-      coreMat,
-      bodyMat,
-      robeMat,
-      boneMat,
-      clawMat,
-      particleMat,
-      revealRingMat,
-      revealRing,
-      sensorLight,
-      particleInner,
-      particleOuter,
-      particleUniforms,
-      palette,
-      materials: [bodyMat, robeMat, boneMat, eyeMat, coreMat, clawMat, particleMat, revealRingMat],
-      restPose: {
-        hipHeight,
-      },
-    },
+    state: 'patrol',
+    _visualState: null,
+    _lastStatusOptions: null,
+    rig,
   };
+
+  root.traverse((node) => {
+    if (node.isMesh) {
+      node.castShadow = false;
+      node.receiveShadow = false;
+    }
+  });
 
   return root;
 }
 
-export function updateEnemyVisualState(enemyRoot, state = 'patrol', flags = {}) {
-  const rig = enemyRoot?.userData?.rig;
-  if (!rig) return;
-  enemyRoot.userData.state = state;
+/**
+ * Dynamically enables or disables an enemy's localized ocular PointLight in place
+ * without resetting AI state or rebuilding the enemy rig.
+ */
+export function setEnemySensorLightEnabled(enemyGroup, enabled) {
+  const rig = enemyGroup?.userData?.rig;
+  if (!rig) return false;
+  const want = Boolean(enabled);
+  enemyGroup.userData.sensorLightEnabled = want;
+  const existing = rig.sensorLight;
 
-  const palette = rig.palette || ARCHETYPE_PALETTES[ENEMY_TYPES.WRAITH];
-  const incapacitated = Boolean(flags?.incapacitated || state === 'incapacitated');
-  const stunned = Boolean(flags?.stunned);
-  const slowed = Boolean(flags?.slowed);
-
-  let targetColor = palette.eyeIdle;
-  let eyeIntensity = 2.0;
-  let coreIntensity = 1.0;
-  let lightIntensity = 0.55;
-
-  if (incapacitated) {
-    targetColor = 0x3b2a2e;
-    eyeIntensity = 0.25;
-    coreIntensity = 0.15;
-    lightIntensity = 0.0;
-  } else if (stunned) {
-    targetColor = 0x72efdd;
-    eyeIntensity = 2.6;
-    coreIntensity = 1.9;
-    lightIntensity = 0.9;
-  } else if (state === 'attack') {
-    targetColor = 0xff1e2d;
-    eyeIntensity = 3.4;
-    coreIntensity = 2.4;
-    lightIntensity = 1.2;
-  } else if (state === 'chase') {
-    targetColor = palette.eyeChase;
-    eyeIntensity = 3.0;
-    coreIntensity = 2.0;
-    lightIntensity = 1.0;
-  } else if (state === 'investigate' || state === 'search') {
-    targetColor = palette.eyeAlert;
-    eyeIntensity = 2.4;
-    coreIntensity = 1.4;
-    lightIntensity = 0.75;
-  } else if (slowed) {
-    targetColor = 0x9d4edd;
-    eyeIntensity = 2.1;
-    coreIntensity = 1.3;
-    lightIntensity = 0.65;
+  if (!want) {
+    if (existing) {
+      if (existing.parent) {
+        existing.parent.remove(existing);
+      }
+      try {
+        existing.dispose?.();
+      } catch {
+        // Ignore teardown error on lost GL context.
+      }
+      rig.sensorLight = null;
+    }
+    return false;
   }
 
-  const syncEmissive = (mat, intensity, colorHex) => {
+  if (!existing && rig.headPivot) {
+    const preset = enemyGroup.userData.typePalette || ENEMY_VISUAL_PRESETS.wraith;
+    const lightCfg = enemyGroup.userData.lightConfig || {
+      intensity: 1.5,
+      distance: 7.5,
+    };
+    const light = new THREE.PointLight(
+      preset.sensorNormal,
+      lightCfg.intensity,
+      lightCfg.distance,
+      2
+    );
+    light.name = 'maze-enemy-sensor-light';
+    if (enemyGroup.userData.enemyType === 'wraith') {
+      light.position.set(0, 0.145, -0.24);
+    } else if (enemyGroup.userData.enemyType === 'phantom') {
+      light.position.set(0, 0.125, -0.22);
+    } else {
+      light.position.set(0, 0.145, -0.22);
+    }
+    rig.headPivot.add(light);
+    rig.sensorLight = light;
+
+    const prevState = enemyGroup.userData.state || 'patrol';
+    const prevFlags = enemyGroup.userData._lastStatusOptions || null;
+    enemyGroup.userData._visualState = null;
+    updateEnemyVisualState(enemyGroup, prevState, prevFlags);
+  }
+
+  return Boolean(rig.sensorLight);
+}
+
+function ensureWatchersEyeRevealGroup(enemyGroup) {
+  const rig = enemyGroup?.userData?.rig;
+  if (!rig) return null;
+  if (enemyGroup.userData.watchersEyeReveal) {
+    return enemyGroup.userData.watchersEyeReveal;
+  }
+
+  const parent = rig.scaleGroup || enemyGroup;
+  const group = new THREE.Group();
+  group.name = 'maze-enemy-watchers-eye-reveal';
+  group.visible = false;
+  group.userData = { isWatchersEyeReveal: true };
+
+  const hullGeo = getPooledGeometry(
+    'shared:watchersEyeHull',
+    () => new THREE.CapsuleGeometry(0.42, 1.05, 4, 10)
+  );
+  const hullMat = getPooledMaterial(
+    'shared:watchersEyeHullMat',
+    () =>
+      new THREE.MeshBasicMaterial({
+        color: 0xa855f7,
+        transparent: true,
+        opacity: 0.32,
+        depthTest: false,
+        depthWrite: false,
+        fog: false,
+      })
+  );
+  const hullMesh = new THREE.Mesh(hullGeo, hullMat);
+  hullMesh.name = 'watchers-eye-silhouette';
+  hullMesh.position.y = 1.05;
+  hullMesh.renderOrder = 60;
+  hullMesh.castShadow = false;
+  hullMesh.receiveShadow = false;
+  hullMesh.userData = { isWatchersEyeReveal: true };
+  group.add(hullMesh);
+
+  const wireGeo = getPooledGeometry('shared:watchersEyeWire', () => {
+    const cap = new THREE.CapsuleGeometry(0.45, 1.08, 4, 10);
+    const edges = new THREE.EdgesGeometry(cap, 22);
+    cap.dispose();
+    return edges;
+  });
+  const wireMat = getPooledMaterial(
+    'shared:watchersEyeWireMat',
+    () =>
+      new THREE.LineBasicMaterial({
+        color: 0xf0abfc,
+        transparent: true,
+        opacity: 0.92,
+        depthTest: false,
+        depthWrite: false,
+        fog: false,
+      })
+  );
+  const wireLines = new THREE.LineSegments(wireGeo, wireMat);
+  wireLines.name = 'watchers-eye-wire';
+  wireLines.position.y = 1.05;
+  wireLines.renderOrder = 61;
+  wireLines.userData = { isWatchersEyeReveal: true };
+  group.add(wireLines);
+
+  const ringGeo = getPooledGeometry(
+    'shared:watchersEyeRing',
+    () => new THREE.TorusGeometry(0.36, 0.032, 6, 20)
+  );
+  const ringMat = getPooledMaterial(
+    'shared:watchersEyeRingMat',
+    () =>
+      new THREE.MeshBasicMaterial({
+        color: 0xfde047,
+        transparent: true,
+        opacity: 0.9,
+        depthTest: false,
+        depthWrite: false,
+        fog: false,
+      })
+  );
+  const beaconRing = new THREE.Mesh(ringGeo, ringMat);
+  beaconRing.name = 'watchers-eye-beacon';
+  beaconRing.position.y = 2.38;
+  beaconRing.rotation.x = Math.PI / 2;
+  beaconRing.renderOrder = 62;
+  beaconRing.castShadow = false;
+  beaconRing.receiveShadow = false;
+  beaconRing.userData = { isWatchersEyeReveal: true };
+  group.add(beaconRing);
+
+  group.userData.hullMesh = hullMesh;
+  group.userData.beaconRing = beaconRing;
+
+  parent.add(group);
+  enemyGroup.userData.watchersEyeReveal = group;
+  return group;
+}
+
+/**
+ * Toggles the Watcher's Eye through-wall spectral silhouette & beacon on an enemy.
+ */
+export function setEnemyWatchersEyeReveal(enemyGroup, revealed, elapsedSec = 0) {
+  if (!enemyGroup?.userData?.rig) return false;
+  const want = Boolean(revealed);
+  enemyGroup.userData.watchersEyeRevealEnabled = want;
+  const existing = enemyGroup.userData.watchersEyeReveal;
+
+  if (!want) {
+    if (existing) {
+      existing.visible = false;
+    }
+    return false;
+  }
+
+  const revealGroup = existing || ensureWatchersEyeRevealGroup(enemyGroup);
+  if (!revealGroup) return false;
+
+  revealGroup.visible = true;
+  const t = Number.isFinite(elapsedSec) ? elapsedSec : 0;
+  const pulse = 1 + 0.12 * Math.sin(t * 5.4);
+  if (revealGroup.userData?.beaconRing) {
+    revealGroup.userData.beaconRing.scale.setScalar(pulse);
+    revealGroup.userData.beaconRing.rotation.z = t * 1.8;
+  }
+  if (revealGroup.userData?.hullMesh) {
+    const hullPulse = 1 + 0.03 * Math.sin(t * 4.2);
+    revealGroup.userData.hullMesh.scale.set(hullPulse, 1, hullPulse);
+  }
+  return true;
+}
+
+const _tmpSlowColor = new THREE.Color();
+const _tmpSlowEmissive = new THREE.Color();
+const _tmpTemporalFrostTint = new THREE.Color(0x67e8f9);
+
+/**
+ * Updates an enemy's ocular sensor color, illumination, and Revenant particle state
+ * based on AI alert and status effects.
+ */
+export function updateEnemyVisualState(enemyGroup, state = 'patrol', statusOptions = null) {
+  if (!enemyGroup?.userData?.rig) return;
+
+  const resolvedState = state || 'patrol';
+  enemyGroup.userData.state = resolvedState;
+  enemyGroup.userData._lastStatusOptions = statusOptions
+    ? { ...statusOptions }
+    : null;
+
+  const isIncapacitated =
+    Boolean(statusOptions?.incapacitated) || resolvedState === 'incapacitated';
+  const isStunned = !isIncapacitated && Boolean(statusOptions?.stunned);
+  const isSlowed =
+    Boolean(statusOptions?.slowed) && !isStunned && !isIncapacitated;
+  const presetSuffix = enemyGroup.userData.qualityPreset || '';
+  const cacheKey = `${
+    isIncapacitated
+      ? `${resolvedState}:incapacitated`
+      : isStunned
+        ? `${resolvedState}:stunned`
+        : isSlowed
+          ? `${resolvedState}:slowed`
+          : resolvedState
+  }:${presetSuffix}`;
+
+  if (enemyGroup.userData._visualState === cacheKey) {
+    return;
+  }
+
+  const rig = enemyGroup.userData.rig;
+  const { sensorMesh, sensorLight } = rig;
+  if (!sensorMesh) return;
+
+  const isWraith = enemyGroup.userData.enemyType === 'wraith';
+  const isPhantom = enemyGroup.userData.enemyType === 'phantom';
+  const isRevenant = enemyGroup.userData.enemyType === 'revenant';
+  const preset = enemyGroup.userData.typePalette || ENEMY_VISUAL_PRESETS.wraith;
+
+  let color;
+  let emissive;
+  let intensity;
+  let eyeEmissiveIntensity;
+  let deadEyeEmissiveIntensity;
+  let revenantEyeEmissiveIntensity;
+  let particleOpacity;
+
+  if (isIncapacitated) {
+    color = 0x5c3624;
+    emissive = 0x3b1d12;
+    intensity = 0.08;
+    eyeEmissiveIntensity = 0.14;
+    deadEyeEmissiveIntensity = 0.09;
+    revenantEyeEmissiveIntensity = 0.14;
+    particleOpacity = 0.2;
+  } else if (isStunned) {
+    color = 0x38bdf8;
+    emissive = 0x0284c7;
+    intensity = 0.25;
+    eyeEmissiveIntensity = 0.35;
+    deadEyeEmissiveIntensity = 0.2;
+    revenantEyeEmissiveIntensity = 0.35;
+    particleOpacity = 0.56;
+  } else {
+    switch (resolvedState) {
+      case 'attack':
+        color = 0xff0033;
+        emissive = 0xff0022;
+        intensity = 3.6;
+        eyeEmissiveIntensity = 2.1;
+        deadEyeEmissiveIntensity = 1.15;
+        revenantEyeEmissiveIntensity = 2.25;
+        particleOpacity = 0.94;
+        break;
+      case 'chase':
+        color = preset.sensorChase;
+        emissive = preset.sensorChase;
+        intensity = 2.4;
+        eyeEmissiveIntensity = 1.65;
+        deadEyeEmissiveIntensity = 0.85;
+        revenantEyeEmissiveIntensity = 1.75;
+        particleOpacity = 0.88;
+        break;
+      case 'investigate':
+      case 'search':
+        color = preset.sensorAlert;
+        emissive = preset.sensorAlert;
+        intensity = 1.7;
+        eyeEmissiveIntensity = 1.15;
+        deadEyeEmissiveIntensity = 0.55;
+        revenantEyeEmissiveIntensity = 1.25;
+        particleOpacity = 0.82;
+        break;
+      case 'patrol':
+      case 'idle':
+      default:
+        color = preset.sensorNormal;
+        emissive = preset.sensorNormal;
+        intensity = 1.1;
+        eyeEmissiveIntensity = 0.85;
+        deadEyeEmissiveIntensity = 0.32;
+        revenantEyeEmissiveIntensity = 0.85;
+        particleOpacity = 0.78;
+        break;
+    }
+  }
+
+  _tmpSlowColor.setHex(color);
+  _tmpSlowEmissive.setHex(emissive);
+  if (isSlowed) {
+    const slowTintMix = isPhantom ? 0.32 : 0.28;
+    _tmpSlowColor.lerp(_tmpTemporalFrostTint, slowTintMix);
+    _tmpSlowEmissive.lerp(_tmpTemporalFrostTint, slowTintMix);
+    intensity *= 0.78;
+    eyeEmissiveIntensity *= 0.76;
+    deadEyeEmissiveIntensity *= 0.74;
+    revenantEyeEmissiveIntensity *= 0.76;
+    particleOpacity *= 0.82;
+  }
+
+  const targetEyeIntensity = isWraith
+    ? eyeEmissiveIntensity
+    : isPhantom
+      ? deadEyeEmissiveIntensity
+      : isRevenant
+        ? revenantEyeEmissiveIntensity
+        : eyeEmissiveIntensity;
+
+  const syncSensorMat = (mat) => {
     if (!mat) return;
-    if (mat.color) mat.color.setHex(colorHex);
-    if (mat.emissive) mat.emissive.setHex(colorHex);
-    if ('emissiveIntensity' in mat) mat.emissiveIntensity = intensity;
+    if (mat.color) mat.color.copy(_tmpSlowColor);
+    if (mat.emissive) mat.emissive.copy(_tmpSlowEmissive);
+    if ('emissiveIntensity' in mat) {
+      mat.emissiveIntensity = targetEyeIntensity;
+    }
     const peer = mat.userData?.tierPeer;
     if (peer) {
-      if (peer.color) peer.color.setHex(colorHex);
-      if (peer.emissive) peer.emissive.setHex(colorHex);
-      if ('emissiveIntensity' in peer) peer.emissiveIntensity = intensity;
+      if (peer.color) peer.color.copy(_tmpSlowColor);
+      if (peer.emissive) peer.emissive.copy(_tmpSlowEmissive);
+      if ('emissiveIntensity' in peer) {
+        peer.emissiveIntensity = targetEyeIntensity;
+      }
     }
   };
 
-  syncEmissive(rig.eyeMat, eyeIntensity, targetColor);
-  syncEmissive(rig.coreMat, coreIntensity, incapacitated ? 0x261d20 : targetColor);
-  if (rig.particleMat?.color) {
-    rig.particleMat.color.setHex(targetColor);
-    rig.particleMat.opacity = incapacitated ? 0.18 : state === 'chase' || state === 'attack' ? 0.9 : 0.68;
+  syncSensorMat(sensorMesh.material);
+  rig.eyeMat = sensorMesh.material;
+
+  if (rig.particleMat && rig.particleMat.isPointsMaterial) {
+    rig.particleMat.opacity = particleOpacity;
   }
 
-  if (rig.sensorLight) {
-    rig.sensorLight.color.setHex(targetColor);
-    rig.sensorLight.intensity = enemyRoot.userData.sensorLightEnabled ? lightIntensity : 0;
-    rig.sensorLight.visible = Boolean(enemyRoot.userData.sensorLightEnabled && !incapacitated);
+  if (sensorLight) {
+    sensorLight.color.copy(_tmpSlowColor);
+    const activeLight = Boolean(enemyGroup.userData.sensorLightEnabled);
+    sensorLight.intensity = activeLight ? intensity : 0;
+    sensorLight.visible = Boolean(activeLight && !isIncapacitated);
   }
+
+  enemyGroup.userData._visualState = cacheKey;
 }
 
-export function setEnemyWatchersEyeReveal(enemyRoot, revealed, elapsedSec = 0) {
-  const rig = enemyRoot?.userData?.rig;
-  if (!rig) return false;
-  const active = Boolean(revealed);
-  enemyRoot.userData.watchersEyeRevealEnabled = active;
-
-  if (rig.revealRing) {
-    rig.revealRing.visible = active;
-    if (active) {
-      const pulse = 1.25 + Math.sin(elapsedSec * 4.2) * 0.14;
-      rig.revealRing.scale.setScalar(pulse);
-      if (rig.revealRingMat) {
-        rig.revealRingMat.opacity = 0.65 + Math.sin(elapsedSec * 5.0) * 0.2;
-      }
-    }
-  }
-  return active;
-}
-
-export function setEnemySensorLightEnabled(enemyRoot, enabled) {
-  const rig = enemyRoot?.userData?.rig;
-  if (!rig) return false;
-  const active = Boolean(enabled);
-  enemyRoot.userData.sensorLightEnabled = active;
-
-  if (active && !rig.sensorLight && rig.headPivot) {
-    const light = new THREE.PointLight(
-      rig.palette?.sensorColor || 0xff3048,
-      0.55,
-      4.4,
-      2
-    );
-    light.position.set(0, 0.14, -0.18);
-    rig.headPivot.add(light);
-    rig.sensorLight = light;
-  }
-
-  if (rig.sensorLight) {
-    rig.sensorLight.visible = Boolean(active && enemyRoot.userData.state !== 'incapacitated');
-    if (!active) {
-      rig.sensorLight.intensity = 0;
-    }
-  }
-  return active;
-}
-
+/**
+ * Dynamically updates materials (Lambert <-> Standard) and pooled LOD geometries
+ * when qualityPreset changes at runtime without rebuilding the enemy rig.
+ */
 export function setEnemyQualityPreset(enemyRoot, qualityPreset) {
   const rig = enemyRoot?.userData?.rig;
   if (!rig) return false;
   const nextPreset = normalizeQualityPreset(qualityPreset);
   if (enemyRoot.userData.qualityPreset === nextPreset) return false;
+
   enemyRoot.userData.qualityPreset = nextPreset;
   const useLambert = shouldUseLambertForPreset(nextPreset);
-  const changed = applyMaterialTierToObject3D(enemyRoot, useLambert);
-  updateEnemyVisualState(enemyRoot, enemyRoot.userData.state, {
-    incapacitated: enemyRoot.userData.state === 'incapacitated',
+  const matChanged = applyMaterialTierToObject3D(enemyRoot, useLambert);
+
+  const enemyType = enemyRoot.userData.enemyType || 'wraith';
+  let geoChanged = false;
+  enemyRoot.traverse((node) => {
+    const baseKey = node?.userData?.geoPoolKey;
+    if (!baseKey) return;
+    const nextGeo = getMeshGeometryForPreset(enemyType, baseKey, nextPreset);
+    if (nextGeo && node.geometry !== nextGeo) {
+      node.geometry = nextGeo;
+      geoChanged = true;
+    }
   });
-  return changed;
-}
 
-export function disposeEnemy(enemyRoot) {
-  if (!enemyRoot) return false;
-  const rig = enemyRoot.userData?.rig;
-
-  if (enemyRoot.parent && typeof enemyRoot.parent.remove === 'function') {
-    enemyRoot.parent.remove(enemyRoot);
+  if (rig.sensorMesh) {
+    rig.eyeMat = rig.sensorMesh.material;
   }
 
-  if (rig?.sensorLight) {
-    try {
+  enemyRoot.userData._visualState = null;
+  updateEnemyVisualState(
+    enemyRoot,
+    enemyRoot.userData.state || 'patrol',
+    enemyRoot.userData._lastStatusOptions || {
+      incapacitated: enemyRoot.userData.state === 'incapacitated',
+    }
+  );
+
+  return matChanged || geoChanged;
+}
+
+/**
+ * Safely disposes instance-owned geometries, materials, and lights owned by an enemy model
+ * without destroying shared pooled geometries, materials, or textures.
+ */
+export function disposeEnemy(enemyGroup) {
+  if (!enemyGroup) return false;
+
+  const disposedGeos = new Set();
+  const disposedMats = new Set();
+
+  enemyGroup.traverse((node) => {
+    if (
+      node.geometry &&
+      !isSharedResource(node.geometry) &&
+      !disposedGeos.has(node.geometry)
+    ) {
+      disposedGeos.add(node.geometry);
+      try {
+        node.geometry.dispose?.();
+      } catch {
+        // Guard against already-lost GL context.
+      }
+    }
+    if (node.material) {
+      const mats = Array.isArray(node.material) ? node.material : [node.material];
+      for (let i = 0; i < mats.length; i += 1) {
+        const m = mats[i];
+        if (m && !isSharedResource(m) && !disposedMats.has(m)) {
+          disposedMats.add(m);
+          disposeMaterialWithTierPeer(m);
+        }
+      }
+    }
+    if (typeof node.dispose === 'function' && node !== enemyGroup) {
+      try {
+        node.dispose();
+      } catch {
+        // Guard against already-lost GL context.
+      }
+    }
+  });
+
+  const rig = enemyGroup.userData?.rig;
+  if (rig) {
+    if (rig.sensorLight) {
       if (rig.sensorLight.parent) {
         rig.sensorLight.parent.remove(rig.sensorLight);
       }
-      rig.sensorLight.dispose?.();
-    } catch {
-      // Ignore GL teardown error.
+      rig.sensorLight = null;
     }
-    rig.sensorLight = null;
-  }
-
-  if (Array.isArray(rig?.materials)) {
-    for (let i = 0; i < rig.materials.length; i += 1) {
-      disposeMaterialWithTierPeer(rig.materials[i]);
+    if (rig.materials && typeof rig.materials === 'object') {
+      const matList = Array.isArray(rig.materials)
+        ? rig.materials
+        : Object.values(rig.materials);
+      for (let i = 0; i < matList.length; i += 1) {
+        const m = matList[i];
+        if (m && m.isMaterial && !isSharedResource(m) && !disposedMats.has(m)) {
+          disposedMats.add(m);
+          disposeMaterialWithTierPeer(m);
+        }
+      }
     }
-    rig.materials.length = 0;
   }
 
-  if (enemyRoot.userData?.highContrastOutline) {
-    const outline = enemyRoot.userData.highContrastOutline;
-    if (outline.parent) outline.parent.remove(outline);
-    enemyRoot.userData.highContrastOutline = null;
+  if (enemyGroup.userData) {
+    enemyGroup.userData.watchersEyeReveal = null;
+    enemyGroup.userData.highContrastOutline = null;
   }
 
-  enemyRoot.clear?.();
+  if (enemyGroup.parent && typeof enemyGroup.parent.remove === 'function') {
+    enemyGroup.parent.remove(enemyGroup);
+  }
+  enemyGroup.clear?.();
+
   return true;
 }
