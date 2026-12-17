@@ -235,7 +235,10 @@ export class EnemyManager {
         position: spec.position || null,
         yaw: spec.yaw,
         patrolRoute: spec.patrolRoute || null,
-        config: options?.config || null,
+        config:
+          spec.config || options?.config
+            ? { ...(options?.config || {}), ...(spec.config || {}) }
+            : null,
       });
       if (agent) {
         spawned.push(agent);

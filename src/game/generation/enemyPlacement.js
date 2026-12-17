@@ -13,6 +13,7 @@
  */
 
 import { createRng, shuffleWithRng } from '../../utils/rng';
+import { getNavigationClearanceRadius } from '../world/gridCollision';
 import { CELL_TYPES } from './mazeConfig';
 import { exploreReachableCells, findShortestPath } from './pathfinder';
 import { sortCandidatesByPreference } from './placementPreferences';
@@ -39,74 +40,71 @@ export const ENEMY_ARCHETYPES = Object.freeze({
   [ENEMY_TYPES.WRAITH]: Object.freeze({
     type: ENEMY_TYPES.WRAITH,
     label: 'Wraith',
-    patrolSpeed: 2.2,
-    investigateSpeed: 2.75,
-    chaseSpeed: 4.05,
-    turnSpeed: 6.2,
-    radius: 0.5,
-    visionRange: 10.5,
+    patrolSpeed: 2.5,
+    investigateSpeed: 3.5,
+    chaseSpeed: 5.15,
+    turnSpeed: 7.5,
+    radius: 0.55,
+    visionRange: 13.5,
     visionFov: Math.PI * 0.65,
     closeProximityRange: 1.65,
-    hearingWalkRange: 4.8,
-    hearingSprintRange: 9.2,
-    detectionDelay: 0.42,
-    idleDuration: 1.6,
-    searchDuration: 5.0,
-    loseSightDuration: 3.8,
-    attackRange: 1.85,
-    verticalAttackReach: 1.35,
+    hearingSprintRange: 11.0,
+    hearingWalkRange: 4.5,
+    detectionDelay: 0.32,
+    loseSightDuration: 2.35,
+    searchDuration: 3.2,
+    idleDuration: 1.8,
+    attackRange: 1.35,
+    attackDuration: 0.8,
+    attackHitDelay: 0.38,
+    attackCooldown: 1.75,
     attackDamage: 25,
-    attackDuration: 0.78,
-    attackHitDelay: 0.36,
-    attackCooldown: 1.35,
   }),
   [ENEMY_TYPES.PHANTOM]: Object.freeze({
     type: ENEMY_TYPES.PHANTOM,
     label: 'Phantom',
-    patrolSpeed: 2.55,
-    investigateSpeed: 3.15,
-    chaseSpeed: 4.55,
-    turnSpeed: 7.2,
-    radius: 0.48,
+    patrolSpeed: 2.85,
+    investigateSpeed: 4.2,
+    chaseSpeed: 4.75,
+    turnSpeed: 9.0,
+    radius: 0.5,
     visionRange: 12.5,
-    visionFov: Math.PI * 0.72,
-    closeProximityRange: 1.5,
-    hearingWalkRange: 5.5,
-    hearingSprintRange: 10.5,
-    detectionDelay: 0.28,
-    idleDuration: 1.2,
-    searchDuration: 6.5,
-    loseSightDuration: 4.5,
-    attackRange: 1.9,
-    verticalAttackReach: 1.4,
-    attackDamage: 22,
-    attackDuration: 0.72,
+    visionFov: Math.PI * 0.78,
+    closeProximityRange: 2.0,
+    hearingSprintRange: 15.5,
+    hearingWalkRange: 7.8,
+    detectionDelay: 0.24,
+    loseSightDuration: 2.0,
+    searchDuration: 4.8,
+    idleDuration: 1.4,
+    attackRange: 1.4,
+    attackDuration: 0.68,
     attackHitDelay: 0.32,
-    attackCooldown: 1.15,
+    attackCooldown: 1.45,
+    attackDamage: 20,
   }),
   [ENEMY_TYPES.REVENANT]: Object.freeze({
     type: ENEMY_TYPES.REVENANT,
     label: 'Revenant',
     patrolSpeed: 1.85,
-    investigateSpeed: 2.35,
+    investigateSpeed: 2.55,
     chaseSpeed: 3.65,
-    turnSpeed: 4.8,
+    turnSpeed: 5.0,
     radius: 0.64,
-    visionRange: 9.5,
-    visionFov: Math.PI * 0.58,
-    closeProximityRange: 2.2,
-    hearingWalkRange: 6.2,
-    hearingSprintRange: 11.5,
-    detectionDelay: 0.34,
-    idleDuration: 2.0,
-    searchDuration: 6.0,
-    loseSightDuration: 5.2,
-    attackRange: 2.15,
-    verticalAttackReach: 1.55,
-    attackDamage: 38,
-    attackDuration: 0.92,
-    attackHitDelay: 0.44,
-    attackCooldown: 1.7,
+    visionRange: 10.5,
+    visionFov: Math.PI * 0.55,
+    closeProximityRange: 1.5,
+    hearingSprintRange: 8.5,
+    hearingWalkRange: 3.5,
+    detectionDelay: 0.48,
+    loseSightDuration: 1.9,
+    searchDuration: 2.8,
+    idleDuration: 2.4,
+    attackRange: 2.05,
+    attackDuration: 1.05,
+    attackHitDelay: 0.58,
+    attackCooldown: 2.35,
+    attackDamage: 40,
   }),
 });
 
@@ -126,50 +124,115 @@ export function isValidEnemyType(type) {
   );
 }
 
-/**
- * Resolves level-scaled archetype configuration while preserving explicit overrides.
- */
-export function getEnemyArchetypeConfig(type, level = 1, overrideConfig = null) {
+export function getEnemyNavigationClearanceRadius(type = ENEMY_TYPES.WRAITH) {
   const normType = normalizeEnemyType(type);
-  const base = ENEMY_ARCHETYPES[normType] || ENEMY_ARCHETYPES[ENEMY_TYPES.WRAITH];
-  const safeLevel = Number.isFinite(level) ? Math.max(1, Math.floor(level)) : 1;
-  const levelTier = Math.min(20, safeLevel - 1);
+  const physicalRadius = ENEMY_ARCHETYPES[normType]?.radius ?? 0.55;
+  return getNavigationClearanceRadius(physicalRadius);
+}
 
-  const speedScale = 1 + Math.min(0.24, levelTier * 0.012);
-  const visionScale = 1 + Math.min(0.22, levelTier * 0.011);
-  const detectionScale = Math.max(0.68, 1 - levelTier * 0.014);
+/**
+ * Resolves Web-equivalent asymptotic level-scaled archetype configuration
+ * (`progress = (level - 1) / ((level - 1) + 25)`) while preserving explicit overrides.
+ */
+export function resolveEnemyAiConfigForLevel(
+  level = 1,
+  type = ENEMY_TYPES.WRAITH,
+  config = {}
+) {
+  const normLevel = Math.max(1, Math.floor(Number(level) || 1));
+  const normType = normalizeEnemyType(type);
+  const baseArchetype =
+    ENEMY_ARCHETYPES[normType] || ENEMY_ARCHETYPES[ENEMY_TYPES.WRAITH];
+  const rawConfig = config && typeof config === 'object' ? config : {};
 
-  const scaled = {
-    ...base,
-    patrolSpeed: Number((base.patrolSpeed * speedScale).toFixed(3)),
-    investigateSpeed: Number((base.investigateSpeed * speedScale).toFixed(3)),
-    chaseSpeed: Number((base.chaseSpeed * speedScale).toFixed(3)),
-    visionRange: Number((base.visionRange * visionScale).toFixed(2)),
-    detectionDelay: Number((base.detectionDelay * detectionScale).toFixed(3)),
+  const progress = (normLevel - 1) / (normLevel - 1 + 25);
+
+  const maxSpeedMult =
+    normType === ENEMY_TYPES.REVENANT
+      ? 1.2
+      : normType === ENEMY_TYPES.PHANTOM
+        ? 1.3
+        : 1.25;
+  const maxVisionMult = normType === ENEMY_TYPES.PHANTOM ? 1.28 : 1.22;
+  const maxHearingMult = normType === ENEMY_TYPES.PHANTOM ? 1.32 : 1.25;
+  const minDetectionDelayMult = 0.8;
+  const minAttackCooldownMult = 0.85;
+
+  const speedMult = 1.0 + (maxSpeedMult - 1.0) * progress;
+  const visionMult = 1.0 + (maxVisionMult - 1.0) * progress;
+  const hearingMult = 1.0 + (maxHearingMult - 1.0) * progress;
+  const detectionMult = 1.0 - (1.0 - minDetectionDelayMult) * progress;
+  const cooldownMult = 1.0 - (1.0 - minAttackCooldownMult) * progress;
+
+  const resolved = {
+    ...baseArchetype,
+    patrolSpeed: Number((baseArchetype.patrolSpeed * speedMult).toFixed(2)),
+    investigateSpeed: Number(
+      (baseArchetype.investigateSpeed * speedMult).toFixed(2)
+    ),
+    chaseSpeed: Number((baseArchetype.chaseSpeed * speedMult).toFixed(2)),
+    visionRange: Number((baseArchetype.visionRange * visionMult).toFixed(2)),
+    hearingSprintRange: Number(
+      (baseArchetype.hearingSprintRange * hearingMult).toFixed(2)
+    ),
+    hearingWalkRange: Number(
+      (baseArchetype.hearingWalkRange * hearingMult).toFixed(2)
+    ),
+    detectionDelay: Number(
+      (baseArchetype.detectionDelay * detectionMult).toFixed(3)
+    ),
+    attackCooldown: Number(
+      (baseArchetype.attackCooldown * cooldownMult).toFixed(3)
+    ),
+    searchDuration: Number(
+      (baseArchetype.searchDuration * (1.0 + 0.2 * progress)).toFixed(2)
+    ),
+    loseSightDuration: Number(
+      (baseArchetype.loseSightDuration * (1.0 + 0.15 * progress)).toFixed(2)
+    ),
   };
 
-  if (overrideConfig && typeof overrideConfig === 'object') {
-    const specific =
-      overrideConfig.archetypeOverrides?.[normType] ||
-      overrideConfig[normType] ||
-      null;
-    if (specific && typeof specific === 'object') {
-      Object.assign(scaled, specific);
+  for (const [key, value] of Object.entries(rawConfig)) {
+    if (
+      value !== undefined &&
+      key !== 'archetypeOverrides' &&
+      key !== ENEMY_TYPES.WRAITH &&
+      key !== ENEMY_TYPES.PHANTOM &&
+      key !== ENEMY_TYPES.REVENANT
+    ) {
+      resolved[key] = value;
     }
-    const directKeys = Object.keys(base);
-    for (let i = 0; i < directKeys.length; i += 1) {
-      const k = directKeys[i];
-      if (
-        k !== 'type' &&
-        k !== 'label' &&
-        Number.isFinite(overrideConfig[k])
-      ) {
-        scaled[k] = overrideConfig[k];
+  }
+
+  const specificOverride =
+    (rawConfig.archetypeOverrides?.[normType] &&
+    typeof rawConfig.archetypeOverrides[normType] === 'object'
+      ? rawConfig.archetypeOverrides[normType]
+      : null) ||
+    (rawConfig[normType] && typeof rawConfig[normType] === 'object'
+      ? rawConfig[normType]
+      : null);
+
+  if (specificOverride) {
+    for (const [key, value] of Object.entries(specificOverride)) {
+      if (value !== undefined) {
+        resolved[key] = value;
       }
     }
   }
 
-  return scaled;
+  return resolved;
+}
+
+/**
+ * Resolves level-scaled archetype configuration while preserving explicit overrides.
+ */
+export function getEnemyArchetypeConfig(
+  type = ENEMY_TYPES.WRAITH,
+  level = 1,
+  overrideConfig = {}
+) {
+  return resolveEnemyAiConfigForLevel(level, type, overrideConfig);
 }
 
 const ORTHOGONAL_STEPS = [

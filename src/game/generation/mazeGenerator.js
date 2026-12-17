@@ -1263,6 +1263,7 @@ export function generateMaze(options = {}) {
     enemySelection,
     enemyAllocation,
     enemyPlacementReport,
+    ...(enemyConfig ? { enemyConfig } : {}),
     enemies,
     ...(sandboxPayload
       ? {
