@@ -21,6 +21,8 @@ import { EnvironmentalFurnitureSfxController } from './EnvironmentalFurnitureSfx
 import { HidingSpotSfxController } from './HidingSpotSfxController';
 import { EnemySfxController } from './EnemySfxController';
 import { HorrorDirectorAudioController } from './HorrorDirectorAudioController';
+import { AdaptiveChaseMusicController } from './AdaptiveChaseMusicController';
+import { PlayerVocalController } from './PlayerVocalController';
 import { AudioEngineContext } from './useAudioEngine';
 
 const DEFAULT_SETTINGS = Object.freeze({
@@ -113,6 +115,8 @@ export function AudioEngineProvider({
   const hidingSfxRef = useRef(null);
   const enemySfxRef = useRef(null);
   const horrorDirectorAudioRef = useRef(null);
+  const adaptiveMusicRef = useRef(null);
+  const playerVocalRef = useRef(null);
   const subtitleListenersRef = useRef(new Set());
   const subtitleClearListenersRef = useRef(new Set());
   const subtitleSeqRef = useRef(0);
@@ -369,6 +373,47 @@ export function AudioEngineProvider({
     return horrorDirectorAudioRef.current;
   }, [emitAudioSubtitle]);
 
+  const getAdaptiveMusicController = useCallback(() => {
+    if (!adaptiveMusicRef.current) {
+      const musicCtrl = new AdaptiveChaseMusicController({
+        master: audioSettingsRef.current.master,
+        music: audioSettingsRef.current.music,
+        muted: audioSettingsRef.current.muted,
+      });
+      if (
+        isAppBackgroundedRef.current ||
+        (AppState.currentState || 'active') !== 'active'
+      ) {
+        musicCtrl.handleAppBackground();
+      }
+      adaptiveMusicRef.current = musicCtrl;
+    }
+    return adaptiveMusicRef.current;
+  }, []);
+
+  const getPlayerVocalController = useCallback(() => {
+    if (!playerVocalRef.current) {
+      const vocalCtrl = new PlayerVocalController(
+        {
+          master: audioSettingsRef.current.master,
+          effects: audioSettingsRef.current.effects,
+          muted: audioSettingsRef.current.muted,
+        },
+        {
+          onSubtitle: emitAudioSubtitle,
+        }
+      );
+      if (
+        isAppBackgroundedRef.current ||
+        (AppState.currentState || 'active') !== 'active'
+      ) {
+        vocalCtrl.handleAppBackground();
+      }
+      playerVocalRef.current = vocalCtrl;
+    }
+    return playerVocalRef.current;
+  }, [emitAudioSubtitle]);
+
   // React to SettingsContext audio changes (local hydration, cloud hydration, user edits, sign-out)
   useEffect(() => {
     if (!settingsContext?.audio) {
@@ -448,6 +493,20 @@ export function AudioEngineProvider({
         muted: nextMix.muted,
       });
     }
+    if (adaptiveMusicRef.current) {
+      adaptiveMusicRef.current.setVolumeSettings({
+        master: nextMix.master,
+        music: nextMix.music,
+        muted: nextMix.muted,
+      });
+    }
+    if (playerVocalRef.current) {
+      playerVocalRef.current.setVolumeSettings({
+        master: nextMix.master,
+        effects: nextMix.effects,
+        muted: nextMix.muted,
+      });
+    }
   }, [settingsContext?.audio]);
 
   // Android foreground/background AppState lifecycle management
@@ -466,6 +525,8 @@ export function AudioEngineProvider({
       hidingSfxRef.current?.handleAppBackground();
       enemySfxRef.current?.handleAppBackground();
       horrorDirectorAudioRef.current?.handleAppBackground();
+      adaptiveMusicRef.current?.handleAppBackground();
+      playerVocalRef.current?.handleAppBackground();
       if (isMountedRef.current) {
         setIsPauseAmbiencePlaying(false);
       }
@@ -483,6 +544,8 @@ export function AudioEngineProvider({
         hidingSfxRef.current?.handleAppBackground();
         enemySfxRef.current?.handleAppBackground();
         horrorDirectorAudioRef.current?.handleAppBackground();
+        adaptiveMusicRef.current?.handleAppBackground();
+        playerVocalRef.current?.handleAppBackground();
         if (isMountedRef.current) {
           setIsPauseAmbiencePlaying(false);
         }
@@ -497,6 +560,8 @@ export function AudioEngineProvider({
         hidingSfxRef.current?.handleAppForeground();
         enemySfxRef.current?.handleAppForeground();
         horrorDirectorAudioRef.current?.handleAppForeground();
+        adaptiveMusicRef.current?.handleAppForeground();
+        playerVocalRef.current?.handleAppForeground();
         if (isMountedRef.current) {
           setIsPauseAmbiencePlaying(
             Boolean(pauseControllerRef.current?.isRunning())
@@ -557,6 +622,14 @@ export function AudioEngineProvider({
       if (horrorDirectorAudioRef.current) {
         horrorDirectorAudioRef.current.dispose();
         horrorDirectorAudioRef.current = null;
+      }
+      if (adaptiveMusicRef.current) {
+        adaptiveMusicRef.current.dispose();
+        adaptiveMusicRef.current = null;
+      }
+      if (playerVocalRef.current) {
+        playerVocalRef.current.dispose();
+        playerVocalRef.current = null;
       }
     };
   }, []);
@@ -693,6 +766,20 @@ export function AudioEngineProvider({
           muted: nextMix.muted,
         });
       }
+      if (adaptiveMusicRef.current) {
+        adaptiveMusicRef.current.setVolumeSettings({
+          master: nextMix.master,
+          music: nextMix.music,
+          muted: nextMix.muted,
+        });
+      }
+      if (playerVocalRef.current) {
+        playerVocalRef.current.setVolumeSettings({
+          master: nextMix.master,
+          effects: nextMix.effects,
+          muted: nextMix.muted,
+        });
+      }
       setAudioSettings(nextMix);
 
       if (
@@ -816,6 +903,12 @@ export function AudioEngineProvider({
 
   const stepEnemyAudio = useCallback(
     (framePayload = {}) => {
+      if (
+        !enemySfxRef.current &&
+        (!Array.isArray(framePayload?.enemies) || framePayload.enemies.length === 0)
+      ) {
+        return;
+      }
       const sfxCtrl = getEnemySfxController();
       sfxCtrl.setVolumeSettings({
         master: audioSettingsRef.current.master,
@@ -906,6 +999,105 @@ export function AudioEngineProvider({
     horrorDirectorAudioRef.current.resetForMaze();
   }, []);
 
+  const stepAdaptiveMusic = useCallback(
+    (framePayload = {}) => {
+      const musicCtrl = getAdaptiveMusicController();
+      musicCtrl.setVolumeSettings({
+        master: audioSettingsRef.current.master,
+        music: audioSettingsRef.current.music,
+        muted: audioSettingsRef.current.muted,
+      });
+      return musicCtrl.stepFrame(framePayload);
+    },
+    [getAdaptiveMusicController]
+  );
+
+  const pauseAdaptiveMusic = useCallback(() => {
+    if (!adaptiveMusicRef.current) return;
+    adaptiveMusicRef.current.pause();
+  }, []);
+
+  const resumeAdaptiveMusic = useCallback(() => {
+    if (!adaptiveMusicRef.current) return;
+    adaptiveMusicRef.current.resume();
+  }, []);
+
+  const stopAdaptiveMusic = useCallback((options = {}) => {
+    if (!adaptiveMusicRef.current) return;
+    adaptiveMusicRef.current.stopAll(options);
+  }, []);
+
+  const resetAdaptiveMusic = useCallback(() => {
+    if (!adaptiveMusicRef.current) return;
+    adaptiveMusicRef.current.resetForMaze();
+  }, []);
+
+  const stepPlayerVocals = useCallback(
+    (framePayload = {}) => {
+      const vocalCtrl = getPlayerVocalController();
+      vocalCtrl.setVolumeSettings({
+        master: audioSettingsRef.current.master,
+        effects: audioSettingsRef.current.effects,
+        muted: audioSettingsRef.current.muted,
+      });
+      return vocalCtrl.stepFrame(framePayload);
+    },
+    [getPlayerVocalController]
+  );
+
+  const playPlayerDamageVocal = useCallback(
+    (options = {}) => {
+      const vocalCtrl = getPlayerVocalController();
+      vocalCtrl.setVolumeSettings({
+        master: audioSettingsRef.current.master,
+        effects: audioSettingsRef.current.effects,
+        muted: audioSettingsRef.current.muted,
+      });
+      return vocalCtrl.playDamageVocal(options);
+    },
+    [getPlayerVocalController]
+  );
+
+  const playPlayerDeathVocal = useCallback(() => {
+    const vocalCtrl = getPlayerVocalController();
+    vocalCtrl.setVolumeSettings({
+      master: audioSettingsRef.current.master,
+      effects: audioSettingsRef.current.effects,
+      muted: audioSettingsRef.current.muted,
+    });
+    return vocalCtrl.playDeathVocal();
+  }, [getPlayerVocalController]);
+
+  const pausePlayerVocals = useCallback((options = {}) => {
+    if (!playerVocalRef.current) return;
+    playerVocalRef.current.pause(options);
+  }, []);
+
+  const resumePlayerVocals = useCallback(() => {
+    if (!playerVocalRef.current) return;
+    playerVocalRef.current.resume();
+  }, []);
+
+  const stopPlayerVocals = useCallback((options = {}) => {
+    if (!playerVocalRef.current) return;
+    playerVocalRef.current.stopActive(options);
+  }, []);
+
+  const resetPlayerVocals = useCallback(() => {
+    if (!playerVocalRef.current) return;
+    playerVocalRef.current.resetForMaze();
+  }, []);
+
+  const onGameplayGameOver = useCallback(() => {
+    adaptiveMusicRef.current?.onGameOver();
+    playerVocalRef.current?.onGameOver();
+  }, []);
+
+  const onGameplayVictory = useCallback(() => {
+    adaptiveMusicRef.current?.onVictory();
+    playerVocalRef.current?.onVictory();
+  }, []);
+
   const subscribeSubtitles = useCallback((listener) => {
     if (typeof listener !== 'function') return () => {};
     subtitleListenersRef.current.add(listener);
@@ -963,6 +1155,20 @@ export function AudioEngineProvider({
       pauseHorrorDirectorAudio,
       resumeHorrorDirectorAudio,
       resetHorrorDirectorAudio,
+      stepAdaptiveMusic,
+      pauseAdaptiveMusic,
+      resumeAdaptiveMusic,
+      stopAdaptiveMusic,
+      resetAdaptiveMusic,
+      stepPlayerVocals,
+      playPlayerDamageVocal,
+      playPlayerDeathVocal,
+      pausePlayerVocals,
+      resumePlayerVocals,
+      stopPlayerVocals,
+      resetPlayerVocals,
+      onGameplayGameOver,
+      onGameplayVictory,
       emitAudioSubtitle,
       clearAudioSubtitles,
       subscribeSubtitles,
@@ -1001,6 +1207,20 @@ export function AudioEngineProvider({
       pauseHorrorDirectorAudio,
       resumeHorrorDirectorAudio,
       resetHorrorDirectorAudio,
+      stepAdaptiveMusic,
+      pauseAdaptiveMusic,
+      resumeAdaptiveMusic,
+      stopAdaptiveMusic,
+      resetAdaptiveMusic,
+      stepPlayerVocals,
+      playPlayerDamageVocal,
+      playPlayerDeathVocal,
+      pausePlayerVocals,
+      resumePlayerVocals,
+      stopPlayerVocals,
+      resetPlayerVocals,
+      onGameplayGameOver,
+      onGameplayVictory,
       emitAudioSubtitle,
       clearAudioSubtitles,
       subscribeSubtitles,

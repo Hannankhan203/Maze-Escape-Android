@@ -718,6 +718,12 @@ export class NativeSceneSession {
       enemies: null,
       attackHits: null,
       recoveredEnemies: null,
+      horrorTensionLevel: 0,
+      stamina: 100,
+      maxStamina: 100,
+      isExhausted: false,
+      playerMoved: false,
+      isSprinting: false,
     };
     this._fpWeaponPayloadScratch = {
       weaponState: WEAPON_STATES.EMPTY_HANDS,
@@ -7743,6 +7749,12 @@ export class NativeSceneSession {
     this.mazeController.update(dt, this._elapsedSec, mazeUpdateOpts);
 
     const enemyManager = this.enemyManager;
+    const mazeForAudio = this.mazeSceneData?.maze ?? null;
+    const playerWorldPosForAudio =
+      moveResult?.position ||
+      this.playerController?.getPosition?.(this._currPlayerPosScratch) ||
+      null;
+    let enemyResult = null;
     if (
       enemyManager &&
       !enemyManager.isDisposed &&
@@ -7750,11 +7762,8 @@ export class NativeSceneSession {
       !this._hasWon &&
       !sequenceProtected
     ) {
-      const maze = this.mazeSceneData?.maze ?? null;
-      const playerWorldPos =
-        moveResult?.position ||
-        this.playerController?.getPosition?.(this._currPlayerPosScratch) ||
-        null;
+      const maze = mazeForAudio;
+      const playerWorldPos = playerWorldPosForAudio;
       const playerGridCell =
         playerWorldPos && maze
           ? worldToGrid(
@@ -7789,7 +7798,7 @@ export class NativeSceneSession {
       runtimeOpts.reducedMotion = Boolean(this._renderConfig.reducedMotion);
       runtimeOpts.highContrast = Boolean(this._renderConfig.highContrast);
 
-      const enemyResult = enemyManager.update(dt, playerCtx, runtimeOpts);
+      enemyResult = enemyManager.update(dt, playerCtx, runtimeOpts);
       const compromisedSpots = enemyResult?.compromisedSpots;
       if (
         Array.isArray(compromisedSpots) &&
@@ -7849,31 +7858,41 @@ export class NativeSceneSession {
 
       this._syncIncapacitatedEnemiesToHud(false);
       this._enforceMidEntryRevenantThreatCancellation();
+    }
 
-      if (
-        this._onEnemyAudioFrame &&
-        !this._paused &&
-        !this._isGameOver &&
-        !this._hasWon
-      ) {
-        const frame = this._enemyAudioFrameScratch;
-        const lPos = frame.listenerPos;
-        if (playerWorldPos) {
-          lPos.x = playerWorldPos.x || 0;
-          lPos.y = playerWorldPos.y || 0;
-          lPos.z = playerWorldPos.z || 0;
-        }
-        frame.dt = dt;
-        frame.nowMs = nowMilliseconds();
-        frame.maze = maze;
-        frame.enemies = enemyManager.getEnemies?.() || null;
-        frame.attackHits = enemyResult?.attackHits || null;
-        frame.recoveredEnemies = enemyResult?.recoveredEnemies || null;
-        try {
-          this._onEnemyAudioFrame(frame);
-        } catch {
-          // Isolate enemy audio frame consumer errors from simulation loop.
-        }
+    if (
+      this._onEnemyAudioFrame &&
+      !this._paused &&
+      !this._isGameOver &&
+      !this._hasWon &&
+      !sequenceProtected
+    ) {
+      const frame = this._enemyAudioFrameScratch;
+      const lPos = frame.listenerPos;
+      if (playerWorldPosForAudio) {
+        lPos.x = playerWorldPosForAudio.x || 0;
+        lPos.y = playerWorldPosForAudio.y || 0;
+        lPos.z = playerWorldPosForAudio.z || 0;
+      }
+      frame.dt = dt;
+      frame.nowMs = nowMilliseconds();
+      frame.maze = mazeForAudio;
+      frame.enemies =
+        enemyManager && !enemyManager.isDisposed
+          ? enemyManager.getEnemies?.() || null
+          : null;
+      frame.attackHits = enemyResult?.attackHits || null;
+      frame.recoveredEnemies = enemyResult?.recoveredEnemies || null;
+      frame.horrorTensionLevel = this.horrorDirector?._tensionLevel ?? 0;
+      frame.stamina = this.playerController?.stamina ?? 100;
+      frame.maxStamina = this.playerController?.maxStamina ?? 100;
+      frame.isExhausted = Boolean(this.playerController?.isExhausted);
+      frame.playerMoved = Boolean(this._animatorMotionScratch?.moved);
+      frame.isSprinting = Boolean(this._animatorMotionScratch?.isSprinting);
+      try {
+        this._onEnemyAudioFrame(frame);
+      } catch {
+        // Isolate enemy audio frame consumer errors from simulation loop.
       }
     }
 
@@ -9237,6 +9256,12 @@ export class NativeSceneSession {
       this._enemyAudioFrameScratch.enemies = null;
       this._enemyAudioFrameScratch.attackHits = null;
       this._enemyAudioFrameScratch.recoveredEnemies = null;
+      this._enemyAudioFrameScratch.horrorTensionLevel = 0;
+      this._enemyAudioFrameScratch.stamina = 100;
+      this._enemyAudioFrameScratch.maxStamina = 100;
+      this._enemyAudioFrameScratch.isExhausted = false;
+      this._enemyAudioFrameScratch.playerMoved = false;
+      this._enemyAudioFrameScratch.isSprinting = false;
       this._enemyAudioFrameScratch = null;
     }
     this._flareEyePosScratch = null;

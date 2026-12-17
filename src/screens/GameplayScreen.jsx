@@ -517,6 +517,20 @@ export default function GameplayScreen({
     pauseHorrorDirectorAudio,
     resumeHorrorDirectorAudio,
     resetHorrorDirectorAudio,
+    stepAdaptiveMusic,
+    pauseAdaptiveMusic,
+    resumeAdaptiveMusic,
+    stopAdaptiveMusic,
+    resetAdaptiveMusic,
+    stepPlayerVocals,
+    playPlayerDamageVocal,
+    playPlayerDeathVocal,
+    pausePlayerVocals,
+    resumePlayerVocals,
+    stopPlayerVocals,
+    resetPlayerVocals,
+    onGameplayGameOver,
+    onGameplayVictory,
     emitAudioSubtitle,
     clearAudioSubtitles,
     subtitleFeed,
@@ -1771,6 +1785,8 @@ export default function GameplayScreen({
       stopElevatorCues?.({ immediate: true });
       resetEnemyAudio?.();
       resetHorrorDirectorAudio?.();
+      resetAdaptiveMusic?.();
+      resetPlayerVocals?.();
       clearAudioSubtitles?.('restart_reset');
       touchRouter.resetAll();
       resetAllControlInputs();
@@ -1864,8 +1880,10 @@ export default function GameplayScreen({
       clearNotifications,
       clearWeaponFeedback,
       resetAllControlInputs,
+      resetAdaptiveMusic,
       resetEnemyAudio,
       resetHorrorDirectorAudio,
+      resetPlayerVocals,
       stopElevatorCues,
       touchRouter,
     ]
@@ -2337,6 +2355,8 @@ export default function GameplayScreen({
       stopElevatorCues?.({ immediate: true });
       resetEnemyAudio?.();
       resetHorrorDirectorAudio?.();
+      resetAdaptiveMusic?.();
+      resetPlayerVocals?.();
       clearAudioSubtitles?.('restore_cloud_save');
       touchRouter.resetAll();
       resetAllControlInputs();
@@ -2428,8 +2448,10 @@ export default function GameplayScreen({
       clearWeaponFeedback,
       onExitSandboxMode,
       resetAllControlInputs,
+      resetAdaptiveMusic,
       resetEnemyAudio,
       resetHorrorDirectorAudio,
+      resetPlayerVocals,
       stopElevatorCues,
       touchRouter,
     ]
@@ -2535,6 +2557,8 @@ export default function GameplayScreen({
     stopElevatorCues?.({ immediate: true });
     stopEnemyAudio?.({ immediate: true });
     stopHorrorDirectorAudio?.({ immediate: true });
+    resetAdaptiveMusic?.();
+    resetPlayerVocals?.();
     clearAudioSubtitles?.('gameplay_exit');
     clearNotifications();
     touchRouter.resetAll();
@@ -2557,7 +2581,9 @@ export default function GameplayScreen({
     clearAudioSubtitles,
     clearNotifications,
     clearWeaponFeedback,
+    resetAdaptiveMusic,
     resetAllControlInputs,
+    resetPlayerVocals,
     stopElevatorCues,
     stopEnemyAudio,
     stopHorrorDirectorAudio,
@@ -2905,8 +2931,10 @@ export default function GameplayScreen({
       );
       if (paused) return;
       stepEnemyAudio?.(framePayload);
+      stepAdaptiveMusic?.(framePayload);
+      stepPlayerVocals?.(framePayload);
     },
-    [stepEnemyAudio]
+    [stepAdaptiveMusic, stepEnemyAudio, stepPlayerVocals]
   );
 
   const handleEnemyAudioEvent = useCallback(
@@ -2956,6 +2984,8 @@ export default function GameplayScreen({
     (cancelPayload) => {
       if (cancelPayload?.reason === 'reset') {
         resetHorrorDirectorAudio?.();
+        resetAdaptiveMusic?.();
+        resetPlayerVocals?.();
         return;
       }
       stopHorrorDirectorAudio?.({
@@ -2963,7 +2993,12 @@ export default function GameplayScreen({
         immediate: true,
       });
     },
-    [resetHorrorDirectorAudio, stopHorrorDirectorAudio]
+    [
+      resetAdaptiveMusic,
+      resetHorrorDirectorAudio,
+      resetPlayerVocals,
+      stopHorrorDirectorAudio,
+    ]
   );
 
   const handlePlayerDamage = useCallback(
@@ -2995,12 +3030,30 @@ export default function GameplayScreen({
           }
         } else {
           triggerRejectedHaptic(touchHapticsEnabled);
+          const isLethal = Boolean(
+            nextProgress.isGameOver ||
+              nextProgress.health <= 0 ||
+              payload.isGameOver
+          );
+          if (isLethal) {
+            playPlayerDeathVocal?.();
+            onGameplayGameOver?.();
+          } else {
+            playPlayerDamageVocal?.({
+              damageAmount: damage,
+              enemyId: payload.enemyId || null,
+              enemyType: payload.enemyType || null,
+            });
+          }
         }
       }
     },
     [
       flushPendingAbilityTick,
+      onGameplayGameOver,
       playCueWithSubtitle,
+      playPlayerDamageVocal,
+      playPlayerDeathVocal,
       pushToast,
       touchHapticsEnabled,
     ]
@@ -3118,11 +3171,15 @@ export default function GameplayScreen({
     setWeaponHud(buildInitialWeaponHud());
     stopEnemyAudio?.({ immediate: true });
     stopHorrorDirectorAudio?.({ immediate: true });
+    stopAdaptiveMusic?.({ immediate: true });
+    stopPlayerVocals?.({ immediate: true, preserveDeath: false });
   }, [
     clearWeaponFeedback,
     resetAllControlInputs,
+    stopAdaptiveMusic,
     stopEnemyAudio,
     stopHorrorDirectorAudio,
+    stopPlayerVocals,
     touchRouter,
   ]);
 
@@ -3136,6 +3193,8 @@ export default function GameplayScreen({
       stopElevatorCues?.({ immediate: true });
       stopEnemyAudio?.({ immediate: true });
       stopHorrorDirectorAudio?.({ immediate: true });
+      stopAdaptiveMusic?.({ immediate: true });
+      stopPlayerVocals?.({ immediate: true, preserveDeath: false });
       touchRouter.resetAll();
       resetAllControlInputs();
       clearWeaponFeedback();
@@ -3163,9 +3222,11 @@ export default function GameplayScreen({
       clearWeaponFeedback,
       onViewportError,
       resetAllControlInputs,
+      stopAdaptiveMusic,
       stopElevatorCues,
       stopEnemyAudio,
       stopHorrorDirectorAudio,
+      stopPlayerVocals,
       touchRouter,
     ]
   );
@@ -3428,16 +3489,43 @@ export default function GameplayScreen({
     if (isEnemyAudioPaused) {
       pauseEnemyAudio?.();
       pauseHorrorDirectorAudio?.();
+      if (hasWon) {
+        onGameplayVictory?.();
+      } else if (
+        isGameOver &&
+        !isPauseMenuOpen &&
+        !isExternalOverlayOpen &&
+        isAppActive
+      ) {
+        onGameplayGameOver?.();
+        pausePlayerVocals?.({ preserveDeath: true });
+      } else {
+        pauseAdaptiveMusic?.();
+        pausePlayerVocals?.({ preserveDeath: false });
+      }
     } else {
       resumeEnemyAudio?.();
       resumeHorrorDirectorAudio?.();
+      resumeAdaptiveMusic?.();
+      resumePlayerVocals?.();
     }
   }, [
+    hasWon,
+    isAppActive,
     isEnemyAudioPaused,
+    isExternalOverlayOpen,
+    isGameOver,
+    isPauseMenuOpen,
+    onGameplayGameOver,
+    onGameplayVictory,
+    pauseAdaptiveMusic,
     pauseEnemyAudio,
     pauseHorrorDirectorAudio,
+    pausePlayerVocals,
+    resumeAdaptiveMusic,
     resumeEnemyAudio,
     resumeHorrorDirectorAudio,
+    resumePlayerVocals,
   ]);
 
   // Synchronize Pause Menu ambience and retry pending cloud settings sync on Pause open.
@@ -3542,6 +3630,8 @@ export default function GameplayScreen({
       stopElevatorCues?.({ immediate: true });
       stopEnemyAudio?.({ immediate: true });
       stopHorrorDirectorAudio?.({ immediate: true });
+      resetAdaptiveMusic?.();
+      resetPlayerVocals?.();
       clearAudioSubtitles?.('unmount');
       clearNotifications();
       touchRouter.resetAll();
@@ -3554,7 +3644,9 @@ export default function GameplayScreen({
       clearAudioSubtitles,
       clearLevelTransitionTimers,
       clearNotifications,
+      resetAdaptiveMusic,
       resetAllControlInputs,
+      resetPlayerVocals,
       stopElevatorCues,
       stopEnemyAudio,
       stopHorrorDirectorAudio,
