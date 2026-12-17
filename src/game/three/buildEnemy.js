@@ -417,6 +417,126 @@ function ensureRevenantPooledGeometries(qualityPreset) {
   return { suffix, particleSuffix };
 }
 
+const REVENANT_VORTEX_CLOUD_MIN_Y = 0.12;
+const REVENANT_VORTEX_CLOUD_SPAN_Y = 1.96;
+const REVENANT_VORTEX_TWO_PI = Math.PI * 2;
+
+function createRevenantVortexGeometry(templateGeo, qualityPreset) {
+  if (!templateGeo) return null;
+  const srcPosAttr = templateGeo.getAttribute('position');
+  const srcColAttr = templateGeo.getAttribute('color');
+  const srcPhaseAttr = templateGeo.getAttribute('aPhase');
+  if (!srcPosAttr || !srcColAttr || !srcPhaseAttr) {
+    return templateGeo;
+  }
+
+  const positions = new Float32Array(srcPosAttr.array);
+  const colors = new Float32Array(srcColAttr.array);
+  const posAttr = new THREE.BufferAttribute(positions, 3);
+  const colAttr = new THREE.BufferAttribute(colors, 3);
+  if (typeof posAttr.setUsage === 'function') {
+    posAttr.setUsage(THREE.DynamicDrawUsage);
+  }
+  if (typeof colAttr.setUsage === 'function') {
+    colAttr.setUsage(THREE.DynamicDrawUsage);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', posAttr);
+  geo.setAttribute('color', colAttr);
+  geo.boundingBox = new THREE.Box3(
+    new THREE.Vector3(-0.9, 0.05, -0.9),
+    new THREE.Vector3(0.9, 2.2, 0.9)
+  );
+  geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 1.12, 0), 1.4);
+  geo.userData = {
+    isRevenantVortexBuffer: true,
+    vortexTier: normalizeQualityPreset(qualityPreset),
+    vortexDirty: true,
+    vortexSource: {
+      count: srcPhaseAttr.count,
+      basePos: srcPosAttr.array,
+      baseCol: srcColAttr.array,
+      phases: srcPhaseAttr.array,
+    },
+  };
+  return geo;
+}
+
+export function resetRevenantVortexGeometry(vortexGeo) {
+  const src = vortexGeo?.userData?.vortexSource;
+  if (!src) return false;
+  const posAttr = vortexGeo.getAttribute('position');
+  const colAttr = vortexGeo.getAttribute('color');
+  if (posAttr?.array && src.basePos && posAttr.array.length === src.basePos.length) {
+    posAttr.array.set(src.basePos);
+    posAttr.needsUpdate = true;
+  }
+  if (colAttr?.array && src.baseCol && colAttr.array.length === src.baseCol.length) {
+    colAttr.array.set(src.baseCol);
+    colAttr.needsUpdate = true;
+  }
+  vortexGeo.userData.vortexDirty = true;
+  return true;
+}
+
+export function updateRevenantVortexGeometry(
+  vortexGeo,
+  spectralTime = 0,
+  alertBoost = 0,
+  motionScale = 1.0
+) {
+  const src = vortexGeo?.userData?.vortexSource;
+  if (!src) return false;
+  const posAttr = vortexGeo.getAttribute('position');
+  const colAttr = vortexGeo.getAttribute('color');
+  if (!posAttr?.array || !colAttr?.array) return false;
+
+  const posArr = posAttr.array;
+  const colArr = colAttr.array;
+  const { basePos, baseCol, phases, count } = src;
+
+  const safeBoost = alertBoost < 0 ? 0 : alertBoost > 1 ? 1 : alertBoost;
+  const safeMotion = motionScale < 0 ? 0 : motionScale;
+  const speedMotion = safeMotion > 0.2 ? safeMotion : 0.2;
+  const moteSpeed = (0.18 + safeBoost * 0.14) * speedMotion;
+  const timeOffset = spectralTime * moteSpeed;
+  const swirlRadius = (0.045 + 0.032 * safeBoost) * safeMotion;
+  const fadeGain = 0.88 + 0.28 * safeBoost;
+
+  for (let i = 0; i < count; i += 1) {
+    const phase = phases[i];
+    const rawLife = phase + timeOffset;
+    const moteLife = rawLife - Math.floor(rawLife);
+    const i3 = i * 3;
+
+    const rawRelY = (basePos[i3 + 1] - REVENANT_VORTEX_CLOUD_MIN_Y) + moteLife * REVENANT_VORTEX_CLOUD_SPAN_Y;
+    const wrappedRelY =
+      rawRelY - Math.floor(rawRelY / REVENANT_VORTEX_CLOUD_SPAN_Y) * REVENANT_VORTEX_CLOUD_SPAN_Y;
+    const targetY = wrappedRelY + REVENANT_VORTEX_CLOUD_MIN_Y;
+
+    const swirlAngle = (moteLife + phase) * REVENANT_VORTEX_TWO_PI;
+    const moteFade = Math.sin(moteLife * Math.PI);
+    const brightness = moteFade * fadeGain;
+
+    posArr[i3] = basePos[i3] + Math.cos(swirlAngle) * swirlRadius;
+    posArr[i3 + 1] = targetY;
+    posArr[i3 + 2] = basePos[i3 + 2] + Math.sin(swirlAngle) * swirlRadius;
+
+    const r = baseCol[i3] * brightness;
+    const g = baseCol[i3 + 1] * brightness;
+    const b = baseCol[i3 + 2] * brightness;
+    colArr[i3] = r > 1 ? 1 : r;
+    colArr[i3 + 1] = g > 1 ? 1 : g;
+    colArr[i3 + 2] = b > 1 ? 1 : b;
+  }
+
+  posAttr.needsUpdate = true;
+  colAttr.needsUpdate = true;
+  vortexGeo.userData.vortexDirty = false;
+  return true;
+}
+
 function getMeshGeometryForPreset(enemyType, baseKey, qualityPreset) {
   const normalizedPreset = normalizeQualityPreset(qualityPreset);
   const detail = getDetailLevelForPreset(normalizedPreset);
@@ -1111,8 +1231,10 @@ function buildRevenantRig(
   const forearmGeo = enemyGeoPool.get(`revenant:forearm${suffix}`);
   const shoulderRagGeo = enemyGeoPool.get(`revenant:shoulderRag${suffix}`);
   const legShadowGeo = enemyGeoPool.get(`revenant:legShadow${suffix}`);
-  const particlesInnerGeo = enemyGeoPool.get(`revenant:particlesInner${particleSuffix}`);
-  const particlesOuterGeo = enemyGeoPool.get(`revenant:particlesOuter${particleSuffix}`);
+  const particlesInnerTemplate = enemyGeoPool.get(`revenant:particlesInner${particleSuffix}`);
+  const particlesOuterTemplate = enemyGeoPool.get(`revenant:particlesOuter${particleSuffix}`);
+  const particlesInnerGeo = createRevenantVortexGeometry(particlesInnerTemplate, qualityPreset);
+  const particlesOuterGeo = createRevenantVortexGeometry(particlesOuterTemplate, qualityPreset);
 
   const upperBodyPivot = new THREE.Group();
   upperBodyPivot.name = 'maze-enemy-upper-body';
@@ -1279,12 +1401,14 @@ function buildRevenantRig(
   particleInner.name = 'maze-enemy-revenant-particles-inner';
   particleInner.renderOrder = 3;
   particleInner.userData.geoPoolKey = 'revenant:particlesInner';
+  particleInner.userData.vortexTier = normalizeQualityPreset(qualityPreset);
   rigScaleGroup.add(particleInner);
 
   const particleOuter = new THREE.Points(particlesOuterGeo, mats.hardware);
   particleOuter.name = 'maze-enemy-revenant-particles-outer';
   particleOuter.renderOrder = 3;
   particleOuter.userData.geoPoolKey = 'revenant:particlesOuter';
+  particleOuter.userData.vortexTier = normalizeQualityPreset(qualityPreset);
   rigScaleGroup.add(particleOuter);
 
   return {
@@ -1837,6 +1961,30 @@ export function setEnemyQualityPreset(enemyRoot, qualityPreset) {
   enemyRoot.traverse((node) => {
     const baseKey = node?.userData?.geoPoolKey;
     if (!baseKey) return;
+    if (
+      baseKey === 'revenant:particlesInner' ||
+      baseKey === 'revenant:particlesOuter'
+    ) {
+      if (node.userData.vortexTier === nextPreset) return;
+      const nextTemplate = getMeshGeometryForPreset(enemyType, baseKey, nextPreset);
+      if (nextTemplate) {
+        const prevGeo = node.geometry;
+        const nextVortexGeo = createRevenantVortexGeometry(nextTemplate, nextPreset);
+        if (nextVortexGeo && prevGeo !== nextVortexGeo) {
+          node.geometry = nextVortexGeo;
+          node.userData.vortexTier = nextPreset;
+          geoChanged = true;
+          if (prevGeo && !isSharedResource(prevGeo)) {
+            try {
+              prevGeo.dispose?.();
+            } catch {
+              // Guard against already-lost GL context.
+            }
+          }
+        }
+      }
+      return;
+    }
     const nextGeo = getMeshGeometryForPreset(enemyType, baseKey, nextPreset);
     if (nextGeo && node.geometry !== nextGeo) {
       node.geometry = nextGeo;

@@ -30,10 +30,12 @@ import { CELL_SIZE, gridToWorld, worldToGrid } from '../world/worldCoords.js';
 import {
   buildEnemy,
   disposeEnemy,
+  resetRevenantVortexGeometry,
   setEnemyQualityPreset,
   setEnemySensorLightEnabled,
   setEnemyWatchersEyeReveal,
   updateEnemyVisualState,
+  updateRevenantVortexGeometry,
 } from './buildEnemy.js';
 import { syncEnemyHighContrast } from './highContrastOutlines.js';
 
@@ -1246,6 +1248,8 @@ export class EnemyAgent {
     this.hoverPhase = Math.random() * Math.PI * 2;
     this._spectralTime = 0;
     this._alertBoost = 0;
+    this._lastStepMoveDist = 0;
+    this._lastStepPlannedDist = 0;
     this._skipFarVisualArticulation = false;
     this._hasLiveUpdate = false;
 
@@ -1264,6 +1268,9 @@ export class EnemyAgent {
       syncEnemyHighContrast(this.mesh, true);
     }
     this._applyRuntimeVisualSettings();
+    if (this.type === ENEMY_TYPES.REVENANT) {
+      this._updateRevenantSpectralEffects(false, false, 0, 1.0, false);
+    }
     updateEnemyVisualState(this.mesh, this.state, {
       incapacitated: false,
       stunned: false,
@@ -1536,15 +1543,17 @@ export class EnemyAgent {
     const rig = this.mesh?.userData?.rig;
     if (!rig) return;
     const hipY = rig.restPose?.hipHeight ?? 1.0;
+    const rest =
+      ARCHETYPE_REST_ATTACK_POSES[this.type] || ARCHETYPE_REST_ATTACK_POSES[ENEMY_TYPES.WRAITH];
     if (this.mesh) {
       this.mesh.position.set(this.worldPos.x, 0, this.worldPos.z);
     }
     if (rig.upperBodyPivot) {
       rig.upperBodyPivot.position.y = hipY;
-      rig.upperBodyPivot.rotation.set(0, 0, 0);
+      rig.upperBodyPivot.rotation.set(rest.uRx, rest.uRy, rest.uRz);
     }
     if (rig.lowerRobePivot) {
-      rig.lowerRobePivot.rotation.set(0, 0, 0);
+      rig.lowerRobePivot.rotation.set(rest.lowerRobeRx, 0, rest.lowerRobeRz);
       rig.lowerRobePivot.scale.set(1, 1, 1);
     }
     if (rig.shroudPivot) {
@@ -1552,23 +1561,35 @@ export class EnemyAgent {
       rig.shroudPivot.scale.set(1, 1, 1);
     }
     if (rig.leftLegPivot) {
-      rig.leftLegPivot.position.y = hipY;
-      rig.leftLegPivot.rotation.set(0, 0, 0);
+      if (this.type === ENEMY_TYPES.PHANTOM) {
+        rig.leftLegPivot.position.y = hipY;
+      } else if (this.type === ENEMY_TYPES.WRAITH) {
+        rig.leftLegPivot.position.y = 0.02;
+      } else {
+        rig.leftLegPivot.position.y = 0;
+      }
+      rig.leftLegPivot.rotation.set(rest.lLegRx, 0, rest.lLegRz);
     }
     if (rig.rightLegPivot) {
-      rig.rightLegPivot.position.y = hipY;
-      rig.rightLegPivot.rotation.set(0, 0, 0);
+      if (this.type === ENEMY_TYPES.PHANTOM) {
+        rig.rightLegPivot.position.y = hipY;
+      } else if (this.type === ENEMY_TYPES.WRAITH) {
+        rig.rightLegPivot.position.y = 0.02;
+      } else {
+        rig.rightLegPivot.position.y = 0;
+      }
+      rig.rightLegPivot.rotation.set(rest.rLegRx, 0, rest.rLegRz);
     }
-    if (rig.leftKneePivot) rig.leftKneePivot.rotation.set(0, 0, 0);
-    if (rig.rightKneePivot) rig.rightKneePivot.rotation.set(0, 0, 0);
-    if (rig.leftArmPivot) rig.leftArmPivot.rotation.set(0, 0, 0);
-    if (rig.rightArmPivot) rig.rightArmPivot.rotation.set(0, 0, 0);
-    if (rig.leftElbowPivot) rig.leftElbowPivot.rotation.set(0, 0, 0);
-    if (rig.rightElbowPivot) rig.rightElbowPivot.rotation.set(0, 0, 0);
-    if (rig.leftWristPivot) rig.leftWristPivot.rotation.set(0, 0, 0);
-    if (rig.rightWristPivot) rig.rightWristPivot.rotation.set(0, 0, 0);
-    if (rig.neckPivot) rig.neckPivot.rotation.set(0, 0, 0);
-    if (rig.headPivot) rig.headPivot.rotation.set(0, 0, 0);
+    if (rig.leftKneePivot) rig.leftKneePivot.rotation.set(Math.min(0, rest.lKneeRx), 0, 0);
+    if (rig.rightKneePivot) rig.rightKneePivot.rotation.set(Math.min(0, rest.rKneeRx), 0, 0);
+    if (rig.leftArmPivot) rig.leftArmPivot.rotation.set(rest.lArmRx, rest.lArmRy, rest.lArmRz);
+    if (rig.rightArmPivot) rig.rightArmPivot.rotation.set(rest.rArmRx, rest.rArmRy, rest.rArmRz);
+    if (rig.leftElbowPivot) rig.leftElbowPivot.rotation.set(rest.lElbRx, rest.lElbRy, rest.lElbRz);
+    if (rig.rightElbowPivot) rig.rightElbowPivot.rotation.set(rest.rElbRx, rest.rElbRy, rest.rElbRz);
+    if (rig.leftWristPivot) rig.leftWristPivot.rotation.set(rest.lWrRx, rest.lWrRy, rest.lWrRz);
+    if (rig.rightWristPivot) rig.rightWristPivot.rotation.set(rest.rWrRx, rest.rWrRy, rest.rWrRz);
+    if (rig.neckPivot) rig.neckPivot.rotation.set(rest.nRx, rest.nRy, rest.nRz);
+    if (rig.headPivot) rig.headPivot.rotation.set(rest.hRx, rest.hRy, rest.hRz);
   }
 
   applyIncapacitation(durationSec = null, options = {}) {
@@ -1596,6 +1617,7 @@ export class EnemyAgent {
     this.isStunned = false;
     this.stunTimer = 0;
     this._preStunState = null;
+    this._alertBoost = 0;
     this.attackTimer = 0;
     this.hasDealtDamageInAttack = false;
     this._activeAttackVariation = null;
@@ -1859,6 +1881,9 @@ export class EnemyAgent {
     if (rig.rightKneePivot) {
       rig.rightKneePivot.rotation.x = Math.min(0, blendTrack(sp.rKneeRx ?? 0, -0.75, -0.22, -0.9, rest.rKneeRx));
     }
+    if (rig.particleUniforms) {
+      rig.particleUniforms.uAlertBoost.value = 0;
+    }
   }
 
   resetAttackState() {
@@ -1882,6 +1907,8 @@ export class EnemyAgent {
     this._avoidanceBlockedTimer = 0;
     this._hadChaseSightLastFrame = false;
     this.isMovingThisFrame = false;
+    this._lastStepMoveDist = 0;
+    this._lastStepPlannedDist = 0;
     this._postAttackThreatTimer = 0;
     this._postExitThreatTimer = 0;
     this._lastHeardWorldPos = null;
@@ -1900,13 +1927,23 @@ export class EnemyAgent {
     if (rig?.particleInner) {
       rig.particleInner.rotation.set(0, 0, 0);
       rig.particleInner.position.set(0, 0, 0);
+      resetRevenantVortexGeometry(rig.particleInner.geometry);
     }
     if (rig?.particleOuter) {
       rig.particleOuter.rotation.set(0, 0, 0);
       rig.particleOuter.position.set(0, 0, 0);
+      resetRevenantVortexGeometry(rig.particleOuter.geometry);
+    }
+    if (rig?.particleUniforms) {
+      rig.particleUniforms.uTime.value = 0;
+      rig.particleUniforms.uAlertBoost.value = 0;
+      rig.particleUniforms.uMotionScale.value = this._reducedMotion ? 0.3 : 1.0;
     }
     this._restoreRigRestHeightAndStance();
     this._applyRuntimeVisualSettings();
+    if (this.type === ENEMY_TYPES.REVENANT) {
+      this._updateRevenantSpectralEffects(false, false, 0, 1.0, false);
+    }
     if (this.mesh) {
       updateEnemyVisualState(this.mesh, this.state, {
         incapacitated: false,
@@ -3225,6 +3262,8 @@ export class EnemyAgent {
 
   _moveAlongPath(speed, delta, options = {}) {
     this.isMovingThisFrame = false;
+    this._lastStepMoveDist = 0;
+    this._lastStepPlannedDist = 0;
     if (
       !this.maze ||
       this.currentPathWaypoints.length === 0 ||
@@ -3444,7 +3483,11 @@ export class EnemyAgent {
     const moveDz = col.z - this.worldPos.z;
     this.worldPos.x = col.x;
     this.worldPos.z = col.z;
-    this.isMovingThisFrame = actualMoveDist > 1e-4;
+    const minActiveMove = Math.min(1e-4, stepDist * 0.1);
+    const moved = actualMoveDist > minActiveMove && stepDist > 1e-6;
+    this.isMovingThisFrame = moved;
+    this._lastStepMoveDist = moved ? actualMoveDist : 0;
+    this._lastStepPlannedDist = stepDist;
 
     if (options?.faceTargetPos) {
       this._rotateTowardWorldPos(
@@ -3469,7 +3512,7 @@ export class EnemyAgent {
       this.mesh.rotation.y = this.yaw;
     }
 
-    return { arrived: false, moved: this.isMovingThisFrame };
+    return { arrived: false, moved };
   }
 
   _pickPatrolDestination() {
@@ -3491,115 +3534,902 @@ export class EnemyAgent {
     return wp;
   }
 
-  _updateRevenantSpectralEffects(isChaseState, isAlertState, delta, timeScale) {
-    const motionScale = this._reducedMotion ? 0.3 : 1.0;
-    const alertBoostTarget = isChaseState ? 1.0 : isAlertState ? 0.5 : 0.0;
-    this._alertBoost += (alertBoostTarget - this._alertBoost) * (1 - Math.exp(-6 * delta));
-    this._spectralTime = (this._spectralTime + delta * timeScale * motionScale) % 1000;
-
+  _updateRevenantSpectralEffects(
+    isChase = false,
+    isAlert = false,
+    delta = 0,
+    attackTimeScale = 1.0,
+    isStunned = false
+  ) {
     const rig = this.mesh?.userData?.rig;
     if (!rig) return;
+
+    const motionScale = this._reducedMotion ? 0.3 : 1.0;
+    const timeScale = Number.isFinite(attackTimeScale) ? Math.max(0, attackTimeScale) : 1.0;
+    if (delta > 0) {
+      this._spectralTime = (this._spectralTime + delta * timeScale * motionScale) % 1000;
+    }
+
+    const targetAlertBoost = isStunned
+      ? isChase
+        ? 0.35
+        : isAlert
+          ? 0.2
+          : 0.0
+      : isChase
+        ? 1.0
+        : isAlert
+          ? 0.45
+          : 0.0;
+    if (delta > 0) {
+      const rate = targetAlertBoost > this._alertBoost ? 8.5 : 3.2;
+      const alpha = 1 - Math.exp(-rate * delta);
+      this._alertBoost += (targetAlertBoost - this._alertBoost) * alpha;
+    } else if (this._alertBoost === 0 && targetAlertBoost > 0 && !this._hasLiveUpdate) {
+      this._alertBoost = targetAlertBoost;
+    }
+    const boost = Math.max(0, Math.min(1, this._alertBoost));
+
+    const amp = (0.042 + boost * 0.033) * motionScale;
+    const shroudSwingAmp = (0.045 + boost * 0.025) * motionScale;
+    const innerRotSpeed = 1.35 + boost * 0.7;
+    const innerBobAmp = (0.045 + boost * 0.025) * motionScale;
+    const outerRotSpeed = 0.72 + boost * 0.43;
+    const outerBobAmp = (0.05 + boost * 0.02) * motionScale;
+    const wavePhase = this._spectralTime * 2.1;
+
+    if (rig.shroudPivot) {
+      const sx = 1 + Math.sin(wavePhase * 2.15) * amp;
+      const sy = 1 + Math.cos(wavePhase * 1.55) * (amp * 0.6);
+      const sz = 1 - Math.sin(wavePhase * 2.15) * amp;
+      rig.shroudPivot.scale.set(sx, sy, sz);
+      rig.shroudPivot.rotation.z = Math.sin(wavePhase * 1.35) * shroudSwingAmp;
+    }
+
     if (rig.particleUniforms) {
       rig.particleUniforms.uTime.value = this._spectralTime;
-      rig.particleUniforms.uAlertBoost.value = this._alertBoost;
       rig.particleUniforms.uMotionScale.value = motionScale;
+      rig.particleUniforms.uAlertBoost.value = boost;
     }
-    if (!this._particlesEnabled) return;
-    const spinRate = 0.8 + this._alertBoost * 1.4;
+
+    const showParticles = Boolean(this._particlesEnabled && !this.isIncapacitated());
+
     if (rig.particleInner) {
-      rig.particleInner.rotation.y += delta * timeScale * spinRate * motionScale;
-      rig.particleInner.position.y = Math.sin(this._spectralTime * 2.1) * 0.05 * motionScale;
+      rig.particleInner.visible = showParticles;
+      if (showParticles) {
+        if (delta > 0) {
+          rig.particleInner.rotation.y =
+            (rig.particleInner.rotation.y +
+              delta * timeScale * 2.1 * innerRotSpeed * motionScale) %
+            (Math.PI * 2);
+        }
+        rig.particleInner.position.y = Math.sin(wavePhase * 1.75) * innerBobAmp;
+        if (delta > 0 || rig.particleInner.geometry?.userData?.vortexDirty) {
+          updateRevenantVortexGeometry(
+            rig.particleInner.geometry,
+            this._spectralTime,
+            boost,
+            motionScale
+          );
+        }
+      }
     }
+
     if (rig.particleOuter) {
-      rig.particleOuter.rotation.y -= delta * timeScale * spinRate * 0.72 * motionScale;
-      rig.particleOuter.position.y = Math.cos(this._spectralTime * 1.7) * 0.06 * motionScale;
+      rig.particleOuter.visible = showParticles;
+      if (showParticles) {
+        if (delta > 0) {
+          rig.particleOuter.rotation.y =
+            (rig.particleOuter.rotation.y -
+              delta * timeScale * 2.1 * outerRotSpeed * motionScale) %
+            (Math.PI * 2);
+        }
+        rig.particleOuter.rotation.x = Math.sin(wavePhase * 0.8) * 0.05 * motionScale;
+        rig.particleOuter.position.y = Math.cos(wavePhase * 1.2) * outerBobAmp;
+        if (delta > 0 || rig.particleOuter.geometry?.userData?.vortexDirty) {
+          updateRevenantVortexGeometry(
+            rig.particleOuter.geometry,
+            this._spectralTime,
+            boost,
+            motionScale
+          );
+        }
+      }
     }
   }
 
-  _animateLimbs(speed, delta) {
+  _animateLimbs(phase, amplitude, delta = null) {
     if (this._skipFarVisualArticulation) return;
     const rig = this.mesh?.userData?.rig;
     if (!rig) return;
-    const rate = Math.max(1.5, speed * 2.1);
     const motionScale = this._reducedMotion ? 0.35 : 1.0;
-    this.stridePhase = (this.stridePhase + delta * rate) % (Math.PI * 2);
-    const phase = this.stridePhase;
-    const sinP = Math.sin(phase);
-    const cosP = Math.cos(phase);
-    const amplitude = (this.state === ENEMY_STATES.CHASE ? 0.52 : 0.32) * motionScale;
-    const blend = 1 - Math.exp(-12 * delta);
-    const step = (cur, target) => cur + (target - cur) * blend;
-    const hipY = rig.restPose?.hipHeight ?? 1.0;
-    const isChase = this.state === ENEMY_STATES.CHASE;
-    const isAlert = this.state === ENEMY_STATES.INVESTIGATE || this.state === ENEMY_STATES.SEARCH;
+    const hasDelta = Number.isFinite(delta) && delta > 0;
+    const blend = hasDelta ? 1 - Math.exp(-12 * delta) : 1;
+    const step = (current, target) => (hasDelta ? current + (target - current) * blend : target);
 
-    if (rig.upperBodyPivot) {
-      const bob = this.type === ENEMY_TYPES.PHANTOM ? -Math.max(0, sinP) * 0.025 : sinP * 0.03 * motionScale;
-      rig.upperBodyPivot.position.y = step(rig.upperBodyPivot.position.y, hipY + bob);
-      rig.upperBodyPivot.rotation.x = step(rig.upperBodyPivot.rotation.x, isChase ? -0.32 : isAlert ? -0.2 : -0.11);
-      rig.upperBodyPivot.rotation.z = step(rig.upperBodyPivot.rotation.z, sinP * (isChase ? 0.055 : 0.035) * motionScale);
+    if (this.type === ENEMY_TYPES.WRAITH) {
+      const sinP = Math.sin(phase);
+      const cosP = Math.cos(phase);
+      const isChase = this.state === ENEMY_STATES.CHASE;
+      const isAlert =
+        this.state === ENEMY_STATES.INVESTIGATE || this.state === ENEMY_STATES.SEARCH;
+      const hipY = rig.restPose?.hipHeight ?? 1.08;
+
+      if (rig.upperBodyPivot) {
+        const targetY =
+          hipY +
+          Math.sin(this.hoverPhase * (isChase ? 2.4 : 1.25)) *
+            (isChase ? 0.042 : 0.028) *
+            motionScale;
+        rig.upperBodyPivot.position.y = step(rig.upperBodyPivot.position.y, targetY);
+        rig.upperBodyPivot.rotation.x = step(
+          rig.upperBodyPivot.rotation.x,
+          isChase ? -0.3 : isAlert ? -0.22 : -0.14
+        );
+        rig.upperBodyPivot.rotation.y = step(rig.upperBodyPivot.rotation.y, 0);
+        rig.upperBodyPivot.rotation.z = step(
+          rig.upperBodyPivot.rotation.z,
+          Math.sin(phase * 0.5) * (isChase ? 0.055 : 0.032) * motionScale
+        );
+      }
+
+      if (rig.neckPivot) {
+        rig.neckPivot.rotation.x = step(
+          rig.neckPivot.rotation.x,
+          isChase ? -0.16 : isAlert ? -0.2 : -0.12
+        );
+        rig.neckPivot.rotation.y = step(rig.neckPivot.rotation.y, 0);
+        rig.neckPivot.rotation.z = step(
+          rig.neckPivot.rotation.z,
+          Math.sin(this.hoverPhase * 0.7) * 0.07 * motionScale
+        );
+      }
+      if (rig.headPivot) {
+        rig.headPivot.rotation.x = step(
+          rig.headPivot.rotation.x,
+          isChase ? 0.18 : isAlert ? 0.12 : 0.08
+        );
+        if (this.state !== ENEMY_STATES.SEARCH) {
+          rig.headPivot.rotation.y = step(rig.headPivot.rotation.y, 0);
+        }
+        rig.headPivot.rotation.z = step(
+          rig.headPivot.rotation.z,
+          Math.sin(this.hoverPhase * (isChase ? 2.6 : 0.95) + 0.7) *
+            (isChase ? 0.08 : 0.12) *
+            motionScale
+        );
+      }
+
+      const trailX = isChase ? -0.32 : isAlert ? -0.24 : -0.2;
+      if (rig.leftLegPivot) {
+        rig.leftLegPivot.rotation.x = step(
+          rig.leftLegPivot.rotation.x,
+          trailX + sinP * (amplitude * 0.26)
+        );
+        rig.leftLegPivot.rotation.z = step(
+          rig.leftLegPivot.rotation.z,
+          Math.cos(this.hoverPhase * 1.1) * 0.06 * motionScale
+        );
+      }
+      if (rig.rightLegPivot) {
+        rig.rightLegPivot.rotation.x = step(
+          rig.rightLegPivot.rotation.x,
+          trailX - sinP * (amplitude * 0.3)
+        );
+        rig.rightLegPivot.rotation.z = step(
+          rig.rightLegPivot.rotation.z,
+          -Math.cos(this.hoverPhase * 1.1) * 0.06 * motionScale
+        );
+      }
+      if (rig.lowerRobePivot) {
+        rig.lowerRobePivot.rotation.x = step(
+          rig.lowerRobePivot.rotation.x,
+          isChase ? -0.2 : isAlert ? -0.14 : -0.1
+        );
+        rig.lowerRobePivot.rotation.z = step(rig.lowerRobePivot.rotation.z, -sinP * 0.06);
+      }
+
+      if (isChase) {
+        if (rig.leftArmPivot) {
+          rig.leftArmPivot.rotation.x = step(rig.leftArmPivot.rotation.x, 0.76 + sinP * 0.22);
+          rig.leftArmPivot.rotation.z = step(rig.leftArmPivot.rotation.z, -0.08);
+        }
+        if (rig.rightArmPivot) {
+          rig.rightArmPivot.rotation.x = step(rig.rightArmPivot.rotation.x, 0.84 - sinP * 0.24);
+          rig.rightArmPivot.rotation.z = step(rig.rightArmPivot.rotation.z, 0.08);
+        }
+        if (rig.leftElbowPivot) {
+          rig.leftElbowPivot.rotation.x = step(rig.leftElbowPivot.rotation.x, 0.42 + cosP * 0.12);
+        }
+        if (rig.rightElbowPivot) {
+          rig.rightElbowPivot.rotation.x = step(rig.rightElbowPivot.rotation.x, 0.46 - cosP * 0.1);
+        }
+        if (rig.leftWristPivot) {
+          rig.leftWristPivot.rotation.x = step(
+            rig.leftWristPivot.rotation.x,
+            0.24 + Math.sin(phase * 1.15 + 0.35) * 0.09 * motionScale
+          );
+          rig.leftWristPivot.rotation.z = step(
+            rig.leftWristPivot.rotation.z,
+            Math.cos(this.hoverPhase * 1.45) * 0.065 * motionScale
+          );
+        }
+        if (rig.rightWristPivot) {
+          rig.rightWristPivot.rotation.x = step(
+            rig.rightWristPivot.rotation.x,
+            0.28 - Math.cos(phase * 1.25 + 0.8) * 0.1 * motionScale
+          );
+          rig.rightWristPivot.rotation.z = step(
+            rig.rightWristPivot.rotation.z,
+            -Math.sin(this.hoverPhase * 1.6 + 0.5) * 0.07 * motionScale
+          );
+        }
+      } else if (isAlert) {
+        if (rig.leftArmPivot) {
+          rig.leftArmPivot.rotation.x = step(rig.leftArmPivot.rotation.x, 0.34 - sinP * 0.15);
+          rig.leftArmPivot.rotation.z = step(rig.leftArmPivot.rotation.z, -0.06);
+        }
+        if (rig.rightArmPivot) {
+          rig.rightArmPivot.rotation.x = step(rig.rightArmPivot.rotation.x, 0.38 + sinP * 0.17);
+          rig.rightArmPivot.rotation.z = step(rig.rightArmPivot.rotation.z, 0.06);
+        }
+        if (rig.leftElbowPivot) rig.leftElbowPivot.rotation.x = step(rig.leftElbowPivot.rotation.x, 0.56);
+        if (rig.rightElbowPivot) rig.rightElbowPivot.rotation.x = step(rig.rightElbowPivot.rotation.x, 0.62);
+        if (rig.leftWristPivot) {
+          rig.leftWristPivot.rotation.x = step(
+            rig.leftWristPivot.rotation.x,
+            0.18 + Math.sin(phase + 0.4) * 0.065 * motionScale
+          );
+          rig.leftWristPivot.rotation.z = step(
+            rig.leftWristPivot.rotation.z,
+            Math.cos(this.hoverPhase * 1.2) * 0.055 * motionScale
+          );
+        }
+        if (rig.rightWristPivot) {
+          rig.rightWristPivot.rotation.x = step(
+            rig.rightWristPivot.rotation.x,
+            0.22 - Math.cos(phase + 0.9) * 0.07 * motionScale
+          );
+          rig.rightWristPivot.rotation.z = step(
+            rig.rightWristPivot.rotation.z,
+            -Math.sin(this.hoverPhase * 1.35 + 0.4) * 0.055 * motionScale
+          );
+        }
+      } else {
+        if (rig.leftArmPivot) {
+          rig.leftArmPivot.rotation.x = step(rig.leftArmPivot.rotation.x, -0.06 + sinP * 0.16);
+          rig.leftArmPivot.rotation.z = step(rig.leftArmPivot.rotation.z, -0.06);
+        }
+        if (rig.rightArmPivot) {
+          rig.rightArmPivot.rotation.x = step(rig.rightArmPivot.rotation.x, -0.03 - sinP * 0.18);
+          rig.rightArmPivot.rotation.z = step(rig.rightArmPivot.rotation.z, 0.06);
+        }
+        if (rig.leftElbowPivot) {
+          rig.leftElbowPivot.rotation.x = step(rig.leftElbowPivot.rotation.x, 0.34 + cosP * 0.08);
+        }
+        if (rig.rightElbowPivot) {
+          rig.rightElbowPivot.rotation.x = step(rig.rightElbowPivot.rotation.x, 0.38 - cosP * 0.09);
+        }
+        if (rig.leftWristPivot) {
+          rig.leftWristPivot.rotation.x = step(
+            rig.leftWristPivot.rotation.x,
+            -0.14 + Math.sin(phase + 0.25) * 0.06 * motionScale
+          );
+          rig.leftWristPivot.rotation.z = step(
+            rig.leftWristPivot.rotation.z,
+            Math.cos(this.hoverPhase * 1.05) * 0.048 * motionScale
+          );
+        }
+        if (rig.rightWristPivot) {
+          rig.rightWristPivot.rotation.x = step(
+            rig.rightWristPivot.rotation.x,
+            -0.18 - Math.cos(phase + 0.75) * 0.07 * motionScale
+          );
+          rig.rightWristPivot.rotation.z = step(
+            rig.rightWristPivot.rotation.z,
+            -Math.sin(this.hoverPhase * 1.2 + 0.5) * 0.052 * motionScale
+          );
+        }
+      }
+      if (rig.leftArmPivot) rig.leftArmPivot.rotation.y = step(rig.leftArmPivot.rotation.y, 0);
+      if (rig.rightArmPivot) rig.rightArmPivot.rotation.y = step(rig.rightArmPivot.rotation.y, 0);
+      if (rig.leftElbowPivot) {
+        rig.leftElbowPivot.rotation.y = step(rig.leftElbowPivot.rotation.y, 0);
+        rig.leftElbowPivot.rotation.z = step(rig.leftElbowPivot.rotation.z, 0);
+      }
+      if (rig.rightElbowPivot) {
+        rig.rightElbowPivot.rotation.y = step(rig.rightElbowPivot.rotation.y, 0);
+        rig.rightElbowPivot.rotation.z = step(rig.rightElbowPivot.rotation.z, 0);
+      }
+      if (rig.leftWristPivot) rig.leftWristPivot.rotation.y = step(rig.leftWristPivot.rotation.y, 0);
+      if (rig.rightWristPivot) rig.rightWristPivot.rotation.y = step(rig.rightWristPivot.rotation.y, 0);
+      return;
     }
-    if (rig.headPivot && this.state !== ENEMY_STATES.SEARCH) {
-      rig.headPivot.rotation.x = step(rig.headPivot.rotation.x, isChase ? 0.18 : 0.08);
-      rig.headPivot.rotation.y = step(rig.headPivot.rotation.y, 0);
-      rig.headPivot.rotation.z = step(rig.headPivot.rotation.z, Math.sin(this.hoverPhase * 1.1) * 0.07 * motionScale);
+
+    if (this.type === ENEMY_TYPES.PHANTOM) {
+      const sinP = Math.sin(phase);
+      const cosP = Math.cos(phase);
+      const isChase = this.state === ENEMY_STATES.CHASE;
+      const isAlert =
+        this.state === ENEMY_STATES.INVESTIGATE || this.state === ENEMY_STATES.SEARCH;
+      const hipY = rig.restPose?.hipHeight ?? 0.948;
+
+      if (rig.leftLegPivot) {
+        rig.leftLegPivot.rotation.x = step(
+          rig.leftLegPivot.rotation.x,
+          sinP * (amplitude * 0.66) - 0.06
+        );
+        rig.leftLegPivot.rotation.z = step(rig.leftLegPivot.rotation.z, -0.045);
+      }
+      if (rig.rightLegPivot) {
+        rig.rightLegPivot.rotation.x = step(
+          rig.rightLegPivot.rotation.x,
+          -sinP * (amplitude * 1.06) + 0.04
+        );
+        rig.rightLegPivot.rotation.z = step(rig.rightLegPivot.rotation.z, 0.03);
+      }
+      if (rig.leftKneePivot) {
+        rig.leftKneePivot.rotation.x = step(
+          rig.leftKneePivot.rotation.x,
+          -Math.max(0.08, cosP * 0.22 + 0.22)
+        );
+      }
+      if (rig.rightKneePivot) {
+        rig.rightKneePivot.rotation.x = step(
+          rig.rightKneePivot.rotation.x,
+          -Math.max(0.06, -cosP * (isChase ? 0.56 : 0.44) + 0.16)
+        );
+      }
+
+      if (rig.upperBodyPivot) {
+        const targetY =
+          hipY - Math.max(0, Math.sin(phase + 0.6)) * (isChase ? 0.028 : 0.018);
+        rig.upperBodyPivot.position.y = step(rig.upperBodyPivot.position.y, targetY);
+        rig.upperBodyPivot.rotation.x = step(
+          rig.upperBodyPivot.rotation.x,
+          isChase ? -0.34 : isAlert ? -0.24 : -0.15
+        );
+        rig.upperBodyPivot.rotation.y = step(
+          rig.upperBodyPivot.rotation.y,
+          0.05 + cosP * (isChase ? 0.09 : 0.06)
+        );
+        rig.upperBodyPivot.rotation.z = step(
+          rig.upperBodyPivot.rotation.z,
+          -0.06 + sinP * (isChase ? 0.06 : 0.045)
+        );
+      }
+
+      if (rig.neckPivot) {
+        rig.neckPivot.rotation.x = step(
+          rig.neckPivot.rotation.x,
+          isChase ? -0.14 : isAlert ? -0.18 : -0.12
+        );
+        rig.neckPivot.rotation.y = step(rig.neckPivot.rotation.y, -0.03);
+        rig.neckPivot.rotation.z = step(
+          rig.neckPivot.rotation.z,
+          0.085 + Math.sin(this.hoverPhase * 0.85) * 0.04 * motionScale
+        );
+      }
+      if (rig.headPivot) {
+        rig.headPivot.rotation.x = step(
+          rig.headPivot.rotation.x,
+          isChase ? 0.22 : isAlert ? 0.15 : 0.1
+        );
+        rig.headPivot.rotation.z = step(
+          rig.headPivot.rotation.z,
+          -0.11 + Math.sin(this.hoverPhase * 1.15) * 0.065 * motionScale
+        );
+      }
+
+      if (isChase) {
+        if (rig.leftArmPivot) {
+          rig.leftArmPivot.rotation.x = step(rig.leftArmPivot.rotation.x, 0.74 + sinP * 0.26);
+          rig.leftArmPivot.rotation.z = step(rig.leftArmPivot.rotation.z, -0.06);
+        }
+        if (rig.rightArmPivot) {
+          rig.rightArmPivot.rotation.x = step(rig.rightArmPivot.rotation.x, 0.88 - sinP * 0.28);
+          rig.rightArmPivot.rotation.z = step(rig.rightArmPivot.rotation.z, 0.08);
+        }
+        if (rig.leftElbowPivot) {
+          rig.leftElbowPivot.rotation.x = step(rig.leftElbowPivot.rotation.x, 0.52 + cosP * 0.14);
+        }
+        if (rig.rightElbowPivot) {
+          rig.rightElbowPivot.rotation.x = step(rig.rightElbowPivot.rotation.x, 0.38 - cosP * 0.14);
+        }
+        if (rig.leftWristPivot) {
+          rig.leftWristPivot.rotation.x = step(rig.leftWristPivot.rotation.x, 0.26);
+          rig.leftWristPivot.rotation.z = step(rig.leftWristPivot.rotation.z, 0);
+        }
+        if (rig.rightWristPivot) {
+          rig.rightWristPivot.rotation.x = step(rig.rightWristPivot.rotation.x, 0.22);
+          rig.rightWristPivot.rotation.z = step(rig.rightWristPivot.rotation.z, 0);
+        }
+      } else if (isAlert) {
+        if (rig.leftArmPivot) {
+          rig.leftArmPivot.rotation.x = step(rig.leftArmPivot.rotation.x, 0.24 + sinP * 0.18);
+          rig.leftArmPivot.rotation.z = step(rig.leftArmPivot.rotation.z, -0.07);
+        }
+        if (rig.rightArmPivot) {
+          rig.rightArmPivot.rotation.x = step(rig.rightArmPivot.rotation.x, 0.44 - sinP * 0.18);
+          rig.rightArmPivot.rotation.z = step(rig.rightArmPivot.rotation.z, 0.06);
+        }
+        if (rig.leftElbowPivot) rig.leftElbowPivot.rotation.x = step(rig.leftElbowPivot.rotation.x, 0.48);
+        if (rig.rightElbowPivot) rig.rightElbowPivot.rotation.x = step(rig.rightElbowPivot.rotation.x, 0.72);
+        if (rig.leftWristPivot) {
+          rig.leftWristPivot.rotation.x = step(rig.leftWristPivot.rotation.x, 0.14);
+          rig.leftWristPivot.rotation.z = step(rig.leftWristPivot.rotation.z, 0);
+        }
+        if (rig.rightWristPivot) {
+          rig.rightWristPivot.rotation.x = step(rig.rightWristPivot.rotation.x, 0.22);
+          rig.rightWristPivot.rotation.z = step(rig.rightWristPivot.rotation.z, 0);
+        }
+      } else {
+        if (rig.leftArmPivot) {
+          rig.leftArmPivot.rotation.x = step(
+            rig.leftArmPivot.rotation.x,
+            -0.04 + sinP * (amplitude * 0.52)
+          );
+          rig.leftArmPivot.rotation.z = step(rig.leftArmPivot.rotation.z, -0.07);
+        }
+        if (rig.rightArmPivot) {
+          rig.rightArmPivot.rotation.x = step(
+            rig.rightArmPivot.rotation.x,
+            0.14 - sinP * (amplitude * 0.72)
+          );
+          rig.rightArmPivot.rotation.z = step(rig.rightArmPivot.rotation.z, 0.06);
+        }
+        if (rig.leftElbowPivot) {
+          rig.leftElbowPivot.rotation.x = step(rig.leftElbowPivot.rotation.x, 0.26 + cosP * 0.1);
+        }
+        if (rig.rightElbowPivot) {
+          rig.rightElbowPivot.rotation.x = step(rig.rightElbowPivot.rotation.x, 0.62 - cosP * 0.12);
+        }
+        if (rig.leftWristPivot) {
+          rig.leftWristPivot.rotation.x = step(rig.leftWristPivot.rotation.x, -0.14);
+          rig.leftWristPivot.rotation.z = step(rig.leftWristPivot.rotation.z, 0);
+        }
+        if (rig.rightWristPivot) {
+          rig.rightWristPivot.rotation.x = step(rig.rightWristPivot.rotation.x, 0.16);
+          rig.rightWristPivot.rotation.z = step(rig.rightWristPivot.rotation.z, 0);
+        }
+      }
+      if (rig.leftArmPivot) rig.leftArmPivot.rotation.y = step(rig.leftArmPivot.rotation.y, 0);
+      if (rig.rightArmPivot) rig.rightArmPivot.rotation.y = step(rig.rightArmPivot.rotation.y, 0);
+      if (rig.leftElbowPivot) {
+        rig.leftElbowPivot.rotation.y = step(rig.leftElbowPivot.rotation.y, 0);
+        rig.leftElbowPivot.rotation.z = step(rig.leftElbowPivot.rotation.z, 0);
+      }
+      if (rig.rightElbowPivot) {
+        rig.rightElbowPivot.rotation.y = step(rig.rightElbowPivot.rotation.y, 0);
+        rig.rightElbowPivot.rotation.z = step(rig.rightElbowPivot.rotation.z, 0);
+      }
+      if (rig.leftWristPivot) rig.leftWristPivot.rotation.y = step(rig.leftWristPivot.rotation.y, 0);
+      if (rig.rightWristPivot) rig.rightWristPivot.rotation.y = step(rig.rightWristPivot.rotation.y, 0);
+      return;
     }
+
+    if (this.type === ENEMY_TYPES.REVENANT) {
+      const sinP = Math.sin(phase);
+      const cosP = Math.cos(phase);
+      const isChase = this.state === ENEMY_STATES.CHASE;
+      const isAlert =
+        this.state === ENEMY_STATES.INVESTIGATE || this.state === ENEMY_STATES.SEARCH;
+      const hipY = rig.restPose?.hipHeight ?? 1.05;
+
+      if (rig.upperBodyPivot) {
+        const targetY =
+          hipY +
+          Math.sin(this.hoverPhase * (isChase ? 2.2 : 1.35)) *
+            (isChase ? 0.048 : 0.032) *
+            motionScale;
+        rig.upperBodyPivot.position.y = step(rig.upperBodyPivot.position.y, targetY);
+        rig.upperBodyPivot.rotation.x = step(
+          rig.upperBodyPivot.rotation.x,
+          isChase ? -0.26 : isAlert ? -0.19 : -0.11
+        );
+        rig.upperBodyPivot.rotation.y = step(
+          rig.upperBodyPivot.rotation.y,
+          cosP * (isChase ? 0.075 : 0.045)
+        );
+        rig.upperBodyPivot.rotation.z = step(
+          rig.upperBodyPivot.rotation.z,
+          0.035 + sinP * (isChase ? 0.055 : 0.035) * motionScale
+        );
+      }
+
+      if (rig.neckPivot) {
+        rig.neckPivot.rotation.x = step(
+          rig.neckPivot.rotation.x,
+          isChase ? -0.22 : isAlert ? -0.2 : -0.16
+        );
+        rig.neckPivot.rotation.y = step(rig.neckPivot.rotation.y, 0);
+        rig.neckPivot.rotation.z = step(
+          rig.neckPivot.rotation.z,
+          -0.095 + Math.sin(this.hoverPhase * 0.9) * 0.04 * motionScale
+        );
+      }
+      if (rig.headPivot) {
+        rig.headPivot.rotation.x = step(
+          rig.headPivot.rotation.x,
+          isChase ? 0.2 : isAlert ? 0.14 : 0.1
+        );
+        if (this.state !== ENEMY_STATES.SEARCH) {
+          rig.headPivot.rotation.y = step(rig.headPivot.rotation.y, 0);
+        }
+        rig.headPivot.rotation.z = step(
+          rig.headPivot.rotation.z,
+          0.135 + Math.sin(this.hoverPhase * 1.3 + 0.4) * 0.08 * motionScale
+        );
+      }
+
+      const legTrail = isChase ? -0.34 : isAlert ? -0.26 : -0.22;
+      if (rig.leftLegPivot) {
+        rig.leftLegPivot.rotation.x = step(
+          rig.leftLegPivot.rotation.x,
+          legTrail + sinP * (amplitude * 0.32)
+        );
+        rig.leftLegPivot.rotation.z = step(rig.leftLegPivot.rotation.z, -0.04 + cosP * 0.035);
+      }
+      if (rig.rightLegPivot) {
+        rig.rightLegPivot.rotation.x = step(
+          rig.rightLegPivot.rotation.x,
+          legTrail - sinP * (amplitude * 0.38)
+        );
+        rig.rightLegPivot.rotation.z = step(rig.rightLegPivot.rotation.z, 0.035 - cosP * 0.035);
+      }
+
+      if (isChase) {
+        if (rig.leftArmPivot) {
+          rig.leftArmPivot.rotation.x = step(rig.leftArmPivot.rotation.x, 0.74 + sinP * 0.22);
+          rig.leftArmPivot.rotation.z = step(rig.leftArmPivot.rotation.z, -0.1);
+        }
+        if (rig.rightArmPivot) {
+          rig.rightArmPivot.rotation.x = step(rig.rightArmPivot.rotation.x, 0.78 - sinP * 0.2);
+          rig.rightArmPivot.rotation.z = step(rig.rightArmPivot.rotation.z, 0.1);
+        }
+        if (rig.leftElbowPivot) {
+          rig.leftElbowPivot.rotation.x = step(rig.leftElbowPivot.rotation.x, 0.38 + cosP * 0.1);
+        }
+        if (rig.rightElbowPivot) {
+          rig.rightElbowPivot.rotation.x = step(rig.rightElbowPivot.rotation.x, 0.42 - cosP * 0.1);
+        }
+        if (rig.leftWristPivot) {
+          rig.leftWristPivot.rotation.x = step(rig.leftWristPivot.rotation.x, 0.22);
+          rig.leftWristPivot.rotation.z = step(rig.leftWristPivot.rotation.z, 0);
+        }
+        if (rig.rightWristPivot) {
+          rig.rightWristPivot.rotation.x = step(rig.rightWristPivot.rotation.x, 0.26);
+          rig.rightWristPivot.rotation.z = step(rig.rightWristPivot.rotation.z, 0);
+        }
+      } else if (isAlert) {
+        if (rig.leftArmPivot) {
+          rig.leftArmPivot.rotation.x = step(rig.leftArmPivot.rotation.x, 0.34 - sinP * 0.15);
+          rig.leftArmPivot.rotation.z = step(rig.leftArmPivot.rotation.z, -0.08);
+        }
+        if (rig.rightArmPivot) {
+          rig.rightArmPivot.rotation.x = step(rig.rightArmPivot.rotation.x, 0.38 + sinP * 0.16);
+          rig.rightArmPivot.rotation.z = step(rig.rightArmPivot.rotation.z, 0.09);
+        }
+        if (rig.leftElbowPivot) rig.leftElbowPivot.rotation.x = step(rig.leftElbowPivot.rotation.x, 0.48);
+        if (rig.rightElbowPivot) rig.rightElbowPivot.rotation.x = step(rig.rightElbowPivot.rotation.x, 0.52);
+        if (rig.leftWristPivot) {
+          rig.leftWristPivot.rotation.x = step(rig.leftWristPivot.rotation.x, 0.14);
+          rig.leftWristPivot.rotation.z = step(rig.leftWristPivot.rotation.z, 0);
+        }
+        if (rig.rightWristPivot) {
+          rig.rightWristPivot.rotation.x = step(rig.rightWristPivot.rotation.x, 0.18);
+          rig.rightWristPivot.rotation.z = step(rig.rightWristPivot.rotation.z, 0);
+        }
+      } else {
+        if (rig.leftArmPivot) {
+          rig.leftArmPivot.rotation.x = step(
+            rig.leftArmPivot.rotation.x,
+            -0.05 + sinP * (amplitude * 0.4)
+          );
+          rig.leftArmPivot.rotation.z = step(rig.leftArmPivot.rotation.z, -0.08);
+        }
+        if (rig.rightArmPivot) {
+          rig.rightArmPivot.rotation.x = step(
+            rig.rightArmPivot.rotation.x,
+            -0.03 - sinP * (amplitude * 0.44)
+          );
+          rig.rightArmPivot.rotation.z = step(rig.rightArmPivot.rotation.z, 0.09);
+        }
+        if (rig.leftElbowPivot) {
+          rig.leftElbowPivot.rotation.x = step(rig.leftElbowPivot.rotation.x, 0.32 + cosP * 0.08);
+        }
+        if (rig.rightElbowPivot) {
+          rig.rightElbowPivot.rotation.x = step(rig.rightElbowPivot.rotation.x, 0.36 - cosP * 0.08);
+        }
+        if (rig.leftWristPivot) {
+          rig.leftWristPivot.rotation.x = step(rig.leftWristPivot.rotation.x, -0.14);
+          rig.leftWristPivot.rotation.z = step(rig.leftWristPivot.rotation.z, 0);
+        }
+        if (rig.rightWristPivot) {
+          rig.rightWristPivot.rotation.x = step(rig.rightWristPivot.rotation.x, -0.16);
+          rig.rightWristPivot.rotation.z = step(rig.rightWristPivot.rotation.z, 0);
+        }
+      }
+      if (rig.leftArmPivot) rig.leftArmPivot.rotation.y = step(rig.leftArmPivot.rotation.y, 0);
+      if (rig.rightArmPivot) rig.rightArmPivot.rotation.y = step(rig.rightArmPivot.rotation.y, 0);
+      if (rig.leftElbowPivot) {
+        rig.leftElbowPivot.rotation.y = step(rig.leftElbowPivot.rotation.y, 0);
+        rig.leftElbowPivot.rotation.z = step(rig.leftElbowPivot.rotation.z, 0);
+      }
+      if (rig.rightElbowPivot) {
+        rig.rightElbowPivot.rotation.y = step(rig.rightElbowPivot.rotation.y, 0);
+        rig.rightElbowPivot.rotation.z = step(rig.rightElbowPivot.rotation.z, 0);
+      }
+      if (rig.leftWristPivot) rig.leftWristPivot.rotation.y = step(rig.leftWristPivot.rotation.y, 0);
+      if (rig.rightWristPivot) rig.rightWristPivot.rotation.y = step(rig.rightWristPivot.rotation.y, 0);
+      return;
+    }
+
+    const sinP = Math.sin(phase);
+    if (rig.leftLegPivot) rig.leftLegPivot.rotation.x = step(rig.leftLegPivot.rotation.x, sinP * amplitude);
+    if (rig.rightLegPivot) rig.rightLegPivot.rotation.x = step(rig.rightLegPivot.rotation.x, -sinP * amplitude);
     if (rig.leftArmPivot) {
-      rig.leftArmPivot.rotation.x = step(rig.leftArmPivot.rotation.x, isChase ? 0.72 + sinP * 0.22 : -0.04 + sinP * amplitude * 0.65);
-      rig.leftArmPivot.rotation.z = step(rig.leftArmPivot.rotation.z, -0.08);
+      rig.leftArmPivot.rotation.x = step(rig.leftArmPivot.rotation.x, -sinP * (amplitude * 0.8) + 0.15);
     }
     if (rig.rightArmPivot) {
-      rig.rightArmPivot.rotation.x = step(rig.rightArmPivot.rotation.x, isChase ? 0.78 - sinP * 0.22 : 0.04 - sinP * amplitude * 0.65);
-      rig.rightArmPivot.rotation.z = step(rig.rightArmPivot.rotation.z, 0.08);
-    }
-    if (rig.leftElbowPivot) {
-      rig.leftElbowPivot.rotation.x = step(rig.leftElbowPivot.rotation.x, 0.36 + cosP * 0.1);
-    }
-    if (rig.rightElbowPivot) {
-      rig.rightElbowPivot.rotation.x = step(rig.rightElbowPivot.rotation.x, 0.4 - cosP * 0.1);
-    }
-    if (rig.leftLegPivot) {
-      rig.leftLegPivot.rotation.x = step(rig.leftLegPivot.rotation.x, (this.type === ENEMY_TYPES.PHANTOM ? 0 : -0.22) + sinP * amplitude * 0.8);
-    }
-    if (rig.rightLegPivot) {
-      rig.rightLegPivot.rotation.x = step(rig.rightLegPivot.rotation.x, (this.type === ENEMY_TYPES.PHANTOM ? 0 : -0.22) - sinP * amplitude * 0.8);
-    }
-    if (rig.leftKneePivot) {
-      rig.leftKneePivot.rotation.x = step(rig.leftKneePivot.rotation.x, this.type === ENEMY_TYPES.PHANTOM ? -Math.max(0.08, cosP * 0.25 + 0.2) : 0);
-    }
-    if (rig.rightKneePivot) {
-      rig.rightKneePivot.rotation.x = step(rig.rightKneePivot.rotation.x, this.type === ENEMY_TYPES.PHANTOM ? -Math.max(0.06, -cosP * 0.35 + 0.16) : 0);
+      rig.rightArmPivot.rotation.x = step(rig.rightArmPivot.rotation.x, sinP * (amplitude * 0.8) + 0.15);
     }
   }
 
   _dampLimbs(delta) {
     if (this._skipFarVisualArticulation) return;
+    if (!Number.isFinite(delta) || delta <= 0) return;
     const rig = this.mesh?.userData?.rig;
     if (!rig) return;
+    const decay = Math.exp(-12 * delta);
     const blend = 1 - Math.exp(-8 * delta);
-    const rest = ARCHETYPE_REST_ATTACK_POSES[this.type] || ARCHETYPE_REST_ATTACK_POSES[ENEMY_TYPES.WRAITH];
-    const hipY = rig.restPose?.hipHeight ?? 1.0;
     const motionScale = this._reducedMotion ? 0.35 : 1.0;
-    const idleWave = Math.sin(this.hoverPhase * 1.1) * motionScale;
 
-    if (rig.upperBodyPivot) {
-      rig.upperBodyPivot.position.y += (hipY + idleWave * 0.024 - rig.upperBodyPivot.position.y) * blend;
-      rig.upperBodyPivot.rotation.x += (rest.uRx - rig.upperBodyPivot.rotation.x) * blend;
-      rig.upperBodyPivot.rotation.y += (rest.uRy - rig.upperBodyPivot.rotation.y) * blend;
-      rig.upperBodyPivot.rotation.z += (rest.uRz - rig.upperBodyPivot.rotation.z) * blend;
+    if (this.type === ENEMY_TYPES.WRAITH) {
+      const hipY = rig.restPose?.hipHeight ?? 1.08;
+      const idleWave = Math.sin(this.hoverPhase * 1.1);
+
+      if (rig.upperBodyPivot) {
+        const targetY = hipY + idleWave * 0.028 * motionScale;
+        rig.upperBodyPivot.position.y += (targetY - rig.upperBodyPivot.position.y) * blend;
+        rig.upperBodyPivot.rotation.x += (-0.08 - rig.upperBodyPivot.rotation.x) * blend;
+        rig.upperBodyPivot.rotation.y += (0 - rig.upperBodyPivot.rotation.y) * blend;
+        rig.upperBodyPivot.rotation.z +=
+          (Math.sin(this.hoverPhase * 0.5) * 0.025 * motionScale - rig.upperBodyPivot.rotation.z) *
+          blend;
+      }
+      if (rig.lowerRobePivot) {
+        rig.lowerRobePivot.rotation.x += (-0.06 - rig.lowerRobePivot.rotation.x) * blend;
+        rig.lowerRobePivot.rotation.z *= decay;
+      }
+      if (rig.neckPivot) {
+        rig.neckPivot.rotation.x += (-0.1 - rig.neckPivot.rotation.x) * blend;
+        rig.neckPivot.rotation.y *= decay;
+        rig.neckPivot.rotation.z +=
+          (Math.sin(this.hoverPhase * 0.6) * 0.08 * motionScale - rig.neckPivot.rotation.z) * blend;
+      }
+      if (rig.headPivot) {
+        rig.headPivot.rotation.x +=
+          (0.06 + Math.sin(this.hoverPhase * 0.8) * 0.03 * motionScale - rig.headPivot.rotation.x) *
+          blend;
+        rig.headPivot.rotation.z +=
+          (Math.sin(this.hoverPhase * 1.05 + 0.6) * 0.11 * motionScale - rig.headPivot.rotation.z) *
+          blend;
+        if (this.state === ENEMY_STATES.IDLE) {
+          rig.headPivot.rotation.y +=
+            (Math.sin(this.hoverPhase * 0.45) * 0.14 * motionScale - rig.headPivot.rotation.y) *
+            blend;
+        } else if (this.state !== ENEMY_STATES.SEARCH) {
+          rig.headPivot.rotation.y += (0 - rig.headPivot.rotation.y) * blend;
+        }
+      }
+      if (rig.leftLegPivot) {
+        rig.leftLegPivot.rotation.x +=
+          (-0.04 + idleWave * 0.05 * motionScale - rig.leftLegPivot.rotation.x) * blend;
+        rig.leftLegPivot.rotation.z *= decay;
+      }
+      if (rig.rightLegPivot) {
+        rig.rightLegPivot.rotation.x +=
+          (-0.04 - idleWave * 0.05 * motionScale - rig.rightLegPivot.rotation.x) * blend;
+        rig.rightLegPivot.rotation.z *= decay;
+      }
+      const targetArmX = 0.08 + Math.sin(this.hoverPhase * 0.8) * 0.04 * motionScale;
+      if (rig.leftArmPivot) {
+        rig.leftArmPivot.rotation.x += (targetArmX - rig.leftArmPivot.rotation.x) * blend;
+        rig.leftArmPivot.rotation.y *= decay;
+        rig.leftArmPivot.rotation.z += (-0.06 - rig.leftArmPivot.rotation.z) * blend;
+      }
+      if (rig.rightArmPivot) {
+        rig.rightArmPivot.rotation.x += (targetArmX - rig.rightArmPivot.rotation.x) * blend;
+        rig.rightArmPivot.rotation.y *= decay;
+        rig.rightArmPivot.rotation.z += (0.06 - rig.rightArmPivot.rotation.z) * blend;
+      }
+      if (rig.leftElbowPivot) {
+        rig.leftElbowPivot.rotation.x += (0.36 - rig.leftElbowPivot.rotation.x) * blend;
+        rig.leftElbowPivot.rotation.y *= decay;
+        rig.leftElbowPivot.rotation.z *= decay;
+      }
+      if (rig.rightElbowPivot) {
+        rig.rightElbowPivot.rotation.x += (0.38 - rig.rightElbowPivot.rotation.x) * blend;
+        rig.rightElbowPivot.rotation.y *= decay;
+        rig.rightElbowPivot.rotation.z *= decay;
+      }
+      if (rig.leftWristPivot) {
+        const lWrTargetX = -0.16 + Math.sin(this.hoverPhase * 1.3 + 0.4) * 0.055 * motionScale;
+        const lWrTargetZ = Math.cos(this.hoverPhase * 0.95) * 0.048 * motionScale;
+        rig.leftWristPivot.rotation.x += (lWrTargetX - rig.leftWristPivot.rotation.x) * blend;
+        rig.leftWristPivot.rotation.y *= decay;
+        rig.leftWristPivot.rotation.z += (lWrTargetZ - rig.leftWristPivot.rotation.z) * blend;
+      }
+      if (rig.rightWristPivot) {
+        const rWrTargetX = -0.2 + Math.cos(this.hoverPhase * 1.55 + 1.1) * 0.065 * motionScale;
+        const rWrTargetZ = -Math.sin(this.hoverPhase * 1.15 + 0.6) * 0.055 * motionScale;
+        rig.rightWristPivot.rotation.x += (rWrTargetX - rig.rightWristPivot.rotation.x) * blend;
+        rig.rightWristPivot.rotation.y *= decay;
+        rig.rightWristPivot.rotation.z += (rWrTargetZ - rig.rightWristPivot.rotation.z) * blend;
+      }
+      return;
     }
-    if (rig.headPivot && this.state !== ENEMY_STATES.SEARCH) {
-      rig.headPivot.rotation.x += (rest.hRx - rig.headPivot.rotation.x) * blend;
-      const targetHeadY = this.state === ENEMY_STATES.IDLE ? Math.sin(this.hoverPhase * 0.5) * 0.16 * motionScale : 0;
-      rig.headPivot.rotation.y += (targetHeadY - rig.headPivot.rotation.y) * blend;
-      rig.headPivot.rotation.z += (rest.hRz + idleWave * 0.06 - rig.headPivot.rotation.z) * blend;
+
+    if (this.type === ENEMY_TYPES.PHANTOM) {
+      const hipY = rig.restPose?.hipHeight ?? 0.948;
+      const twitch = Math.sin(this.hoverPhase * 1.15) * motionScale;
+
+      if (rig.upperBodyPivot) {
+        const targetY = hipY + Math.sin(this.hoverPhase * 0.7) * 0.008 * motionScale;
+        rig.upperBodyPivot.position.y += (targetY - rig.upperBodyPivot.position.y) * blend;
+        rig.upperBodyPivot.rotation.x += (-0.14 - rig.upperBodyPivot.rotation.x) * blend;
+        rig.upperBodyPivot.rotation.y += (0.05 - rig.upperBodyPivot.rotation.y) * blend;
+        rig.upperBodyPivot.rotation.z +=
+          (-0.055 + Math.sin(this.hoverPhase * 0.65) * 0.015 * motionScale - rig.upperBodyPivot.rotation.z) *
+          blend;
+      }
+      if (rig.neckPivot) {
+        rig.neckPivot.rotation.x += (-0.12 - rig.neckPivot.rotation.x) * blend;
+        rig.neckPivot.rotation.y += (-0.03 - rig.neckPivot.rotation.y) * blend;
+        rig.neckPivot.rotation.z += (0.085 - rig.neckPivot.rotation.z) * blend;
+      }
+      if (rig.headPivot) {
+        rig.headPivot.rotation.x += (0.1 + twitch * 0.03 - rig.headPivot.rotation.x) * blend;
+        rig.headPivot.rotation.z +=
+          (-0.11 + Math.sin(this.hoverPhase * 0.75 + 0.5) * 0.05 * motionScale - rig.headPivot.rotation.z) *
+          blend;
+        if (this.state === ENEMY_STATES.IDLE) {
+          rig.headPivot.rotation.y +=
+            (Math.sin(this.hoverPhase * 0.52) * 0.18 * motionScale - rig.headPivot.rotation.y) *
+            blend;
+        } else if (this.state !== ENEMY_STATES.SEARCH) {
+          rig.headPivot.rotation.y += (0 - rig.headPivot.rotation.y) * blend;
+        }
+      }
+      if (rig.leftLegPivot) {
+        rig.leftLegPivot.rotation.x += (-0.06 - rig.leftLegPivot.rotation.x) * blend;
+        rig.leftLegPivot.rotation.z += (-0.04 - rig.leftLegPivot.rotation.z) * blend;
+      }
+      if (rig.rightLegPivot) {
+        rig.rightLegPivot.rotation.x += (0.04 - rig.rightLegPivot.rotation.x) * blend;
+        rig.rightLegPivot.rotation.z += (0.025 - rig.rightLegPivot.rotation.z) * blend;
+      }
+      if (rig.leftKneePivot) {
+        rig.leftKneePivot.rotation.x += (-0.14 - rig.leftKneePivot.rotation.x) * blend;
+      }
+      if (rig.rightKneePivot) {
+        rig.rightKneePivot.rotation.x += (-0.08 - rig.rightKneePivot.rotation.x) * blend;
+      }
+      if (rig.leftArmPivot) {
+        rig.leftArmPivot.rotation.x += (-0.06 + twitch * 0.03 - rig.leftArmPivot.rotation.x) * blend;
+        rig.leftArmPivot.rotation.y *= decay;
+        rig.leftArmPivot.rotation.z += (-0.06 - rig.leftArmPivot.rotation.z) * blend;
+      }
+      if (rig.rightArmPivot) {
+        rig.rightArmPivot.rotation.x += (0.14 - twitch * 0.03 - rig.rightArmPivot.rotation.x) * blend;
+        rig.rightArmPivot.rotation.y *= decay;
+        rig.rightArmPivot.rotation.z += (0.06 - rig.rightArmPivot.rotation.z) * blend;
+      }
+      if (rig.leftElbowPivot) {
+        rig.leftElbowPivot.rotation.x += (0.24 - rig.leftElbowPivot.rotation.x) * blend;
+        rig.leftElbowPivot.rotation.y *= decay;
+        rig.leftElbowPivot.rotation.z *= decay;
+      }
+      if (rig.rightElbowPivot) {
+        rig.rightElbowPivot.rotation.x += (0.58 - rig.rightElbowPivot.rotation.x) * blend;
+        rig.rightElbowPivot.rotation.y *= decay;
+        rig.rightElbowPivot.rotation.z *= decay;
+      }
+      if (rig.leftWristPivot) {
+        rig.leftWristPivot.rotation.x += (-0.14 - rig.leftWristPivot.rotation.x) * blend;
+        rig.leftWristPivot.rotation.y *= decay;
+        rig.leftWristPivot.rotation.z *= decay;
+      }
+      if (rig.rightWristPivot) {
+        rig.rightWristPivot.rotation.x += (0.12 - rig.rightWristPivot.rotation.x) * blend;
+        rig.rightWristPivot.rotation.y *= decay;
+        rig.rightWristPivot.rotation.z *= decay;
+      }
+      return;
     }
-    if (rig.leftArmPivot) rig.leftArmPivot.rotation.x += (rest.lArmRx - rig.leftArmPivot.rotation.x) * blend;
-    if (rig.rightArmPivot) rig.rightArmPivot.rotation.x += (rest.rArmRx - rig.rightArmPivot.rotation.x) * blend;
-    if (rig.leftElbowPivot) rig.leftElbowPivot.rotation.x += (rest.lElbRx - rig.leftElbowPivot.rotation.x) * blend;
-    if (rig.rightElbowPivot) rig.rightElbowPivot.rotation.x += (rest.rElbRx - rig.rightElbowPivot.rotation.x) * blend;
-    if (rig.leftLegPivot) rig.leftLegPivot.rotation.x += (rest.lLegRx - rig.leftLegPivot.rotation.x) * blend;
-    if (rig.rightLegPivot) rig.rightLegPivot.rotation.x += (rest.rLegRx - rig.rightLegPivot.rotation.x) * blend;
+
+    if (this.type === ENEMY_TYPES.REVENANT) {
+      const hipY = rig.restPose?.hipHeight ?? 1.05;
+      const hoverWave = Math.sin(this.hoverPhase * 1.15) * motionScale;
+
+      if (rig.upperBodyPivot) {
+        const targetY = hipY + hoverWave * 0.032;
+        rig.upperBodyPivot.position.y += (targetY - rig.upperBodyPivot.position.y) * blend;
+        rig.upperBodyPivot.rotation.x += (-0.11 - rig.upperBodyPivot.rotation.x) * blend;
+        rig.upperBodyPivot.rotation.y += (0 - rig.upperBodyPivot.rotation.y) * blend;
+        rig.upperBodyPivot.rotation.z +=
+          (0.035 + Math.sin(this.hoverPhase * 0.65) * 0.025 * motionScale - rig.upperBodyPivot.rotation.z) *
+          blend;
+      }
+      if (rig.neckPivot) {
+        rig.neckPivot.rotation.x += (-0.16 - rig.neckPivot.rotation.x) * blend;
+        rig.neckPivot.rotation.y *= decay;
+        rig.neckPivot.rotation.z +=
+          (-0.095 + Math.sin(this.hoverPhase * 0.75) * 0.035 * motionScale - rig.neckPivot.rotation.z) *
+          blend;
+      }
+      if (rig.headPivot) {
+        rig.headPivot.rotation.x +=
+          (0.1 + Math.sin(this.hoverPhase * 0.85) * 0.035 * motionScale - rig.headPivot.rotation.x) *
+          blend;
+        rig.headPivot.rotation.z +=
+          (0.135 + Math.sin(this.hoverPhase * 1.1 + 0.5) * 0.07 * motionScale - rig.headPivot.rotation.z) *
+          blend;
+        if (this.state === ENEMY_STATES.IDLE) {
+          rig.headPivot.rotation.y +=
+            (Math.sin(this.hoverPhase * 0.42) * 0.15 * motionScale - rig.headPivot.rotation.y) *
+            blend;
+        } else if (this.state !== ENEMY_STATES.SEARCH) {
+          rig.headPivot.rotation.y += (0 - rig.headPivot.rotation.y) * blend;
+        }
+      }
+      if (rig.leftLegPivot) {
+        rig.leftLegPivot.rotation.x += (-0.04 + hoverWave * 0.05 - rig.leftLegPivot.rotation.x) * blend;
+        rig.leftLegPivot.rotation.z += (-0.04 - rig.leftLegPivot.rotation.z) * blend;
+      }
+      if (rig.rightLegPivot) {
+        rig.rightLegPivot.rotation.x += (-0.04 - hoverWave * 0.05 - rig.rightLegPivot.rotation.x) * blend;
+        rig.rightLegPivot.rotation.z += (0.035 - rig.rightLegPivot.rotation.z) * blend;
+      }
+      const idleArmX = 0.08 + Math.sin(this.hoverPhase * 0.75) * 0.04 * motionScale;
+      if (rig.leftArmPivot) {
+        rig.leftArmPivot.rotation.x += (idleArmX - rig.leftArmPivot.rotation.x) * blend;
+        rig.leftArmPivot.rotation.y *= decay;
+        rig.leftArmPivot.rotation.z += (-0.08 - rig.leftArmPivot.rotation.z) * blend;
+      }
+      if (rig.rightArmPivot) {
+        rig.rightArmPivot.rotation.x += (idleArmX - rig.rightArmPivot.rotation.x) * blend;
+        rig.rightArmPivot.rotation.y *= decay;
+        rig.rightArmPivot.rotation.z += (0.09 - rig.rightArmPivot.rotation.z) * blend;
+      }
+      if (rig.leftElbowPivot) {
+        rig.leftElbowPivot.rotation.x += (0.3 - rig.leftElbowPivot.rotation.x) * blend;
+        rig.leftElbowPivot.rotation.y *= decay;
+        rig.leftElbowPivot.rotation.z *= decay;
+      }
+      if (rig.rightElbowPivot) {
+        rig.rightElbowPivot.rotation.x += (0.32 - rig.rightElbowPivot.rotation.x) * blend;
+        rig.rightElbowPivot.rotation.y *= decay;
+        rig.rightElbowPivot.rotation.z *= decay;
+      }
+      if (rig.leftWristPivot) {
+        rig.leftWristPivot.rotation.x += (-0.14 - rig.leftWristPivot.rotation.x) * blend;
+        rig.leftWristPivot.rotation.y *= decay;
+        rig.leftWristPivot.rotation.z *= decay;
+      }
+      if (rig.rightWristPivot) {
+        rig.rightWristPivot.rotation.x += (-0.16 - rig.rightWristPivot.rotation.x) * blend;
+        rig.rightWristPivot.rotation.y *= decay;
+        rig.rightWristPivot.rotation.z *= decay;
+      }
+      return;
+    }
+
+    if (rig.leftLegPivot) rig.leftLegPivot.rotation.x *= decay;
+    if (rig.rightLegPivot) rig.rightLegPivot.rotation.x *= decay;
+    if (rig.leftArmPivot) rig.leftArmPivot.rotation.x *= decay;
+    if (rig.rightArmPivot) rig.rightArmPivot.rotation.x *= decay;
   }
 
   _enterAttackState(playerContext) {
@@ -3745,7 +4575,17 @@ export class EnemyAgent {
   _stepMovementAndAnimate(speed, delta, runtimeOptions) {
     const moveRes = this._moveAlongPath(speed, delta, runtimeOptions);
     if (this.isMovingThisFrame) {
-      this._animateLimbs(speed, delta);
+      const actualMoveDist = this._lastStepMoveDist || 0;
+      this.stridePhase = (this.stridePhase + (actualMoveDist / 1.5) * (Math.PI * 2)) % (Math.PI * 2);
+      const strideAmplitude =
+        this.type === ENEMY_TYPES.REVENANT
+          ? this.state === ENEMY_STATES.CHASE
+            ? 0.7
+            : 0.45
+          : speed > 4
+            ? 0.7
+            : 0.45;
+      this._animateLimbs(this.stridePhase, strideAmplitude, delta);
     } else {
       this._dampLimbs(delta);
     }
@@ -3834,7 +4674,12 @@ export class EnemyAgent {
       };
     }
 
-    this.hoverPhase = (this.hoverPhase + dt * (this._reducedMotion ? 0.6 : 1.8)) % (Math.PI * 2);
+    const motionScale = this._reducedMotion ? 0.35 : 1.0;
+    const attackTimeScale = timeSlowedFlag ? Math.max(0.25, effectiveSpeedMult) : 1.0;
+    if (dt > 0) {
+      this.hoverPhase =
+        (this.hoverPhase + dt * 2.1 * motionScale * attackTimeScale) % (Math.PI * 2);
+    }
     if (this.attackCooldownTimer > 0) this.attackCooldownTimer = Math.max(0, this.attackCooldownTimer - dt);
     if (this.repathCooldown > 0) this.repathCooldown = Math.max(0, this.repathCooldown - scaledDelta);
     if (this._avoidanceSideTimer > 0) {
@@ -3950,12 +4795,19 @@ export class EnemyAgent {
       const isChaseState = this.state === ENEMY_STATES.CHASE || this.state === ENEMY_STATES.ATTACK;
       const isAlertState = this.state === ENEMY_STATES.INVESTIGATE || this.state === ENEMY_STATES.SEARCH;
       if (!this._skipFarVisualArticulation) {
-        this._updateRevenantSpectralEffects(isChaseState, isAlertState, dt, effectiveSpeedMult);
-      } else {
-        this._spectralTime = (this._spectralTime + dt * effectiveSpeedMult) % 1000;
+        this._updateRevenantSpectralEffects(
+          isChaseState,
+          isAlertState,
+          dt,
+          attackTimeScale,
+          this.stunTimer > 0
+        );
+      } else if (dt > 0) {
+        this._spectralTime =
+          (this._spectralTime + dt * attackTimeScale * (this._reducedMotion ? 0.3 : 1.0)) % 1000;
       }
-    } else {
-      this._spectralTime = (this._spectralTime + dt * effectiveSpeedMult) % 1000;
+    } else if (dt > 0) {
+      this._spectralTime = (this._spectralTime + dt * attackTimeScale) % 1000;
     }
 
     const watchersEyeRevealed =
@@ -3967,6 +4819,11 @@ export class EnemyAgent {
     if (this.stunTimer > 0) {
       this.stunTimer = Math.max(0, this.stunTimer - scaledDelta);
       this._dampLimbs(scaledDelta * 0.45);
+      if (!this._reducedMotion && scaledDelta > 0 && this.mesh?.userData?.rig?.headPivot) {
+        const rig = this.mesh.userData.rig;
+        rig.headPivot.rotation.x +=
+          (0.28 - rig.headPivot.rotation.x) * (1 - Math.exp(-8 * scaledDelta));
+      }
       if (this.stunTimer <= 0) {
         this.isStunned = false;
         const targetState = this._preStunState || ENEMY_STATES.PATROL;
@@ -4292,7 +5149,8 @@ export class EnemyAgent {
                   this.mesh.rotation.y = this.yaw;
                 }
                 this.isMovingThisFrame = true;
-                this._animateLimbs(this.config.chaseSpeed * 0.46, scaledDelta);
+                this.stridePhase = (this.stridePhase + (movedDist / 1.5) * (Math.PI * 2)) % (Math.PI * 2);
+                this._animateLimbs(this.stridePhase, 0.32, scaledDelta);
                 repositionMoved = true;
               }
             }
@@ -4469,6 +5327,12 @@ export class EnemyAgent {
           }
         }
 
+        const chaseRig = this.mesh?.userData?.rig;
+        if (chaseRig?.headPivot && scaledDelta > 0) {
+          chaseRig.headPivot.rotation.y +=
+            (0 - chaseRig.headPivot.rotation.y) * (1 - Math.exp(-8 * scaledDelta));
+        }
+
         this._stepMovementAndAnimate(this.config.chaseSpeed, scaledDelta, runtimeOptions);
         break;
       }
@@ -4527,6 +5391,12 @@ export class EnemyAgent {
           }
         }
 
+        const invRig = this.mesh?.userData?.rig;
+        if (invRig?.headPivot && scaledDelta > 0) {
+          invRig.headPivot.rotation.y +=
+            (0 - invRig.headPivot.rotation.y) * (1 - Math.exp(-8 * scaledDelta));
+        }
+
         const moveRes = this._stepMovementAndAnimate(
           this.config.investigateSpeed,
           scaledDelta,
@@ -4574,12 +5444,16 @@ export class EnemyAgent {
         this.yaw += sweepDir * (this.config.turnSpeed * 0.32) * scaledDelta;
         if (this.mesh) {
           this.mesh.rotation.y = this.yaw;
-          const head = this.mesh.userData?.rig?.headPivot;
-          if (head && this.type === ENEMY_TYPES.PHANTOM) {
-            head.rotation.y = Math.sin(this.hoverPhase * 2.2) * 0.72;
-          }
         }
         this._dampLimbs(scaledDelta);
+        const searchRig = this.mesh?.userData?.rig;
+        if (searchRig?.headPivot && scaledDelta > 0) {
+          const sweepSpeed = this.type === ENEMY_TYPES.PHANTOM ? 5.6 : 3.8;
+          const sweepAmp = (this.type === ENEMY_TYPES.PHANTOM ? 0.92 : 0.65) * motionScale;
+          const targetHeadY = Math.sin(this.searchTimer * sweepSpeed) * sweepAmp;
+          searchRig.headPivot.rotation.y +=
+            (targetHeadY - searchRig.headPivot.rotation.y) * (1 - Math.exp(-8 * scaledDelta));
+        }
 
         if (this.searchTimer <= 0) {
           this.awareness = 0;
@@ -4687,6 +5561,16 @@ export class EnemyAgent {
             this.repathCooldown = 0.85;
             this._needsImmediateRepath = false;
           }
+        }
+
+        const patrolRig = this.mesh?.userData?.rig;
+        if (patrolRig?.headPivot && scaledDelta > 0) {
+          const targetHeadY =
+            this.type === ENEMY_TYPES.PHANTOM
+              ? Math.sin(this.stridePhase * 0.5) * 0.35 * motionScale
+              : 0;
+          patrolRig.headPivot.rotation.y +=
+            (targetHeadY - patrolRig.headPivot.rotation.y) * (1 - Math.exp(-8 * scaledDelta));
         }
 
         const moveRes = this._stepMovementAndAnimate(
