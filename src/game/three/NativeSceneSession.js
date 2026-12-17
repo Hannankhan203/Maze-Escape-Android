@@ -807,6 +807,16 @@ export class NativeSceneSession {
         this._syncHorrorLightScaleImmediate(scale);
       },
     };
+    this._horrorCueListenerPosScratch = { x: 0, y: 0, z: 0 };
+    this._horrorCuePayloadScratch = {
+      type: null,
+      worldPos: null,
+      meta: null,
+      elapsedTime: 0,
+      tensionLevel: 0,
+      listenerPos: this._horrorCueListenerPosScratch,
+      maze: null,
+    };
     this.horrorDirector = new HorrorDirector({
       scene: null,
       environment: this._horrorEnvAdapter,
@@ -819,7 +829,7 @@ export class NativeSceneSession {
         this._emitHorrorCallback(this._onHorrorEventEnd, payload),
       onEventCancel: (payload) =>
         this._emitHorrorCallback(this._onHorrorEventCancel, payload),
-      onCue: (payload) => this._emitHorrorCallback(this._onHorrorCue, payload),
+      onCue: (payload) => this._handleHorrorDirectorCue(payload),
     });
     this._collectibleUpdateOptionsScratch = {
       prevPlayerWorldPos: this._prevPlayerPosScratch,
@@ -3254,6 +3264,55 @@ export class NativeSceneSession {
     } catch {
       // Isolate horror callback consumer errors from simulation loop.
     }
+  }
+
+  _handleHorrorDirectorCue(payload) {
+    if (
+      this.isDisposed ||
+      !this._onHorrorCue ||
+      !payload ||
+      payload.handledByAudioEngine ||
+      this._paused ||
+      this._isGameOver ||
+      this._hasWon
+    ) {
+      return;
+    }
+
+    const listenerScratch = this._horrorCueListenerPosScratch;
+    const out = this._horrorCuePayloadScratch;
+    if (!listenerScratch || !out) return;
+
+    const playerPos = this.playerController?.getPosition?.(
+      this._currPlayerPosScratch
+    );
+    if (playerPos) {
+      listenerScratch.x = playerPos.x;
+      listenerScratch.y = playerPos.y;
+      listenerScratch.z = playerPos.z;
+    } else if (this.camera?.position) {
+      listenerScratch.x = this.camera.position.x;
+      listenerScratch.y = this.camera.position.y;
+      listenerScratch.z = this.camera.position.z;
+    } else {
+      listenerScratch.x = 0;
+      listenerScratch.y = 0;
+      listenerScratch.z = 0;
+    }
+
+    out.type = payload.type ?? null;
+    out.worldPos = payload.worldPos ?? null;
+    out.meta = payload.meta ?? null;
+    out.elapsedTime = Number.isFinite(payload.elapsedTime)
+      ? payload.elapsedTime
+      : this._elapsedSec;
+    out.tensionLevel = Number.isFinite(payload.tensionLevel)
+      ? payload.tensionLevel
+      : 0;
+    out.listenerPos = listenerScratch;
+    out.maze = this.mazeSceneData?.maze ?? null;
+
+    this._emitHorrorCallback(this._onHorrorCue, out);
   }
 
   _syncHorrorEnvironmentAdapter() {
@@ -6584,6 +6643,10 @@ export class NativeSceneSession {
       this.cameraShakeIntensity = 0;
       this._hadDamageShake = false;
       this.horrorDirector?.onGameOver?.();
+      this._emitHorrorCallback(this._onHorrorEventCancel, {
+        type: null,
+        reason: 'terminal',
+      });
     }
     if (this._initialized) {
       this._applySpotlightLightState(this._elapsedSec);
@@ -8160,6 +8223,10 @@ export class NativeSceneSession {
       this._hasWon = Boolean(options?.hasWon);
       this.horrorDirector?.reset?.();
       this.horrorDirector?.setLightEffectsSuppressed?.(false);
+      this._emitHorrorCallback(this._onHorrorEventCancel, {
+        type: null,
+        reason: 'reset',
+      });
 
       if (typeof options?.skipSpawnSequence === 'boolean') {
         this._skipSpawnSequence = options.skipSpawnSequence;
@@ -9125,6 +9192,10 @@ export class NativeSceneSession {
     this._onExtractionComplete = null;
     this._onElevatorAudioEvent = null;
     this._emitEnemyAudioEvent({ action: 'stop', immediate: true });
+    this._emitHorrorCallback(this._onHorrorEventCancel, {
+      type: null,
+      reason: 'dispose',
+    });
     this._onFurnitureCue = null;
     this._onHidingAudioEvent = null;
     this._onEnemyAudioFrame = null;
@@ -9141,6 +9212,14 @@ export class NativeSceneSession {
     this._horrorEnvConfig = null;
     this._horrorSyncLightScratch = null;
     this._horrorEnvAdapter = null;
+    this._horrorCueListenerPosScratch = null;
+    if (this._horrorCuePayloadScratch) {
+      this._horrorCuePayloadScratch.worldPos = null;
+      this._horrorCuePayloadScratch.meta = null;
+      this._horrorCuePayloadScratch.listenerPos = null;
+      this._horrorCuePayloadScratch.maze = null;
+      this._horrorCuePayloadScratch = null;
+    }
     this._soundEvent = null;
     this._soundTimer = 0;
     this.cameraShakeIntensity = 0;

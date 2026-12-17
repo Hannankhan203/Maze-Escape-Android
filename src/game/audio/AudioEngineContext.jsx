@@ -20,6 +20,7 @@ import {
 import { EnvironmentalFurnitureSfxController } from './EnvironmentalFurnitureSfxController';
 import { HidingSpotSfxController } from './HidingSpotSfxController';
 import { EnemySfxController } from './EnemySfxController';
+import { HorrorDirectorAudioController } from './HorrorDirectorAudioController';
 import { AudioEngineContext } from './useAudioEngine';
 
 const DEFAULT_SETTINGS = Object.freeze({
@@ -28,6 +29,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   effects: AUDIO_DEFAULTS.effects,
   music: AUDIO_DEFAULTS.music,
   muted: AUDIO_DEFAULTS.muted,
+  spatialAudio: true,
 });
 
 function clampUnit(value, fallback) {
@@ -52,6 +54,10 @@ function normalizeAudioMixSettings(raw = {}) {
     effects: clampUnit(raw?.effects, DEFAULT_SETTINGS.effects),
     music: clampUnit(raw?.music, DEFAULT_SETTINGS.music),
     muted: controllerNormalized.muted,
+    spatialAudio:
+      typeof raw?.spatialAudio === 'boolean'
+        ? raw.spatialAudio
+        : DEFAULT_SETTINGS.spatialAudio,
   };
 }
 
@@ -62,7 +68,8 @@ function areAudioMixSettingsEqual(a, b) {
     a.ambience === b.ambience &&
     a.effects === b.effects &&
     a.music === b.music &&
-    a.muted === b.muted
+    a.muted === b.muted &&
+    a.spatialAudio === b.spatialAudio
   );
 }
 
@@ -105,6 +112,7 @@ export function AudioEngineProvider({
   const furnitureSfxRef = useRef(null);
   const hidingSfxRef = useRef(null);
   const enemySfxRef = useRef(null);
+  const horrorDirectorAudioRef = useRef(null);
   const subtitleListenersRef = useRef(new Set());
   const subtitleClearListenersRef = useRef(new Set());
   const subtitleSeqRef = useRef(0);
@@ -320,6 +328,7 @@ export function AudioEngineProvider({
           master: audioSettingsRef.current.master,
           effects: audioSettingsRef.current.effects,
           muted: audioSettingsRef.current.muted,
+          spatialAudio: audioSettingsRef.current.spatialAudio,
         },
         {
           onSubtitle: emitAudioSubtitle,
@@ -334,6 +343,30 @@ export function AudioEngineProvider({
       enemySfxRef.current = sfxCtrl;
     }
     return enemySfxRef.current;
+  }, [emitAudioSubtitle]);
+
+  const getHorrorDirectorAudioController = useCallback(() => {
+    if (!horrorDirectorAudioRef.current) {
+      const horrorCtrl = new HorrorDirectorAudioController(
+        {
+          master: audioSettingsRef.current.master,
+          ambience: audioSettingsRef.current.ambience,
+          effects: audioSettingsRef.current.effects,
+          muted: audioSettingsRef.current.muted,
+        },
+        {
+          onSubtitle: emitAudioSubtitle,
+        }
+      );
+      if (
+        isAppBackgroundedRef.current ||
+        (AppState.currentState || 'active') !== 'active'
+      ) {
+        horrorCtrl.handleAppBackground();
+      }
+      horrorDirectorAudioRef.current = horrorCtrl;
+    }
+    return horrorDirectorAudioRef.current;
   }, [emitAudioSubtitle]);
 
   // React to SettingsContext audio changes (local hydration, cloud hydration, user edits, sign-out)
@@ -404,6 +437,15 @@ export function AudioEngineProvider({
         master: nextMix.master,
         effects: nextMix.effects,
         muted: nextMix.muted,
+        spatialAudio: nextMix.spatialAudio,
+      });
+    }
+    if (horrorDirectorAudioRef.current) {
+      horrorDirectorAudioRef.current.setVolumeSettings({
+        master: nextMix.master,
+        ambience: nextMix.ambience,
+        effects: nextMix.effects,
+        muted: nextMix.muted,
       });
     }
   }, [settingsContext?.audio]);
@@ -423,6 +465,7 @@ export function AudioEngineProvider({
       furnitureSfxRef.current?.handleAppBackground();
       hidingSfxRef.current?.handleAppBackground();
       enemySfxRef.current?.handleAppBackground();
+      horrorDirectorAudioRef.current?.handleAppBackground();
       if (isMountedRef.current) {
         setIsPauseAmbiencePlaying(false);
       }
@@ -439,6 +482,7 @@ export function AudioEngineProvider({
         furnitureSfxRef.current?.handleAppBackground();
         hidingSfxRef.current?.handleAppBackground();
         enemySfxRef.current?.handleAppBackground();
+        horrorDirectorAudioRef.current?.handleAppBackground();
         if (isMountedRef.current) {
           setIsPauseAmbiencePlaying(false);
         }
@@ -452,6 +496,7 @@ export function AudioEngineProvider({
         furnitureSfxRef.current?.handleAppForeground();
         hidingSfxRef.current?.handleAppForeground();
         enemySfxRef.current?.handleAppForeground();
+        horrorDirectorAudioRef.current?.handleAppForeground();
         if (isMountedRef.current) {
           setIsPauseAmbiencePlaying(
             Boolean(pauseControllerRef.current?.isRunning())
@@ -508,6 +553,10 @@ export function AudioEngineProvider({
       if (enemySfxRef.current) {
         enemySfxRef.current.dispose();
         enemySfxRef.current = null;
+      }
+      if (horrorDirectorAudioRef.current) {
+        horrorDirectorAudioRef.current.dispose();
+        horrorDirectorAudioRef.current = null;
       }
     };
   }, []);
@@ -633,6 +682,15 @@ export function AudioEngineProvider({
           master: nextMix.master,
           effects: nextMix.effects,
           muted: nextMix.muted,
+          spatialAudio: nextMix.spatialAudio,
+        });
+      }
+      if (horrorDirectorAudioRef.current) {
+        horrorDirectorAudioRef.current.setVolumeSettings({
+          master: nextMix.master,
+          ambience: nextMix.ambience,
+          effects: nextMix.effects,
+          muted: nextMix.muted,
         });
       }
       setAudioSettings(nextMix);
@@ -648,6 +706,9 @@ export function AudioEngineProvider({
         if ('effects' in partialSettings) audioPatch.effects = nextMix.effects;
         if ('music' in partialSettings) audioPatch.music = nextMix.music;
         if ('muted' in partialSettings) audioPatch.muted = nextMix.muted;
+        if ('spatialAudio' in partialSettings) {
+          audioPatch.spatialAudio = nextMix.spatialAudio;
+        }
         if (Object.keys(audioPatch).length > 0) {
           settingsContext.updateSettings({ audio: audioPatch });
         }
@@ -760,6 +821,7 @@ export function AudioEngineProvider({
         master: audioSettingsRef.current.master,
         effects: audioSettingsRef.current.effects,
         muted: audioSettingsRef.current.muted,
+        spatialAudio: audioSettingsRef.current.spatialAudio,
       });
       sfxCtrl.stepEnemiesFrame(framePayload);
     },
@@ -779,6 +841,7 @@ export function AudioEngineProvider({
         master: audioSettingsRef.current.master,
         effects: audioSettingsRef.current.effects,
         muted: audioSettingsRef.current.muted,
+        spatialAudio: audioSettingsRef.current.spatialAudio,
       });
       return sfxCtrl.handleEnemyEvent(eventPayload);
     },
@@ -803,6 +866,44 @@ export function AudioEngineProvider({
   const resetEnemyAudio = useCallback(() => {
     if (!enemySfxRef.current) return;
     enemySfxRef.current.resetForMaze();
+  }, []);
+
+  const playHorrorDirectorCue = useCallback(
+    (cuePayload = {}) => {
+      const ctrl = getHorrorDirectorAudioController();
+      ctrl.setVolumeSettings({
+        master: audioSettingsRef.current.master,
+        ambience: audioSettingsRef.current.ambience,
+        effects: audioSettingsRef.current.effects,
+        muted: audioSettingsRef.current.muted,
+      });
+      return ctrl.playCue(cuePayload);
+    },
+    [getHorrorDirectorAudioController]
+  );
+
+  const stopHorrorDirectorAudio = useCallback((options = {}) => {
+    if (!horrorDirectorAudioRef.current) return;
+    if (options && typeof options === 'object' && options.eventType) {
+      horrorDirectorAudioRef.current.stopActive(options);
+      return;
+    }
+    horrorDirectorAudioRef.current.stopAll(options);
+  }, []);
+
+  const pauseHorrorDirectorAudio = useCallback(() => {
+    if (!horrorDirectorAudioRef.current) return;
+    horrorDirectorAudioRef.current.pause();
+  }, []);
+
+  const resumeHorrorDirectorAudio = useCallback(() => {
+    if (!horrorDirectorAudioRef.current) return;
+    horrorDirectorAudioRef.current.resume();
+  }, []);
+
+  const resetHorrorDirectorAudio = useCallback(() => {
+    if (!horrorDirectorAudioRef.current) return;
+    horrorDirectorAudioRef.current.resetForMaze();
   }, []);
 
   const subscribeSubtitles = useCallback((listener) => {
@@ -857,6 +958,11 @@ export function AudioEngineProvider({
       pauseEnemyAudio,
       resumeEnemyAudio,
       resetEnemyAudio,
+      playHorrorDirectorCue,
+      stopHorrorDirectorAudio,
+      pauseHorrorDirectorAudio,
+      resumeHorrorDirectorAudio,
+      resetHorrorDirectorAudio,
       emitAudioSubtitle,
       clearAudioSubtitles,
       subscribeSubtitles,
@@ -890,6 +996,11 @@ export function AudioEngineProvider({
       pauseEnemyAudio,
       resumeEnemyAudio,
       resetEnemyAudio,
+      playHorrorDirectorCue,
+      stopHorrorDirectorAudio,
+      pauseHorrorDirectorAudio,
+      resumeHorrorDirectorAudio,
+      resetHorrorDirectorAudio,
       emitAudioSubtitle,
       clearAudioSubtitles,
       subscribeSubtitles,

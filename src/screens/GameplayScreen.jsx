@@ -512,6 +512,11 @@ export default function GameplayScreen({
     pauseEnemyAudio,
     resumeEnemyAudio,
     resetEnemyAudio,
+    playHorrorDirectorCue,
+    stopHorrorDirectorAudio,
+    pauseHorrorDirectorAudio,
+    resumeHorrorDirectorAudio,
+    resetHorrorDirectorAudio,
     emitAudioSubtitle,
     clearAudioSubtitles,
     subtitleFeed,
@@ -1765,6 +1770,7 @@ export default function GameplayScreen({
       cancelActiveLevelTransition();
       stopElevatorCues?.({ immediate: true });
       resetEnemyAudio?.();
+      resetHorrorDirectorAudio?.();
       clearAudioSubtitles?.('restart_reset');
       touchRouter.resetAll();
       resetAllControlInputs();
@@ -1859,6 +1865,7 @@ export default function GameplayScreen({
       clearWeaponFeedback,
       resetAllControlInputs,
       resetEnemyAudio,
+      resetHorrorDirectorAudio,
       stopElevatorCues,
       touchRouter,
     ]
@@ -2329,6 +2336,7 @@ export default function GameplayScreen({
       cancelActiveLevelTransition();
       stopElevatorCues?.({ immediate: true });
       resetEnemyAudio?.();
+      resetHorrorDirectorAudio?.();
       clearAudioSubtitles?.('restore_cloud_save');
       touchRouter.resetAll();
       resetAllControlInputs();
@@ -2421,6 +2429,7 @@ export default function GameplayScreen({
       onExitSandboxMode,
       resetAllControlInputs,
       resetEnemyAudio,
+      resetHorrorDirectorAudio,
       stopElevatorCues,
       touchRouter,
     ]
@@ -2525,6 +2534,7 @@ export default function GameplayScreen({
     viewportBridgeRef.current?.cancelExtractionSequence?.();
     stopElevatorCues?.({ immediate: true });
     stopEnemyAudio?.({ immediate: true });
+    stopHorrorDirectorAudio?.({ immediate: true });
     clearAudioSubtitles?.('gameplay_exit');
     clearNotifications();
     touchRouter.resetAll();
@@ -2550,6 +2560,7 @@ export default function GameplayScreen({
     resetAllControlInputs,
     stopElevatorCues,
     stopEnemyAudio,
+    stopHorrorDirectorAudio,
     stopPauseAmbience,
     touchRouter,
   ]);
@@ -2923,6 +2934,38 @@ export default function GameplayScreen({
     [playEnemyAudioEvent]
   );
 
+  const handleHorrorCue = useCallback(
+    (cuePayload) => {
+      if (!cuePayload || typeof cuePayload !== 'object') {
+        return;
+      }
+      const paused = Boolean(
+        isPauseMenuOpenRef.current ||
+          isExternalOverlayOpenRef.current ||
+          !isAppActiveRef.current ||
+          isGameOverRef.current ||
+          hasWonRef.current
+      );
+      if (paused) return;
+      playHorrorDirectorCue?.(cuePayload);
+    },
+    [playHorrorDirectorCue]
+  );
+
+  const handleHorrorEventCancel = useCallback(
+    (cancelPayload) => {
+      if (cancelPayload?.reason === 'reset') {
+        resetHorrorDirectorAudio?.();
+        return;
+      }
+      stopHorrorDirectorAudio?.({
+        eventType: cancelPayload?.type || null,
+        immediate: true,
+      });
+    },
+    [resetHorrorDirectorAudio, stopHorrorDirectorAudio]
+  );
+
   const handlePlayerDamage = useCallback(
     (payload) => {
       if (!payload || hasWonRef.current || isGameOverRef.current) return;
@@ -3074,7 +3117,14 @@ export default function GameplayScreen({
     topRightVitalsRef.current?.setStamina(resetStamina);
     setWeaponHud(buildInitialWeaponHud());
     stopEnemyAudio?.({ immediate: true });
-  }, [clearWeaponFeedback, resetAllControlInputs, stopEnemyAudio, touchRouter]);
+    stopHorrorDirectorAudio?.({ immediate: true });
+  }, [
+    clearWeaponFeedback,
+    resetAllControlInputs,
+    stopEnemyAudio,
+    stopHorrorDirectorAudio,
+    touchRouter,
+  ]);
 
   const handleViewportError = useCallback(
     (error) => {
@@ -3085,6 +3135,7 @@ export default function GameplayScreen({
       cancelActiveLevelTransition(error);
       stopElevatorCues?.({ immediate: true });
       stopEnemyAudio?.({ immediate: true });
+      stopHorrorDirectorAudio?.({ immediate: true });
       touchRouter.resetAll();
       resetAllControlInputs();
       clearWeaponFeedback();
@@ -3114,6 +3165,7 @@ export default function GameplayScreen({
       resetAllControlInputs,
       stopElevatorCues,
       stopEnemyAudio,
+      stopHorrorDirectorAudio,
       touchRouter,
     ]
   );
@@ -3375,10 +3427,18 @@ export default function GameplayScreen({
   useEffect(() => {
     if (isEnemyAudioPaused) {
       pauseEnemyAudio?.();
+      pauseHorrorDirectorAudio?.();
     } else {
       resumeEnemyAudio?.();
+      resumeHorrorDirectorAudio?.();
     }
-  }, [isEnemyAudioPaused, pauseEnemyAudio, resumeEnemyAudio]);
+  }, [
+    isEnemyAudioPaused,
+    pauseEnemyAudio,
+    pauseHorrorDirectorAudio,
+    resumeEnemyAudio,
+    resumeHorrorDirectorAudio,
+  ]);
 
   // Synchronize Pause Menu ambience and retry pending cloud settings sync on Pause open.
   useEffect(() => {
@@ -3481,6 +3541,7 @@ export default function GameplayScreen({
       clearLevelTransitionTimers();
       stopElevatorCues?.({ immediate: true });
       stopEnemyAudio?.({ immediate: true });
+      stopHorrorDirectorAudio?.({ immediate: true });
       clearAudioSubtitles?.('unmount');
       clearNotifications();
       touchRouter.resetAll();
@@ -3496,6 +3557,7 @@ export default function GameplayScreen({
       resetAllControlInputs,
       stopElevatorCues,
       stopEnemyAudio,
+      stopHorrorDirectorAudio,
       touchRouter,
     ]
   );
@@ -4637,6 +4699,8 @@ export default function GameplayScreen({
           onHidingAudioEvent={handleHidingAudioEvent}
           onEnemyAudioFrame={handleEnemyAudioFrame}
           onEnemyAudioEvent={handleEnemyAudioEvent}
+          onHorrorCue={handleHorrorCue}
+          onHorrorEventCancel={handleHorrorEventCancel}
           onPlayerDamage={handlePlayerDamage}
           onHidingDenied={handleHidingDenied}
           onMazeSwapped={handleMazeSwapped}

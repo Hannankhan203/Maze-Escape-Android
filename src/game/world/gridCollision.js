@@ -1437,6 +1437,153 @@ export function hasLineOfSightInMaze(x0, z0, x1, z1, maze) {
 }
 
 /**
+ * Counts distinct interior wall cells (`CELL_TYPES.WALL`) crossed along the 2D
+ * horizontal sound path between `(x0, z0)` and `(x1, z1)` using exact zero-allocation
+ * 2D DDA traversal over `maze.grid`.
+ *
+ * Acoustic stability guarantees:
+ * - Excludes both the listener's starting cell and the source's ending cell so
+ *   standing near wall boundaries or doorway frames never falsely triggers occlusion.
+ * - On diagonal corner grazes (`|tMaxX - tMaxZ| <= 1e-3`), allows sound diffraction
+ *   through an open flanking doorway cell instead of abruptly toggling occlusion.
+ * - Caps traversal at `maxWalls` (default `4`) to bound per-query cost.
+ */
+export function countOccludingWallsInMaze(x0, z0, x1, z1, maze, maxWalls = 4) {
+  const grid = maze?.grid;
+  if (
+    !Array.isArray(grid) ||
+    grid.length === 0 ||
+    !Array.isArray(grid[0]) ||
+    !Number.isFinite(x0) ||
+    !Number.isFinite(z0) ||
+    !Number.isFinite(x1) ||
+    !Number.isFinite(z1)
+  ) {
+    return 0;
+  }
+
+  const rows = grid.length;
+  const cols = grid[0].length;
+  if (cols === 0) return 0;
+
+  const dxWorld = x1 - x0;
+  const dzWorld = z1 - z0;
+  const distSq = dxWorld * dxWorld + dzWorld * dzWorld;
+  const minCheckDist = CELL_SIZE * 0.35;
+  if (distSq <= minCheckDist * minCheckDist) {
+    return 0;
+  }
+
+  const originX = -(cols * CELL_SIZE) / 2;
+  const originZ = -(rows * CELL_SIZE) / 2;
+
+  const gx0 = (x0 - originX) / CELL_SIZE;
+  const gz0 = (z0 - originZ) / CELL_SIZE;
+  const gx1 = (x1 - originX) / CELL_SIZE;
+  const gz1 = (z1 - originZ) / CELL_SIZE;
+
+  const startCol = Math.floor(gx0);
+  const startRow = Math.floor(gz0);
+  const endCol = Math.floor(gx1);
+  const endRow = Math.floor(gz1);
+
+  if (startRow === endRow && startCol === endCol) {
+    return 0;
+  }
+
+  const wallCap =
+    Number.isFinite(maxWalls) && maxWalls > 0 ? Math.floor(maxWalls) : 4;
+
+  let col = startCol;
+  let row = startRow;
+
+  const dx = gx1 - gx0;
+  const dz = gz1 - gz0;
+  const stepCol = dx > 0 ? 1 : dx < 0 ? -1 : 0;
+  const stepRow = dz > 0 ? 1 : dz < 0 ? -1 : 0;
+
+  const tDeltaX = stepCol !== 0 ? Math.abs(1 / dx) : Infinity;
+  const tDeltaZ = stepRow !== 0 ? Math.abs(1 / dz) : Infinity;
+
+  let tMaxX =
+    stepCol > 0
+      ? (col + 1 - gx0) * tDeltaX
+      : stepCol < 0
+        ? (gx0 - col) * tDeltaX
+        : Infinity;
+  let tMaxZ =
+    stepRow > 0
+      ? (row + 1 - gz0) * tDeltaZ
+      : stepRow < 0
+        ? (gz0 - row) * tDeltaZ
+        : Infinity;
+
+  let wallCount = 0;
+  const maxSteps = Math.min(rows + cols + 4, 64);
+
+  for (let iter = 0; iter < maxSteps; iter += 1) {
+    if (row === endRow && col === endCol) {
+      break;
+    }
+
+    if (Math.abs(tMaxX - tMaxZ) <= 1e-3) {
+      // Diagonal corner crossing: sound diffracts around an open doorway corner.
+      // Only count a wall if both orthogonal flanking cells are solid walls.
+      const nextCol = col + stepCol;
+      const nextRow = row + stepRow;
+      const flankAIsWall =
+        row >= 0 &&
+        row < rows &&
+        nextCol >= 0 &&
+        nextCol < cols &&
+        grid[row][nextCol] === CELL_TYPES.WALL;
+      const flankBIsWall =
+        nextRow >= 0 &&
+        nextRow < rows &&
+        col >= 0 &&
+        col < cols &&
+        grid[nextRow][col] === CELL_TYPES.WALL;
+      if (flankAIsWall && flankBIsWall) {
+        wallCount += 1;
+        if (wallCount >= wallCap) return wallCap;
+      }
+      col = nextCol;
+      row = nextRow;
+      tMaxX += tDeltaX;
+      tMaxZ += tDeltaZ;
+    } else if (tMaxX < tMaxZ) {
+      col += stepCol;
+      tMaxX += tDeltaX;
+    } else {
+      row += stepRow;
+      tMaxZ += tDeltaZ;
+    }
+
+    if (row === endRow && col === endCol) {
+      break;
+    }
+    if (row === startRow && col === startCol) {
+      continue;
+    }
+
+    if (
+      row >= 0 &&
+      row < rows &&
+      col >= 0 &&
+      col < cols &&
+      grid[row][col] === CELL_TYPES.WALL
+    ) {
+      wallCount += 1;
+      if (wallCount >= wallCap) {
+        return wallCap;
+      }
+    }
+  }
+
+  return wallCount;
+}
+
+/**
  * Authoritative safety margin added to an agent's physical collision radius
  * for navigation planning. Accounts for segment-sampling chord tolerances and
  * continuous movement integration so the planner never approves a passage

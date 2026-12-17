@@ -314,7 +314,15 @@ export class HorrorDirector {
 
   _emitAudioCue(cueType, worldPos = null, meta = null) {
     if (this.isDisposed || !cueType) return;
-    this.audioEngine?.playHorrorDirectorCue?.(cueType, worldPos, meta);
+    let handledByAudioEngine = false;
+    if (typeof this.audioEngine?.playHorrorDirectorCue === 'function') {
+      try {
+        this.audioEngine.playHorrorDirectorCue(cueType, worldPos, meta);
+        handledByAudioEngine = true;
+      } catch {
+        // Isolate audio engine errors from simulation update loop.
+      }
+    }
     if (this._onCue) {
       try {
         this._onCue({
@@ -323,6 +331,7 @@ export class HorrorDirector {
           meta: meta ? { ...meta } : null,
           elapsedTime: this._elapsedSec,
           tensionLevel: this._tensionLevel,
+          handledByAudioEngine,
         });
       } catch {
         // Isolate listener errors from simulation update loop.
