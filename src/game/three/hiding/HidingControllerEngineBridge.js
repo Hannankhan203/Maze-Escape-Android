@@ -310,6 +310,9 @@ export class HidingControllerEngineBridge {
   }
 
   get horrorDirector() {
+    if (this.session?.horrorDirector && !this.session.horrorDirector.isDisposed) {
+      return this.session.horrorDirector;
+    }
     if (this.session?._renderConfig) {
       this._horrorDirectorFallback.reducedMotion = Boolean(
         this.session._renderConfig.reducedMotion

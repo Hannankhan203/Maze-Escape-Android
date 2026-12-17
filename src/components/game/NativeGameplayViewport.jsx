@@ -105,6 +105,10 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     onEnemyAudioEvent = null,
     onPlayerDamage = null,
     onHidingDenied = null,
+    onHorrorEvent = null,
+    onHorrorEventEnd = null,
+    onHorrorEventCancel = null,
+    onHorrorCue = null,
     onMazeSwapped = null,
     onReady = null,
     onMovementBridgeReady = null,
@@ -215,6 +219,10 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   const onEnemyAudioEventRef = useRef(onEnemyAudioEvent);
   const onPlayerDamageRef = useRef(onPlayerDamage);
   const onHidingDeniedRef = useRef(onHidingDenied);
+  const onHorrorEventRef = useRef(onHorrorEvent);
+  const onHorrorEventEndRef = useRef(onHorrorEventEnd);
+  const onHorrorEventCancelRef = useRef(onHorrorEventCancel);
+  const onHorrorCueRef = useRef(onHorrorCue);
   const onMazeSwappedRef = useRef(onMazeSwapped);
   const lookRegionBoundsRef = useRef(null);
   const gestureRef = useRef({
@@ -265,6 +273,10 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   onEnemyAudioEventRef.current = onEnemyAudioEvent;
   onPlayerDamageRef.current = onPlayerDamage;
   onHidingDeniedRef.current = onHidingDenied;
+  onHorrorEventRef.current = onHorrorEvent;
+  onHorrorEventEndRef.current = onHorrorEventEnd;
+  onHorrorEventCancelRef.current = onHorrorEventCancel;
+  onHorrorCueRef.current = onHorrorCue;
   onMazeSwappedRef.current = onMazeSwapped;
 
   const effectivePaused = Boolean(isPaused || !isAppActive);
@@ -890,6 +902,38 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     );
   }, []);
 
+  const getHorrorState = useCallback(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.getHorrorState?.() ?? null;
+    }
+    return null;
+  }, []);
+
+  const getHorrorConfig = useCallback(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.getHorrorConfig?.() ?? null;
+    }
+    return null;
+  }, []);
+
+  const updateHorrorConfig = useCallback((partial = {}) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.updateHorrorConfig?.(partial) ?? null;
+    }
+    return null;
+  }, []);
+
+  const triggerHorrorEvent = useCallback((eventType = null, options = {}) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.triggerHorrorEvent?.(eventType, options) ?? null;
+    }
+    return null;
+  }, []);
+
   const movementBridge = useMemo(
     () => ({
       setMovementInput,
@@ -952,6 +996,10 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       applyDamage,
       getIncapacitatedEnemySnapshots,
       applyRestoredIncapacitatedEnemies,
+      getHorrorState,
+      getHorrorConfig,
+      updateHorrorConfig,
+      triggerHorrorEvent,
       movementInputRef: activeMovementInputRef,
     }),
     [
@@ -1014,6 +1062,10 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       applyDamage,
       getIncapacitatedEnemySnapshots,
       applyRestoredIncapacitatedEnemies,
+      getHorrorState,
+      getHorrorConfig,
+      updateHorrorConfig,
+      triggerHorrorEvent,
       activeMovementInputRef,
     ]
   );
@@ -1353,6 +1405,8 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
           ? { cameraDistancePreset: resolvedConfig.cameraRig.distancePreset }
           : {}),
         thirdPersonMode: resolvedConfig.cameraRig.thirdPersonMode,
+        scareIntensity: resolvedConfig.scareIntensity,
+        visualScaresEnabled: resolvedConfig.visualScaresEnabled,
       },
       { deferIfPaused: effectivePausedRef.current }
     );
@@ -1615,6 +1669,8 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
             cameraMode: currentConfig.cameraRig.mode,
             cameraDistancePreset: currentConfig.cameraRig.distancePreset,
             thirdPersonMode: currentConfig.cameraRig.thirdPersonMode,
+            scareIntensity: currentConfig.scareIntensity,
+            visualScaresEnabled: currentConfig.visualScaresEnabled,
           },
           layoutWidth: width,
           layoutHeight: height,
@@ -1801,6 +1857,38 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
             }
             if (typeof onHidingDeniedRef.current === 'function') {
               onHidingDeniedRef.current(denialPayload);
+            }
+          },
+          onHorrorEvent: (horrorPayload) => {
+            if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
+              return;
+            }
+            if (typeof onHorrorEventRef.current === 'function') {
+              onHorrorEventRef.current(horrorPayload);
+            }
+          },
+          onHorrorEventEnd: (horrorPayload) => {
+            if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
+              return;
+            }
+            if (typeof onHorrorEventEndRef.current === 'function') {
+              onHorrorEventEndRef.current(horrorPayload);
+            }
+          },
+          onHorrorEventCancel: (horrorPayload) => {
+            if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
+              return;
+            }
+            if (typeof onHorrorEventCancelRef.current === 'function') {
+              onHorrorEventCancelRef.current(horrorPayload);
+            }
+          },
+          onHorrorCue: (cuePayload) => {
+            if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
+              return;
+            }
+            if (typeof onHorrorCueRef.current === 'function') {
+              onHorrorCueRef.current(cuePayload);
             }
           },
           onFirstFrame: () => {

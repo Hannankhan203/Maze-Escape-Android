@@ -736,6 +736,8 @@ export function stepSpiritLanternLighting(
     playerPosition = null,
     dt = 0.016,
     reducedMotion = false,
+    lightScale = 1,
+    lightsUnderHorror = false,
   } = {}
 ) {
   if (!envRoot || !envRoot.userData?.isEnvironmentRoot) return 0;
@@ -780,20 +782,50 @@ export function stepSpiritLanternLighting(
     lantern.intensity = 2.6 * nextWeight;
   }
 
+  const s = Number.isFinite(lightScale)
+    ? Math.max(0.03, Math.min(1.25, lightScale))
+    : 1;
+  const underHorror = Boolean(lightsUnderHorror || Math.abs(s - 1) > 1e-4);
+
   const baseLights = ud.baseLightIntensities;
   if (baseLights && ud.lights) {
+    const horrorAmbient = baseLights.ambient * s;
+    const horrorHemi = baseLights.hemi * s;
+    const horrorKey = baseLights.key * s;
+    const horrorFill = baseLights.fill * s;
+
     if (ud.lights.ambientLight) {
-      ud.lights.ambientLight.intensity = baseLights.ambient + 0.24 * nextWeight;
+      ud.lights.ambientLight.intensity =
+        nextWeight > 0
+          ? Math.max(horrorAmbient, baseLights.ambient + 0.24 * nextWeight)
+          : underHorror
+            ? horrorAmbient
+            : baseLights.ambient;
     }
     if (ud.lights.hemiLight) {
-      ud.lights.hemiLight.intensity = baseLights.hemi + 0.28 * nextWeight;
+      ud.lights.hemiLight.intensity =
+        nextWeight > 0
+          ? Math.max(horrorHemi, baseLights.hemi + 0.28 * nextWeight)
+          : underHorror
+            ? horrorHemi
+            : baseLights.hemi;
+    }
+    if (ud.lights.keyLight) {
+      ud.lights.keyLight.intensity = underHorror ? horrorKey : baseLights.key;
     }
     if (ud.lights.fillLight) {
       const useFillLight =
         ud.useFillLight !== undefined ? Boolean(ud.useFillLight) : !isPerformance;
-      ud.lights.fillLight.intensity = !useFillLight
-        ? 0
-        : baseLights.fill + 0.14 * nextWeight;
+      if (!useFillLight) {
+        ud.lights.fillLight.intensity = 0;
+      } else {
+        ud.lights.fillLight.intensity =
+          nextWeight > 0
+            ? Math.max(horrorFill, baseLights.fill + 0.14 * nextWeight)
+            : underHorror
+              ? horrorFill
+              : baseLights.fill;
+      }
     }
   }
 

@@ -121,6 +121,70 @@ export const FRAME_LOOP_DEFAULTS = Object.freeze({
   maxDeltaSec: 0.05,
 });
 
+export const HORROR_INTENSITY_LEVELS = Object.freeze({
+  OFF: 'off',
+  LOW: 'low',
+  MEDIUM: 'medium',
+  HIGH: 'high',
+});
+
+export const HORROR_INTENSITY_PRESETS = Object.freeze({
+  [HORROR_INTENSITY_LEVELS.OFF]: Object.freeze({
+    enabled: false,
+    initialDelay: Infinity,
+    minCooldown: Infinity,
+    maxCooldown: Infinity,
+    scriptedCooldown: Infinity,
+    minScriptedElapsed: Infinity,
+    lightDipDepth: 0,
+    silhouetteMaxOpacity: 0,
+    scriptedWeight: 0,
+  }),
+  [HORROR_INTENSITY_LEVELS.LOW]: Object.freeze({
+    enabled: true,
+    initialDelay: 10.0,
+    minCooldown: 18.0,
+    maxCooldown: 28.0,
+    scriptedCooldown: 75.0,
+    minScriptedElapsed: 40.0,
+    lightDipDepth: 0.42,
+    silhouetteMaxOpacity: 0.45,
+    scriptedWeight: 0.45,
+  }),
+  [HORROR_INTENSITY_LEVELS.MEDIUM]: Object.freeze({
+    enabled: true,
+    initialDelay: 6.0,
+    minCooldown: 10.5,
+    maxCooldown: 18.0,
+    scriptedCooldown: 55.0,
+    minScriptedElapsed: 26.0,
+    lightDipDepth: 0.68,
+    silhouetteMaxOpacity: 0.62,
+    scriptedWeight: 0.85,
+  }),
+  [HORROR_INTENSITY_LEVELS.HIGH]: Object.freeze({
+    enabled: true,
+    initialDelay: 3.5,
+    minCooldown: 5.5,
+    maxCooldown: 10.5,
+    scriptedCooldown: 38.0,
+    minScriptedElapsed: 16.0,
+    lightDipDepth: 0.86,
+    silhouetteMaxOpacity: 0.78,
+    scriptedWeight: 1.25,
+  }),
+});
+
+export function normalizeHorrorIntensity(raw) {
+  if (typeof raw === 'string') {
+    const normalized = raw.trim().toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(HORROR_INTENSITY_PRESETS, normalized)) {
+      return normalized;
+    }
+  }
+  return HORROR_INTENSITY_LEVELS.MEDIUM;
+}
+
 export const RENDER_QUALITY_PRESETS = Object.freeze({
   performance: Object.freeze({
     id: 'performance',
@@ -439,6 +503,13 @@ export function resolveRenderConfig(options = {}) {
       : options.cameraRig?.invertY ?? CAMERA_RIG_DEFAULTS.invertY
   );
   const touchLookSensitivity = resolveTouchLookSensitivity(options);
+  const scareIntensity = normalizeHorrorIntensity(
+    options.scareIntensity ?? options.horrorIntensity
+  );
+  const visualScaresEnabled =
+    typeof options.visualScaresEnabled === 'boolean'
+      ? options.visualScaresEnabled
+      : true;
 
   return Object.freeze({
     presetId,
@@ -446,6 +517,8 @@ export function resolveRenderConfig(options = {}) {
     msaaSamples: rawAntialias ? preset.msaaSamples : 0,
     reducedMotion,
     highContrast,
+    scareIntensity,
+    visualScaresEnabled,
     renderer: Object.freeze({
       ...RENDERER_DEFAULTS,
       antialias: rawAntialias,

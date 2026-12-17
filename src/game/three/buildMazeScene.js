@@ -1141,6 +1141,7 @@ function createMazeSceneController({
     qualityPreset: activeQualityPreset,
     paused: false,
     suppressOutages: false,
+    lightScale: 1,
   };
   const envAtmosphereStepOptions = {
     reducedMotion: false,
@@ -1152,6 +1153,8 @@ function createMazeSceneController({
     playerPosition: null,
     dt: 0,
     reducedMotion: false,
+    lightScale: 1,
+    lightsUnderHorror: false,
   };
 
   const furnitureStepOptions = {
@@ -1540,6 +1543,62 @@ function createMazeSceneController({
       }
       return Boolean(res?.changed);
     },
+    syncHorrorLightScale(lightScale = 1, elapsedSec = 0, syncOptions = {}) {
+      if (disposed) return false;
+      const scale = Number.isFinite(lightScale) ? lightScale : 1;
+      const reducedMotion = Boolean(
+        syncOptions.reducedMotion ?? activeConfig.reducedMotion
+      );
+      const highContrast = Boolean(
+        syncOptions.highContrast ?? activeConfig.highContrast
+      );
+      const qualityPreset = syncOptions.qualityPreset || activeQualityPreset;
+      const underHorror = Boolean(
+        syncOptions.lightsUnderHorror ?? Math.abs(scale - 1) > 1e-4
+      );
+      if (parts.ceilingLightsGroup) {
+        ceilingLightsStepOptions.focusWorldPos = syncLightingFocus(
+          syncOptions.playerPosition,
+          syncOptions.cameraPosition
+        );
+        ceilingLightsStepOptions.reducedMotion = reducedMotion;
+        ceilingLightsStepOptions.highContrast = highContrast;
+        ceilingLightsStepOptions.qualityPreset = qualityPreset;
+        ceilingLightsStepOptions.paused = false;
+        ceilingLightsStepOptions.suppressOutages = true;
+        ceilingLightsStepOptions.lightScale = scale;
+        stepCeilingLights(
+          parts.ceilingLightsGroup,
+          elapsedSec,
+          ceilingLightsStepOptions
+        );
+      }
+      if (parts.elevatorShaftsGroup) {
+        elevatorShaftLightingStepOptions.reducedMotion = reducedMotion;
+        elevatorShaftLightingStepOptions.highContrast = highContrast;
+        elevatorShaftLightingStepOptions.paused = false;
+        elevatorShaftLightingStepOptions.lightScale = scale;
+        syncElevatorShaftsLighting(
+          parts.elevatorShaftsGroup,
+          elapsedSec,
+          elevatorShaftLightingStepOptions
+        );
+      }
+      if (parts.environmentGroup) {
+        spiritLanternStepOptions.active = Boolean(syncOptions.spiritLanternActive);
+        spiritLanternStepOptions.playerPosition = syncOptions.playerPosition || null;
+        spiritLanternStepOptions.dt = 0;
+        spiritLanternStepOptions.reducedMotion = reducedMotion;
+        spiritLanternStepOptions.lightScale = scale;
+        spiritLanternStepOptions.lightsUnderHorror = underHorror;
+        stepSpiritLanternLighting(
+          parts.environmentGroup,
+          scene,
+          spiritLanternStepOptions
+        );
+      }
+      return true;
+    },
     update(deltaSec, elapsedSec, frameOptions = {}) {
       if (disposed || frameOptions.paused) return;
 
@@ -1568,6 +1627,11 @@ function createMazeSceneController({
         );
       }
 
+      const horrorLightScale = Number.isFinite(frameOptions.lightScale)
+        ? frameOptions.lightScale
+        : 1;
+      const lightsUnderHorror = Boolean(frameOptions.lightsUnderHorror);
+
       if (parts.ceilingLightsGroup) {
         ceilingLightsStepOptions.focusWorldPos = focusWorldPos;
         ceilingLightsStepOptions.reducedMotion = reducedMotion;
@@ -1577,6 +1641,7 @@ function createMazeSceneController({
         ceilingLightsStepOptions.suppressOutages = Boolean(
           frameOptions.suppressOutages
         );
+        ceilingLightsStepOptions.lightScale = horrorLightScale;
         stepCeilingLights(
           parts.ceilingLightsGroup,
           elapsedSec,
@@ -1594,7 +1659,7 @@ function createMazeSceneController({
         elevatorShaftLightingStepOptions.reducedMotion = reducedMotion;
         elevatorShaftLightingStepOptions.highContrast = highContrast;
         elevatorShaftLightingStepOptions.paused = false;
-        elevatorShaftLightingStepOptions.lightScale = 1;
+        elevatorShaftLightingStepOptions.lightScale = horrorLightScale;
         syncElevatorShaftsLighting(
           parts.elevatorShaftsGroup,
           elapsedSec,
@@ -1660,6 +1725,8 @@ function createMazeSceneController({
         spiritLanternStepOptions.playerPosition = frameOptions.playerPosition || null;
         spiritLanternStepOptions.dt = dt;
         spiritLanternStepOptions.reducedMotion = reducedMotion;
+        spiritLanternStepOptions.lightScale = horrorLightScale;
+        spiritLanternStepOptions.lightsUnderHorror = lightsUnderHorror;
         stepSpiritLanternLighting(
           parts.environmentGroup,
           scene,

@@ -707,6 +707,8 @@ export default function GameplayScreen({
       invertY: controls?.invertY,
       cameraMode,
       thirdPersonCameraMode: gameplay?.thirdPersonCameraMode,
+      scareIntensity: gameplay?.scareIntensity,
+      visualScaresEnabled: gameplay?.visualScaresEnabled,
     });
   }, [
     cameraMode,
@@ -719,6 +721,8 @@ export default function GameplayScreen({
     settingsContext?.gameplay?.fieldOfView,
     settingsContext?.gameplay?.reducedMotion,
     settingsContext?.gameplay?.thirdPersonCameraMode,
+    settingsContext?.gameplay?.scareIntensity,
+    settingsContext?.gameplay?.visualScaresEnabled,
     settingsContext?.controls?.mouseSensitivity,
     settingsContext?.controls?.touchLookSensitivity,
     settingsContext?.controls?.invertY,

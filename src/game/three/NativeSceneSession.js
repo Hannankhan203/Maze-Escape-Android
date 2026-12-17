@@ -119,6 +119,7 @@ import {
   buildSandboxRuntimePayload,
   isSandboxSession,
 } from '../sandbox/sandboxSession';
+import { HORROR_EVENT_TYPES, HorrorDirector } from './HorrorDirector';
 
 const TWO_PI = Math.PI * 2;
 
@@ -310,6 +311,18 @@ export class NativeSceneSession {
       typeof options.onHidingDenied === 'function'
         ? options.onHidingDenied
         : null;
+    this._onHorrorEvent =
+      typeof options.onHorrorEvent === 'function' ? options.onHorrorEvent : null;
+    this._onHorrorEventEnd =
+      typeof options.onHorrorEventEnd === 'function'
+        ? options.onHorrorEventEnd
+        : null;
+    this._onHorrorEventCancel =
+      typeof options.onHorrorEventCancel === 'function'
+        ? options.onHorrorEventCancel
+        : null;
+    this._onHorrorCue =
+      typeof options.onHorrorCue === 'function' ? options.onHorrorCue : null;
     this._onContextLost =
       typeof options.onContextLost === 'function' ? options.onContextLost : null;
     this._onError =
@@ -747,9 +760,67 @@ export class NativeSceneSession {
       cameraPosition: null,
       spiritLanternActive: false,
       flashlightActive: false,
+      lightScale: 1,
+      lightsUnderHorror: false,
       collectiblesSteppedExternally: true,
       hidingSpotsSteppedExternally: true,
     };
+    this._horrorForwardScratch = { x: 0, z: -1 };
+    this._horrorContextScratch = {
+      playerWorldPos: null,
+      playerForward: this._horrorForwardScratch,
+      playerGridCell: null,
+      suppressAutoEvents: false,
+      health: 100,
+      maxHealth: 100,
+      elapsedTime: 0,
+      enemies: null,
+    };
+    this._horrorTriggerContextScratch = {
+      playerWorldPos: null,
+      playerForward: this._horrorForwardScratch,
+      playerGridCell: null,
+      health: 100,
+      maxHealth: 100,
+      elapsedTime: 0,
+      enemies: null,
+    };
+    this._horrorEnvConfig = {
+      ambientIntensity: 0,
+      hemiIntensity: 0,
+      keyIntensity: 0,
+      fillIntensity: 0,
+    };
+    this._horrorSyncLightScratch = {
+      playerPosition: null,
+      cameraPosition: null,
+      spiritLanternActive: false,
+      lightsUnderHorror: false,
+      reducedMotion: false,
+      highContrast: false,
+      qualityPreset: this._renderConfig.presetId,
+    };
+    this._horrorEnvAdapter = {
+      lights: null,
+      config: this._horrorEnvConfig,
+      onLightScaleChange: (scale) => {
+        this._syncHorrorLightScaleImmediate(scale);
+      },
+    };
+    this.horrorDirector = new HorrorDirector({
+      scene: null,
+      environment: this._horrorEnvAdapter,
+      maze: this.mazeSceneData?.maze ?? null,
+      intensity: this._renderConfig.scareIntensity,
+      visualScaresEnabled: this._renderConfig.visualScaresEnabled,
+      reducedMotion: this._renderConfig.reducedMotion,
+      onEvent: (payload) => this._emitHorrorCallback(this._onHorrorEvent, payload),
+      onEventEnd: (payload) =>
+        this._emitHorrorCallback(this._onHorrorEventEnd, payload),
+      onEventCancel: (payload) =>
+        this._emitHorrorCallback(this._onHorrorEventCancel, payload),
+      onCue: (payload) => this._emitHorrorCallback(this._onHorrorCue, payload),
+    });
     this._collectibleUpdateOptionsScratch = {
       prevPlayerWorldPos: this._prevPlayerPosScratch,
       midPlayerWorldPos: null,
@@ -817,6 +888,7 @@ export class NativeSceneSession {
       this.scene.background = new THREE.Color(
         this._renderConfig.renderer.backgroundColorHex
       );
+      this.horrorDirector?.setScene?.(this.scene);
 
       this.camera = new THREE.PerspectiveCamera(
         computeAdaptiveFov(this._baseFov, this._aspect),
@@ -934,6 +1006,17 @@ export class NativeSceneSession {
         midEntry: Boolean(opts?.midEntry),
       })
     );
+    this._syncHorrorEnvironmentAdapter();
+    if (this.horrorDirector && !this.horrorDirector.isDisposed) {
+      this.horrorDirector.setScene(this.scene);
+      this.horrorDirector.setEnvironment(this._horrorEnvAdapter);
+      this.horrorDirector.setMaze(maze);
+      this.horrorDirector.setLightEffectsSuppressed(false);
+      this.horrorDirector.setPaused(Boolean(this._paused));
+      if (this._isGameOver || this._hasWon) {
+        this.horrorDirector.onGameOver();
+      }
+    }
     const playerGroup = controller.playerGroup || null;
     const pose = controller.cameraPose || null;
     const initialOrientation = controller.playerOrientation || null;
@@ -3162,6 +3245,131 @@ export class NativeSceneSession {
       this.scene.add(this._externalEnemyManager.rootGroup);
     }
     return true;
+  }
+
+  _emitHorrorCallback(cb, payload) {
+    if (this.isDisposed || typeof cb !== 'function') return;
+    try {
+      cb(payload);
+    } catch {
+      // Isolate horror callback consumer errors from simulation loop.
+    }
+  }
+
+  _syncHorrorEnvironmentAdapter() {
+    if (!this._horrorEnvAdapter || !this._horrorEnvConfig) return null;
+    const ud = this.mazeController?.environmentGroup?.userData;
+    if (ud?.lights && ud?.baseLightIntensities) {
+      this._horrorEnvAdapter.lights = ud.lights;
+      this._horrorEnvConfig.ambientIntensity = ud.baseLightIntensities.ambient;
+      this._horrorEnvConfig.hemiIntensity = ud.baseLightIntensities.hemi;
+      this._horrorEnvConfig.keyIntensity = ud.baseLightIntensities.key;
+      this._horrorEnvConfig.fillIntensity = ud.useFillLight
+        ? ud.baseLightIntensities.fill
+        : 0;
+    } else {
+      this._horrorEnvAdapter.lights = null;
+      this._horrorEnvConfig.ambientIntensity = 0;
+      this._horrorEnvConfig.hemiIntensity = 0;
+      this._horrorEnvConfig.keyIntensity = 0;
+      this._horrorEnvConfig.fillIntensity = 0;
+    }
+    return this._horrorEnvAdapter;
+  }
+
+  _syncHorrorLightScaleImmediate(scale = 1) {
+    if (this.isDisposed || !this._initialized || !this.mazeController) return;
+    // Active simulation updates ceiling/shaft/lantern lighting right after
+    // horrorDirector.update(). Only push immediate updates when paused,
+    // terminal, or restored outside the active simulation step.
+    if (this._running && !this._paused && !this._isGameOver && !this._hasWon) {
+      return;
+    }
+    const syncOpts = this._horrorSyncLightScratch;
+    if (!syncOpts) return;
+    const s = Number.isFinite(scale) ? clamp(scale, 0.03, 1.25) : 1;
+    syncOpts.playerPosition =
+      this.playerController?.getPosition?.(this._currPlayerPosScratch) || null;
+    syncOpts.cameraPosition = this.camera?.position || null;
+    syncOpts.spiritLanternActive =
+      (this._gameplayState?.activeEffects?.spiritLanternRemainingMs || 0) > 0 &&
+      !this._shaftDarknessApplied;
+    syncOpts.lightsUnderHorror = Boolean(
+      this.horrorDirector?.isLightsModified?.() && !this._shaftDarknessApplied
+    );
+    syncOpts.reducedMotion = Boolean(this._renderConfig.reducedMotion);
+    syncOpts.highContrast = Boolean(this._renderConfig.highContrast);
+    syncOpts.qualityPreset =
+      this._appliedPresetId || this._renderConfig.presetId;
+    this.mazeController.syncHorrorLightScale?.(s, this._elapsedSec, syncOpts);
+  }
+
+  getHorrorDirector() {
+    return this.horrorDirector || null;
+  }
+
+  getHorrorState() {
+    if (this.isDisposed || !this.horrorDirector) return null;
+    return this.horrorDirector.getState();
+  }
+
+  getHorrorConfig() {
+    if (this.isDisposed || !this.horrorDirector) return null;
+    return this.horrorDirector.getConfig();
+  }
+
+  updateHorrorConfig(partial = {}) {
+    if (this.isDisposed || !partial || typeof partial !== 'object') {
+      return this.getHorrorConfig();
+    }
+    const patch = {};
+    if (partial.intensity !== undefined || partial.scareIntensity !== undefined) {
+      patch.scareIntensity = partial.intensity ?? partial.scareIntensity;
+    }
+    if (partial.visualScaresEnabled !== undefined) {
+      patch.visualScaresEnabled = partial.visualScaresEnabled;
+    }
+    if (partial.reducedMotion !== undefined) {
+      patch.reducedMotion = partial.reducedMotion;
+    }
+    if (Object.keys(patch).length > 0) {
+      this.updateConfig(patch, { deferIfPaused: this._paused });
+    }
+    return this.getHorrorConfig();
+  }
+
+  triggerHorrorEvent(eventType = null, options = {}) {
+    if (this.isDisposed || !this.horrorDirector || !this._initialized) {
+      return null;
+    }
+    this._syncHorrorEnvironmentAdapter();
+    const maze = this.mazeSceneData?.maze ?? null;
+    const playerWorldPos =
+      this.playerController?.getPosition?.(this._currPlayerPosScratch) || null;
+    const playerGridCell =
+      playerWorldPos && maze
+        ? worldToGrid(
+            playerWorldPos.x,
+            playerWorldPos.z,
+            maze,
+            this._currCellScratch
+          )
+        : null;
+    const playerForward = this.cameraRig
+      ? this.cameraRig.getCameraForwardVector(this._horrorForwardScratch)
+      : this._horrorForwardScratch;
+
+    const ctx = this._horrorTriggerContextScratch;
+    ctx.playerWorldPos = playerWorldPos;
+    ctx.playerForward = playerForward;
+    ctx.playerGridCell = playerGridCell;
+    ctx.health = this._gameplayState.health;
+    ctx.maxHealth = this._gameplayState.maxHealth;
+    ctx.elapsedTime = this._elapsedSec;
+    ctx.enemies = this.enemyManager?.getEnemies?.() || null;
+
+    const targetType = eventType || HORROR_EVENT_TYPES.LIGHT_FLICKER;
+    return this.horrorDirector.triggerEvent(targetType, ctx, options);
   }
 
   emitSound(position = null, range = 5.5, duration = 0.6, meta = null) {
@@ -6375,6 +6583,7 @@ export class NativeSceneSession {
       this._soundTimer = 0;
       this.cameraShakeIntensity = 0;
       this._hadDamageShake = false;
+      this.horrorDirector?.onGameOver?.();
     }
     if (this._initialized) {
       this._applySpotlightLightState(this._elapsedSec);
@@ -7400,7 +7609,54 @@ export class NativeSceneSession {
     // 4. Update FOV for ADS zoom without mutating base FOV
     this._syncCameraFov(false, flags);
 
-    // 5. Step environment, Spirit Lantern lighting, flare projectiles, enemy AI & swept collectibles
+    // 5. Step horror director, environment, Spirit Lantern lighting, flare projectiles, enemy AI & swept collectibles
+    const sequenceProtected = this.isSequenceProtected();
+    let horrorLightScale = 1;
+    let lightsUnderHorror = false;
+    if (
+      this.horrorDirector &&
+      !this.horrorDirector.isDisposed &&
+      !this._isGameOver &&
+      !this._hasWon
+    ) {
+      this._syncHorrorEnvironmentAdapter();
+      this.horrorDirector.setLightEffectsSuppressed(extractionAltitudeY > 2.2);
+      const horrorMaze = this.mazeSceneData?.maze ?? null;
+      const horrorPlayerPos =
+        moveResult?.position ||
+        this.playerController?.getPosition?.(this._currPlayerPosScratch) ||
+        null;
+      const horrorPlayerCell =
+        horrorPlayerPos && horrorMaze
+          ? worldToGrid(
+              horrorPlayerPos.x,
+              horrorPlayerPos.z,
+              horrorMaze,
+              this._currCellScratch
+            )
+          : null;
+      const horrorForward = this.cameraRig
+        ? this.cameraRig.getCameraForwardVector(this._horrorForwardScratch)
+        : this._horrorForwardScratch;
+
+      const hCtx = this._horrorContextScratch;
+      hCtx.playerWorldPos = horrorPlayerPos;
+      hCtx.playerForward = horrorForward;
+      hCtx.playerGridCell = horrorPlayerCell;
+      hCtx.suppressAutoEvents = sequenceProtected;
+      hCtx.health = this._gameplayState.health;
+      hCtx.maxHealth = this._gameplayState.maxHealth;
+      hCtx.elapsedTime = this._elapsedSec;
+      hCtx.enemies = this.enemyManager?.getEnemies?.() || null;
+
+      this.horrorDirector.update(dt, hCtx);
+
+      if (extractionAltitudeY <= 2.2) {
+        horrorLightScale = this.horrorDirector.getActiveLightScale();
+        lightsUnderHorror = this.horrorDirector.isLightsModified();
+      }
+    }
+
     const spiritLanternActive =
       (this._gameplayState.activeEffects?.spiritLanternRemainingMs || 0) > 0 &&
       extractionAltitudeY <= 2.2;
@@ -7414,6 +7670,8 @@ export class NativeSceneSession {
     mazeUpdateOpts.cameraPosition = this.camera.position;
     mazeUpdateOpts.spiritLanternActive = spiritLanternActive;
     mazeUpdateOpts.flashlightActive = Boolean(this._isFlashlightLit());
+    mazeUpdateOpts.lightScale = horrorLightScale;
+    mazeUpdateOpts.lightsUnderHorror = lightsUnderHorror;
     mazeUpdateOpts.collectiblesSteppedExternally = true;
     mazeUpdateOpts.hidingSpotsSteppedExternally = true;
     mazeUpdateOpts.suppressOutages = Boolean(
@@ -7422,7 +7680,6 @@ export class NativeSceneSession {
     this.mazeController.update(dt, this._elapsedSec, mazeUpdateOpts);
 
     const enemyManager = this.enemyManager;
-    const sequenceProtected = this.isSequenceProtected();
     if (
       enemyManager &&
       !enemyManager.isDisposed &&
@@ -7689,11 +7946,13 @@ export class NativeSceneSession {
       this._applyingVisualConfig = false;
     }
     if (this._paused && !this._running && this._rafId === null) {
+      this.horrorDirector?.setPaused?.(true);
       return;
     }
     this._paused = true;
     this._running = false;
     this._lastFrameTimeMs = null;
+    this.horrorDirector?.setPaused?.(true);
     if (this._rafId !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(this._rafId);
       this._rafId = null;
@@ -7899,6 +8158,8 @@ export class NativeSceneSession {
       this._lastEmittedExtractionSeqKey = null;
       this._isGameOver = Boolean(options?.isGameOver);
       this._hasWon = Boolean(options?.hasWon);
+      this.horrorDirector?.reset?.();
+      this.horrorDirector?.setLightEffectsSuppressed?.(false);
 
       if (typeof options?.skipSpawnSequence === 'boolean') {
         this._skipSpawnSequence = options.skipSpawnSequence;
@@ -8134,6 +8395,18 @@ export class NativeSceneSession {
           this._syncIncapacitatedEnemiesToHud(true);
         }
 
+        this._syncHorrorEnvironmentAdapter();
+        if (this.horrorDirector && !this.horrorDirector.isDisposed) {
+          this.horrorDirector.setScene(this.scene);
+          this.horrorDirector.setEnvironment(this._horrorEnvAdapter);
+          this.horrorDirector.setMaze(maze);
+          this.horrorDirector.setLightEffectsSuppressed(false);
+          this.horrorDirector.setPaused(Boolean(this._paused));
+          if (this._isGameOver || this._hasWon) {
+            this.horrorDirector.onGameOver();
+          }
+        }
+
         this._flashlightShadowActivated = Boolean(
           this._flashlightActive &&
             Number(this._battery) > 0 &&
@@ -8252,6 +8525,7 @@ export class NativeSceneSession {
       return;
     }
     this._paused = false;
+    this.horrorDirector?.setPaused?.(false);
     this._publishMinimapFrame(true);
     if (!this._firstFrameReported) {
       if (!this.renderSingleFrame()) {
@@ -8310,6 +8584,7 @@ export class NativeSceneSession {
 
     if (this.mazeController) {
       this.mazeController.applyConfig(nextConfig, { renderer: this.renderer });
+      this._syncHorrorEnvironmentAdapter();
       this._syncFlashlightShadowSettings(nextConfig);
       this._applySpotlightLightState(this._elapsedSec);
     }
@@ -8593,6 +8868,14 @@ export class NativeSceneSession {
     }
     this._syncCameraFov(true);
 
+    if (this.horrorDirector && !this.horrorDirector.isDisposed) {
+      this.horrorDirector.updateConfig({
+        scareIntensity: nextConfig.scareIntensity,
+        visualScaresEnabled: nextConfig.visualScaresEnabled,
+        reducedMotion: nextConfig.reducedMotion,
+      });
+    }
+
     const nextVisualSignature = this._buildVisualConfigSignature(nextConfig);
 
     // If visual/preset configuration is unchanged (for example toggling
@@ -8715,6 +8998,13 @@ export class NativeSceneSession {
       // Ignore teardown errors.
     }
     this.playerController = null;
+
+    try {
+      this.horrorDirector?.dispose?.();
+    } catch {
+      // Ignore horror director teardown errors.
+    }
+    this.horrorDirector = null;
 
     try {
       this.mazeController?.dispose?.();
@@ -8841,6 +9131,16 @@ export class NativeSceneSession {
     this._onEnemyAudioEvent = null;
     this._onPlayerDamage = null;
     this._onHidingDenied = null;
+    this._onHorrorEvent = null;
+    this._onHorrorEventEnd = null;
+    this._onHorrorEventCancel = null;
+    this._onHorrorCue = null;
+    this._horrorForwardScratch = null;
+    this._horrorContextScratch = null;
+    this._horrorTriggerContextScratch = null;
+    this._horrorEnvConfig = null;
+    this._horrorSyncLightScratch = null;
+    this._horrorEnvAdapter = null;
     this._soundEvent = null;
     this._soundTimer = 0;
     this.cameraShakeIntensity = 0;

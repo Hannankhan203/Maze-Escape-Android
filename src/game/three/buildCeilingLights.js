@@ -1436,6 +1436,9 @@ export function stepCeilingLights(
   const reducedMotion = Boolean(options.reducedMotion);
   const highContrast = Boolean(options.highContrast);
   const suppressOutages = Boolean(options.suppressOutages);
+  const horrorLightScale = Number.isFinite(options.lightScale)
+    ? clamp(options.lightScale, 0.03, 1.25)
+    : 1;
   const allowAnim = Boolean(presetEnv?.enableFixtureAnimation) && !reducedMotion;
   const allowHalos = Boolean(presetEnv?.enableFixtureHalos);
   const lightBudget = resolveOverheadPointLightBudget(presetId);
@@ -1451,6 +1454,7 @@ export function stepCeilingLights(
   }
 
   const powerLevel = advanceOutageState(outage, dt, reducedMotion, suppressOutages);
+  const effectivePowerLevel = clamp(powerLevel * horrorLightScale, 0, 1.25);
   const fixtures = ud.fixtures;
   const scratch = ud.scratch;
   const dirtyDiffusers = scratch.dirtyDiffuserMeshes;
@@ -1469,11 +1473,17 @@ export function stepCeilingLights(
     }
 
     const flicker = evaluateFlickerFactor(fx, safeElapsed, reducedMotion, allowAnim);
-    const factor = clamp(flicker * powerLevel, 0, 1.05);
+    const factor = clamp(flicker * effectivePowerLevel, 0, 1.25);
     const changed = Math.abs(factor - fx.currentFactor) > 0.008;
     fx.currentFactor = factor;
 
-    if (!changed && dt > 0 && powerLevel > 0.99 && fx.condition === 'working') {
+    if (
+      !changed &&
+      dt > 0 &&
+      effectivePowerLevel > 0.99 &&
+      effectivePowerLevel <= 1.01 &&
+      fx.condition === 'working'
+    ) {
       continue;
     }
 
@@ -1519,7 +1529,7 @@ export function stepCeilingLights(
   }
 
   if (ud.haloNode) {
-    ud.haloNode.visible = allowHalos && powerLevel > 0.02;
+    ud.haloNode.visible = allowHalos && effectivePowerLevel > 0.02;
   }
 
   // 2. Position & modulate strictly budgeted non-shadow PointLight pool
@@ -1527,7 +1537,7 @@ export function stepCeilingLights(
   ud.activeLightBudget = lightBudget;
   if (!Array.isArray(pool) || pool.length === 0) return true;
 
-  if (lightBudget <= 0 || powerLevel <= 0.01 || fixtures.length === 0) {
+  if (lightBudget <= 0 || effectivePowerLevel <= 0.01 || fixtures.length === 0) {
     for (let i = 0; i < pool.length; i += 1) {
       pool[i].intensity = 0;
       pool[i].visible = false;
