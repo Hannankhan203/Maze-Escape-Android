@@ -1,10 +1,11 @@
 import * as THREE from 'three';
-import { placeEnemiesWithReport } from '../generation/enemyPlacement.js';
+import { ENEMY_ARCHETYPES, placeEnemiesWithReport } from '../generation/enemyPlacement.js';
 import { exploreReachableCells } from '../generation/pathfinder.js';
 import {
   allocateEnemyQuantitiesForLevel,
   selectEnemiesForLevel,
 } from '../mechanics/levelProgression.js';
+import { resolveGridCollision } from '../world/gridCollision.js';
 import { CELL_SIZE } from '../world/worldCoords.js';
 import {
   ECHO_PULSE_RADIUS_TILES,
@@ -13,6 +14,20 @@ import {
   EnemyAgent,
 } from './EnemyAgent.js';
 import { DEFAULT_RENDER_QUALITY_PRESET, RENDER_QUALITY_PRESETS } from './renderConfig.js';
+
+const SEPARATION_MARGIN = 0.015;
+const SEPARATION_PASSES = 3;
+const SEPARATION_PROBE_DIST = 0.55;
+const SEPARATION_ZERO_DIST_DIRS = Object.freeze([
+  Object.freeze([1, 0]),
+  Object.freeze([0, 1]),
+  Object.freeze([-1, 0]),
+  Object.freeze([0, -1]),
+  Object.freeze([Math.SQRT1_2, Math.SQRT1_2]),
+  Object.freeze([-Math.SQRT1_2, Math.SQRT1_2]),
+  Object.freeze([-Math.SQRT1_2, -Math.SQRT1_2]),
+  Object.freeze([Math.SQRT1_2, -Math.SQRT1_2]),
+]);
 
 /**
  * Runtime orchestrator for active EnemyAgent instances in THE ABYSS Android.
@@ -30,10 +45,17 @@ export class EnemyManager {
       this.scene.add(this.rootGroup);
     }
 
+    this.maze = null;
+    this._propColliders = null;
     this.enemies = new Map();
     this.isDisposed = false;
     this._cachedEnemiesArray = [];
     this._enemiesArrayDirty = false;
+    this._peerList = [];
+    this._peerListDirty = false;
+    this._updateListScratch = [];
+    this._isUpdating = false;
+    this._needsPostUpdateEnemySync = false;
     this._repathCounter = 0;
 
     this._qualityPreset = options.qualityPreset || DEFAULT_RENDER_QUALITY_PRESET;
@@ -64,12 +86,34 @@ export class EnemyManager {
     this._repathBudgetScratch = { remaining: this._repathBudgetPerFrame };
     this._runtimeStepOptionsScratch = {
       repathBudget: this._repathBudgetScratch,
-      enemyPeers: this._cachedEnemiesArray,
+      enemyPeers: this._peerList,
       reducedMotion: this._reducedMotion,
       particlesEnabled: this._particlesEnabled,
       highContrast: this._highContrast,
     };
     this._lightCandidatesScratch = [];
+    this._sepBlockingCellsScratch = [];
+    this._sepCollisionOutScratch = {
+      x: 0,
+      z: 0,
+      collided: false,
+      hitBoundary: false,
+      hitProp: false,
+      hitX: false,
+      hitZ: false,
+      blockingCells: this._sepBlockingCellsScratch,
+    };
+    this._sepCollisionOptsScratch = {
+      radius: 0.55,
+      propColliders: null,
+      passes: 3,
+      includeEnemyOnly: true,
+      blockingCells: this._sepBlockingCellsScratch,
+      out: this._sepCollisionOutScratch,
+    };
+    this._sepMoveAScratch = { mx: 0, mz: 0 };
+    this._sepMoveBScratch = { mx: 0, mz: 0 };
+    this._sepDirScratch = { nx: 1, nz: 0 };
   }
 
   setScene(scene) {
@@ -145,8 +189,13 @@ export class EnemyManager {
 
   spawnEnemy(options = {}) {
     if (this.isDisposed) return null;
+    const resolvedMaze = options.maze || this.maze || null;
+    if (!this.maze && resolvedMaze) {
+      this.maze = resolvedMaze;
+    }
     const agent = new EnemyAgent({
       ...options,
+      maze: resolvedMaze,
       qualityPreset: options.qualityPreset || this._qualityPreset,
       sensorLightEnabled: false,
       particlesEnabled:
@@ -161,16 +210,45 @@ export class EnemyManager {
     }
     this.enemies.set(agent.id, agent);
     this._enemiesArrayDirty = true;
-    this._reassignRepathStaggers();
-    this._syncDynamicSensorLights(null);
+    this._peerListDirty = true;
+    if (this._isUpdating) {
+      this._needsPostUpdateEnemySync = true;
+    } else {
+      this._reassignRepathStaggers();
+      this._syncDynamicSensorLights(null);
+    }
     return agent;
   }
 
+  removeEnemy(id) {
+    const agent = this.enemies.get(id);
+    if (!agent) return false;
+
+    try {
+      agent.dispose?.();
+    } catch {
+      // Ignore teardown errors during mid-frame removal.
+    }
+    this.enemies.delete(id);
+    this._enemiesArrayDirty = true;
+    this._peerListDirty = true;
+    if (this._isUpdating) {
+      this._needsPostUpdateEnemySync = true;
+    } else {
+      this._reassignRepathStaggers();
+      this._syncDynamicSensorLights(null);
+    }
+    return true;
+  }
+
   _reassignRepathStaggers() {
-    const list = this.getEnemies();
-    const count = list.length;
-    for (let i = 0; i < count; i += 1) {
-      list[i].setRepathStagger(i, count);
+    const count = Math.max(1, this.enemies.size);
+    let slot = 0;
+    for (const agent of this.enemies.values()) {
+      if (agent && !agent.isDisposed) {
+        agent.setRepathStagger?.(slot, count);
+        slot += 1;
+      }
     }
   }
 
@@ -178,6 +256,8 @@ export class EnemyManager {
     if (this.isDisposed) return [];
     this.clear();
     if (!maze?.grid) return [];
+    this.maze = maze;
+    this._propColliders = options?.propColliders || null;
 
     let placements = Array.isArray(maze.enemies) ? maze.enemies : null;
     if (!placements) {
@@ -414,18 +494,52 @@ export class EnemyManager {
     }
 
     const list = this.getEnemies();
-    this._updateResultScratch.enemyCount = list.length;
     if (list.length === 0) {
       return this._updateResultScratch;
     }
 
     const dt = Number.isFinite(delta) && delta > 0 ? Math.min(delta, 0.1) : 0;
+    if (dt <= 0) {
+      let idleActiveCount = 0;
+      let idleChasingCount = 0;
+      let idleIncapCount = 0;
+      for (let i = 0; i < list.length; i += 1) {
+        const enemy = list[i];
+        if (!enemy || enemy.isDisposed) continue;
+        idleActiveCount += 1;
+        if (enemy.isIncapacitated()) {
+          idleIncapCount += 1;
+        } else if (
+          enemy.state === ENEMY_STATES.CHASE ||
+          enemy.state === ENEMY_STATES.ATTACK
+        ) {
+          idleChasingCount += 1;
+        }
+      }
+      this._updateResultScratch.enemyCount = idleActiveCount;
+      this._updateResultScratch.chasingCount = idleChasingCount;
+      this._updateResultScratch.incapacitatedCount = idleIncapCount;
+      return this._updateResultScratch;
+    }
+
     const budgetPerFrame = Number.isInteger(runtimeOptions?.repathBudgetPerFrame)
       ? Math.max(1, runtimeOptions.repathBudgetPerFrame)
       : this._repathBudgetPerFrame;
     this._repathBudgetScratch.remaining = budgetPerFrame;
 
-    this._runtimeStepOptionsScratch.enemyPeers = list;
+    const updateList = this._updateListScratch;
+    updateList.length = 0;
+    this._peerList.length = 0;
+    for (let i = 0; i < list.length; i += 1) {
+      const enemy = list[i];
+      if (!enemy || enemy.isDisposed) continue;
+      updateList.push(enemy);
+      if (enemy.worldPos) {
+        this._peerList.push(enemy);
+      }
+    }
+
+    this._runtimeStepOptionsScratch.enemyPeers = this._peerList;
     this._runtimeStepOptionsScratch.reducedMotion =
       runtimeOptions?.reducedMotion !== undefined
         ? Boolean(runtimeOptions.reducedMotion)
@@ -440,47 +554,290 @@ export class EnemyManager {
         : this._highContrast;
 
     // Rotate starting offset each frame so every enemy gets fair repath budget access
-    const startIdx = list.length > 0 ? this._repathCounter % list.length : 0;
+    const startIdx = updateList.length > 0 ? this._repathCounter % updateList.length : 0;
     this._repathCounter = (this._repathCounter + 1) % 100000;
 
+    let activeCount = 0;
     let chasingCount = 0;
     let incapacitatedCount = 0;
 
-    for (let offset = 0; offset < list.length; offset += 1) {
-      const enemy = list[(startIdx + offset) % list.length];
-      if (!enemy || enemy.isDisposed) continue;
+    this._isUpdating = true;
+    try {
+      for (let offset = 0; offset < updateList.length; offset += 1) {
+        const enemy = updateList[(startIdx + offset) % updateList.length];
+        if (!enemy || enemy.isDisposed || !this.enemies.has(enemy.id)) continue;
 
-      const stepRes = enemy.update(dt, playerContext, this._runtimeStepOptionsScratch);
-      if (enemy.isIncapacitated()) {
-        incapacitatedCount += 1;
-      } else if (
-        enemy.state === ENEMY_STATES.CHASE ||
-        enemy.state === ENEMY_STATES.ATTACK
-      ) {
-        chasingCount += 1;
-      }
+        const stepRes = enemy.update(dt, playerContext, this._runtimeStepOptionsScratch);
+        if (this.isDisposed) {
+          return this._updateResultScratch;
+        }
+        if (enemy.isDisposed || !this.enemies.has(enemy.id)) continue;
 
-      if (stepRes?.attackHit) {
-        this._attackHitsScratch.push(stepRes.attackHit);
+        activeCount += 1;
+        if (enemy.isIncapacitated()) {
+          incapacitatedCount += 1;
+        } else if (
+          enemy.state === ENEMY_STATES.CHASE ||
+          enemy.state === ENEMY_STATES.ATTACK
+        ) {
+          chasingCount += 1;
+        }
+
+        if (stepRes?.attackHit) {
+          this._attackHitsScratch.push(stepRes.attackHit);
+        }
+        if (stepRes?.recoveredFromIncapacitation) {
+          this._recoveredEnemiesScratch.push({
+            id: enemy.id,
+            type: enemy.type,
+          });
+        }
+        if (
+          stepRes?.compromisedSpotId &&
+          !this._compromisedSpotsScratch.includes(stepRes.compromisedSpotId)
+        ) {
+          this._compromisedSpotsScratch.push(stepRes.compromisedSpotId);
+        }
       }
-      if (stepRes?.recoveredFromIncapacitation) {
-        this._recoveredEnemiesScratch.push({
-          id: enemy.id,
-          type: enemy.type,
-        });
-      }
-      if (
-        stepRes?.compromisedSpotId &&
-        !this._compromisedSpotsScratch.includes(stepRes.compromisedSpotId)
-      ) {
-        this._compromisedSpotsScratch.push(stepRes.compromisedSpotId);
-      }
+    } finally {
+      this._isUpdating = false;
+      updateList.length = 0;
     }
 
+    if (this.isDisposed) {
+      return this._updateResultScratch;
+    }
+
+    if (this._needsPostUpdateEnemySync) {
+      this._needsPostUpdateEnemySync = false;
+      this._reassignRepathStaggers();
+    }
+
+    // Refresh active peers in deterministic Map order after all agents finish moving
+    const postList = this.getEnemies();
+    this._peerList.length = 0;
+    for (let i = 0; i < postList.length; i += 1) {
+      const agent = postList[i];
+      if (agent && !agent.isDisposed && agent.worldPos) {
+        this._peerList.push(agent);
+      }
+    }
+    this._peerListDirty = false;
+
+    if (this._peerList.length >= 2 && this.maze) {
+      this._resolveEnemySeparation(dt);
+    }
+
+    this._updateResultScratch.enemyCount = this._peerList.length || activeCount;
     this._updateResultScratch.chasingCount = chasingCount;
     this._updateResultScratch.incapacitatedCount = incapacitatedCount;
     this._syncDynamicSensorLights(playerContext?.playerWorldPos || null);
     return this._updateResultScratch;
+  }
+
+  _getSeparationAgentRadius(agent) {
+    if (Number.isFinite(agent.config?.radius) && agent.config.radius > 0) {
+      return agent.config.radius;
+    }
+    return ENEMY_ARCHETYPES[agent.type]?.radius ?? 0.55;
+  }
+
+  _getSeparationInverseMass(agent) {
+    if (agent.state === ENEMY_STATES.INCAPACITATED || agent.isIncapacitated?.()) {
+      return 0.15;
+    }
+    if (agent.isStunned || agent.stunTimer > 0 || agent.state === ENEMY_STATES.ATTACK) {
+      return 0.25;
+    }
+    if (agent.state === ENEMY_STATES.IDLE || agent.state === ENEMY_STATES.SEARCH) {
+      return 0.65;
+    }
+    return 1.0;
+  }
+
+  _pickClearZeroDistAxis(a, b, rA, rB, pairIdxSeed, propColliders, outDir) {
+    const dirs = SEPARATION_ZERO_DIST_DIRS;
+    const dirCount = dirs.length;
+    const initialDir = dirs[pairIdxSeed % dirCount];
+    let bestUx = initialDir[0];
+    let bestUz = initialDir[1];
+    let bestSpan = -1;
+    const opts = this._sepCollisionOptsScratch;
+    const colOut = this._sepCollisionOutScratch;
+    opts.propColliders = propColliders;
+    opts.passes = 3;
+    opts.includeEnemyOnly = true;
+
+    for (let d = 0; d < dirCount; d += 1) {
+      const dir = dirs[(pairIdxSeed + d) % dirCount];
+      const ux = dir[0];
+      const uz = dir[1];
+
+      opts.radius = rA;
+      resolveGridCollision(
+        a.worldPos.x - ux * SEPARATION_PROBE_DIST,
+        a.worldPos.z - uz * SEPARATION_PROBE_DIST,
+        this.maze,
+        opts
+      );
+      const spanA = Math.hypot(colOut.x - a.worldPos.x, colOut.z - a.worldPos.z);
+
+      opts.radius = rB;
+      resolveGridCollision(
+        b.worldPos.x + ux * SEPARATION_PROBE_DIST,
+        b.worldPos.z + uz * SEPARATION_PROBE_DIST,
+        this.maze,
+        opts
+      );
+      const spanB = Math.hypot(colOut.x - b.worldPos.x, colOut.z - b.worldPos.z);
+
+      const span = spanA + spanB;
+      if (span > bestSpan + 1e-4) {
+        bestSpan = span;
+        bestUx = ux;
+        bestUz = uz;
+      }
+    }
+
+    outDir.nx = bestUx;
+    outDir.nz = bestUz;
+  }
+
+  _moveClampedForSeparation(agent, dx, dz, radius, propColliders, outMove) {
+    if (Math.hypot(dx, dz) <= 1e-6) {
+      outMove.mx = 0;
+      outMove.mz = 0;
+      return;
+    }
+    const prevX = agent.worldPos.x;
+    const prevZ = agent.worldPos.z;
+    const opts = this._sepCollisionOptsScratch;
+    const colOut = this._sepCollisionOutScratch;
+    opts.radius = radius;
+    opts.propColliders = propColliders;
+    opts.passes = 3;
+    opts.includeEnemyOnly = true;
+    resolveGridCollision(prevX + dx, prevZ + dz, this.maze, opts);
+    agent.worldPos.x = colOut.x;
+    agent.worldPos.z = colOut.z;
+    outMove.mx = colOut.x - prevX;
+    outMove.mz = colOut.z - prevZ;
+  }
+
+  /**
+   * Resolves pairwise physical overlap between active enemies using canonical archetype radii
+   * while strictly respecting maze wall and prop colliders (including wall-pinned reaction transfer).
+   */
+  _resolveEnemySeparation(delta = 0) {
+    if (!this.maze || this.enemies.size < 2) return;
+
+    const peers = this._peerList;
+    if (this._peerListDirty || peers.length === 0) {
+      const activeList = this.getEnemies();
+      peers.length = 0;
+      for (let i = 0; i < activeList.length; i += 1) {
+        const agent = activeList[i];
+        if (agent && !agent.isDisposed && agent.worldPos) {
+          peers.push(agent);
+        }
+      }
+      this._peerListDirty = false;
+    }
+
+    const count = peers.length;
+    if (count < 2) return;
+
+    const propColliders = this.maze.propColliders || this._propColliders || null;
+    const maxPairStepPerFrame = Math.max(0.18, 6.0 * Math.max(0, delta));
+    const dirScratch = this._sepDirScratch;
+    const moveA = this._sepMoveAScratch;
+    const moveB = this._sepMoveBScratch;
+
+    for (let pass = 0; pass < SEPARATION_PASSES; pass += 1) {
+      let anySeparated = false;
+      for (let i = 0; i < count - 1; i += 1) {
+        const a = peers[i];
+        if (!a || a.isDisposed || !a.worldPos) continue;
+        const rA = this._getSeparationAgentRadius(a);
+        const wA = this._getSeparationInverseMass(a);
+        const yA = Number.isFinite(a.worldPos.y) ? a.worldPos.y : 0;
+
+        for (let j = i + 1; j < count; j += 1) {
+          const b = peers[j];
+          if (!b || b.isDisposed || !b.worldPos) continue;
+          const yB = Number.isFinite(b.worldPos.y) ? b.worldPos.y : 0;
+          if (Math.abs(yA - yB) > 1.5) continue;
+
+          const rB = this._getSeparationAgentRadius(b);
+          const minDist = rA + rB + SEPARATION_MARGIN;
+          const dx = b.worldPos.x - a.worldPos.x;
+          const dz = b.worldPos.z - a.worldPos.z;
+          const distSq = dx * dx + dz * dz;
+          if (distSq >= minDist * minDist) continue;
+
+          const dist = Math.sqrt(distSq);
+          const overlap = minDist - dist;
+          const step = Math.min(overlap, maxPairStepPerFrame);
+          if (step <= 1e-5) continue;
+
+          let nx;
+          let nz;
+          if (dist > 1e-4) {
+            nx = dx / dist;
+            nz = dz / dist;
+          } else {
+            const pairSeed = i * 5 + j * 11 + (String(a.id) < String(b.id) ? 0 : 3);
+            this._pickClearZeroDistAxis(
+              a,
+              b,
+              rA,
+              rB,
+              pairSeed,
+              propColliders,
+              dirScratch
+            );
+            nx = dirScratch.nx;
+            nz = dirScratch.nz;
+          }
+
+          const wB = this._getSeparationInverseMass(b);
+          const totalW = Math.max(1e-4, wA + wB);
+          const pushA = step * (wA / totalW);
+          const pushB = step * (wB / totalW);
+
+          const reqAx = -nx * pushA;
+          const reqAz = -nz * pushA;
+          const reqBx = nx * pushB;
+          const reqBz = nz * pushB;
+
+          this._moveClampedForSeparation(a, reqAx, reqAz, rA, propColliders, moveA);
+          this._moveClampedForSeparation(b, reqBx, reqBz, rB, propColliders, moveB);
+
+          // Transfer unapplied separation if one agent is pinned against a wall or prop
+          const remAx = reqAx - moveA.mx;
+          const remAz = reqAz - moveA.mz;
+          if (Math.hypot(remAx, remAz) > 1e-4) {
+            this._moveClampedForSeparation(b, -remAx, -remAz, rB, propColliders, moveB);
+          }
+          const remBx = reqBx - moveB.mx;
+          const remBz = reqBz - moveB.mz;
+          if (Math.hypot(remBx, remBz) > 1e-4) {
+            this._moveClampedForSeparation(a, -remBx, -remBz, rA, propColliders, moveA);
+          }
+
+          anySeparated = true;
+        }
+      }
+      if (!anySeparated) break;
+    }
+
+    for (let i = 0; i < count; i += 1) {
+      const agent = peers[i];
+      if (agent && !agent.isDisposed && agent.mesh && agent.worldPos) {
+        agent.mesh.position.x = agent.worldPos.x;
+        agent.mesh.position.z = agent.worldPos.z;
+      }
+    }
   }
 
   resetEnemyStates() {
@@ -513,12 +870,19 @@ export class EnemyManager {
       }
     }
     this.enemies.clear();
+    this.maze = null;
+    this._propColliders = null;
+    this._needsPostUpdateEnemySync = false;
     this._cachedEnemiesArray.length = 0;
     this._enemiesArrayDirty = false;
+    this._peerList.length = 0;
+    this._peerListDirty = false;
+    this._updateListScratch.length = 0;
     this._lightCandidatesScratch.length = 0;
     this._attackHitsScratch.length = 0;
     this._recoveredEnemiesScratch.length = 0;
     this._compromisedSpotsScratch.length = 0;
+    this._sepBlockingCellsScratch.length = 0;
     this.rootGroup?.clear?.();
   }
 

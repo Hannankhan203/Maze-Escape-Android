@@ -3288,7 +3288,7 @@ export class EnemyAgent {
       let repZ = 0;
       for (let i = 0; i < peers.length; i += 1) {
         const peer = peers[i];
-        if (!peer || peer === this || peer.isDisposed || peer.isIncapacitated() || !peer.worldPos) continue;
+        if (!peer || peer === this || peer.isDisposed || !peer.worldPos) continue;
         const peerY = Number.isFinite(peer.worldPos.y) ? peer.worldPos.y : 0;
         if (Math.abs(peerY - selfY) > 1.5) continue;
         const peerRadius = Number.isFinite(peer.config?.radius) ? peer.config.radius : 0.55;
