@@ -121,6 +121,7 @@ export class HazardManager {
         ? resolvedOpts.buildMeshes
         : Boolean(this.scene && !this.hazardsGroup);
     this.hazards = new Map();
+    this.controllers = new Map();
     this.nearbyInteractable = null;
     this.placementReport = null;
     this.isDisposed = false;
@@ -152,7 +153,71 @@ export class HazardManager {
     for (const hazard of this.hazards.values()) {
       hazard.attachEngine?.(this.engine);
     }
+    for (const controller of this.controllers.values()) {
+      if (!controller) continue;
+      if (typeof controller.attachEngine === 'function') {
+        controller.attachEngine(this.engine);
+      } else {
+        controller.engine = this.engine;
+      }
+    }
     return true;
+  }
+
+  registerController(id, controller) {
+    if (this.isDisposed || typeof id !== 'string' || !id.trim() || !controller) {
+      return null;
+    }
+    const key = id.trim();
+    const existing = this.controllers.get(key);
+    if (existing && existing !== controller) {
+      existing.dispose?.();
+    }
+    this.controllers.set(key, controller);
+    if (this.engine) {
+      if (typeof controller.attachEngine === 'function') {
+        controller.attachEngine(this.engine);
+      } else if (!controller.engine) {
+        controller.engine = this.engine;
+      }
+    }
+    return controller;
+  }
+
+  unregisterController(id, { dispose = false } = {}) {
+    if (typeof id !== 'string' || !id.trim()) return false;
+    const key = id.trim();
+    const existing = this.controllers.get(key);
+    if (!existing) return false;
+    this.controllers.delete(key);
+    if (dispose) {
+      existing.dispose?.();
+    }
+    return true;
+  }
+
+  getController(id) {
+    if (typeof id !== 'string' || !id.trim()) return null;
+    return this.controllers.get(id.trim()) || null;
+  }
+
+  getControllers() {
+    return Array.from(this.controllers.values());
+  }
+
+  resetControllers(options = null) {
+    if (this.isDisposed || this.controllers.size === 0) return;
+    for (const controller of this.controllers.values()) {
+      controller?.reset?.(options);
+    }
+  }
+
+  disposeControllers() {
+    if (this.controllers.size === 0) return;
+    for (const controller of this.controllers.values()) {
+      controller?.dispose?.();
+    }
+    this.controllers.clear();
   }
 
   attachVisualGroup(hazardsGroup) {
@@ -301,6 +366,7 @@ export class HazardManager {
   }
 
   clear() {
+    this.resetControllers();
     this.detachFromCollisionIndex();
     this.nearbyInteractable = null;
     for (const hazard of this.hazards.values()) {
@@ -407,6 +473,7 @@ export class HazardManager {
 
   resetHazardStates(collisionIndex = null) {
     if (this.isDisposed) return;
+    this.resetControllers();
     this.nearbyInteractable = null;
     for (const hazard of this.hazards.values()) {
       hazard.resetState();
@@ -724,6 +791,7 @@ export class HazardManager {
     if (this.isDisposed) return false;
     this.isDisposed = true;
     this.clear();
+    this.disposeControllers();
     this.engine = null;
     this.hazardsGroup = null;
     this.scene = null;

@@ -71,24 +71,60 @@ export function resolveCrosshairFeedbackState(
   const pipesActiveHazardId = stealthState?.pipesActiveHazardId || null;
   const pipesFeedback = stealthState?.pipesFeedback || null;
 
+  const steamRepairState = stealthState?.steamRepairState || 'idle';
+  const steamRepairActive = Boolean(stealthState?.steamRepairActive);
+  const steamRepairProgress = Number.isFinite(stealthState?.steamRepairProgress)
+    ? Math.max(0, Math.min(1, stealthState.steamRepairProgress))
+    : 0;
+  const steamRepairReachableHazardId =
+    stealthState?.steamRepairReachableHazardId || null;
+
+  const electricalWiringState = stealthState?.electricalWiringState || 'idle';
+  const electricalWiringActive = Boolean(stealthState?.electricalWiringActive);
+  const electricalWiringProgress = Number.isFinite(
+    stealthState?.electricalWiringProgress
+  )
+    ? Math.max(0, Math.min(1, stealthState.electricalWiringProgress))
+    : 0;
+  const electricalWiringPhase = stealthState?.electricalWiringPhase || 'idle';
+  const electricalWiringReachableHazardId =
+    stealthState?.electricalWiringReachableHazardId || null;
+
+  const nearbyHazardAction = stealthState?.nearbyHazardAction || null;
+  const nearbyHazardLabel = stealthState?.nearbyHazardLabel || null;
+
   const hidingInteractionState = stealthState?.interactionState || 'idle';
   const hidingDenialReason = stealthState?.hidingDenialReason || null;
   const nearbyHidingPrompt = stealthState?.nearbyHidingPrompt || null;
   const exitHidingPrompt = stealthState?.exitHidingPrompt || null;
   const hidingInteractionPrompt = stealthState?.interactionPrompt || null;
 
+  const sharedP05Fields = {
+    rubbleState,
+    targetedPieceId,
+    carriedPieceId,
+    furnitureState,
+    furnitureTargetedHazardId,
+    furnitureActiveHazardId,
+    pipesState,
+    pipesTargetedHazardId,
+    pipesActiveHazardId,
+    steamRepairState,
+    steamRepairActive,
+    steamRepairProgress,
+    steamRepairReachableHazardId,
+    electricalWiringState,
+    electricalWiringActive,
+    electricalWiringProgress,
+    electricalWiringPhase,
+    electricalWiringReachableHazardId,
+    progress: null,
+  };
+
   if (hidingDenialReason) {
     return {
+      ...sharedP05Fields,
       targetState: CROSSHAIR_TARGET_STATES.INVALID_PLACEMENT,
-      rubbleState,
-      targetedPieceId,
-      carriedPieceId,
-      furnitureState,
-      furnitureTargetedHazardId,
-      furnitureActiveHazardId,
-      pipesState,
-      pipesTargetedHazardId,
-      pipesActiveHazardId,
       hintKey: null,
       hintText: hidingInteractionPrompt || 'Cannot hide right now',
     };
@@ -96,16 +132,8 @@ export function resolveCrosshairFeedbackState(
 
   if (feedback || (canPlace && !placementValid)) {
     return {
+      ...sharedP05Fields,
       targetState: CROSSHAIR_TARGET_STATES.INVALID_PLACEMENT,
-      rubbleState,
-      targetedPieceId,
-      carriedPieceId,
-      furnitureState,
-      furnitureTargetedHazardId,
-      furnitureActiveHazardId,
-      pipesState,
-      pipesTargetedHazardId,
-      pipesActiveHazardId,
       hintKey: null,
       hintText: feedback || 'Placement blocked',
     };
@@ -113,16 +141,8 @@ export function resolveCrosshairFeedbackState(
 
   if (furnitureFeedback) {
     return {
+      ...sharedP05Fields,
       targetState: CROSSHAIR_TARGET_STATES.INVALID_PLACEMENT,
-      rubbleState,
-      targetedPieceId,
-      carriedPieceId,
-      furnitureState,
-      furnitureTargetedHazardId,
-      furnitureActiveHazardId,
-      pipesState,
-      pipesTargetedHazardId,
-      pipesActiveHazardId,
       hintKey: null,
       hintText: furnitureFeedback,
     };
@@ -130,16 +150,8 @@ export function resolveCrosshairFeedbackState(
 
   if (pipesFeedback) {
     return {
+      ...sharedP05Fields,
       targetState: CROSSHAIR_TARGET_STATES.INVALID_PLACEMENT,
-      rubbleState,
-      targetedPieceId,
-      carriedPieceId,
-      furnitureState,
-      furnitureTargetedHazardId,
-      furnitureActiveHazardId,
-      pipesState,
-      pipesTargetedHazardId,
-      pipesActiveHazardId,
       hintKey: null,
       hintText: pipesFeedback,
     };
@@ -147,16 +159,10 @@ export function resolveCrosshairFeedbackState(
 
   if (hidingInteractionState === 'entering' || hidingInteractionState === 'exiting') {
     return {
-      targetState: CROSSHAIR_TARGET_STATES.CARRYING,
-      rubbleState,
+      ...sharedP05Fields,
       targetedPieceId: null,
       carriedPieceId: null,
-      furnitureState,
-      furnitureTargetedHazardId,
-      furnitureActiveHazardId,
-      pipesState,
-      pipesTargetedHazardId,
-      pipesActiveHazardId,
+      targetState: CROSSHAIR_TARGET_STATES.CARRYING,
       hintKey: null,
       hintText:
         hidingInteractionState === 'entering'
@@ -167,33 +173,43 @@ export function resolveCrosshairFeedbackState(
 
   if (hidingInteractionState === 'concealed' || stealthState?.isHiding) {
     return {
-      targetState: CROSSHAIR_TARGET_STATES.VALID_TARGET,
-      rubbleState,
+      ...sharedP05Fields,
       targetedPieceId: null,
       carriedPieceId: null,
-      furnitureState,
-      furnitureTargetedHazardId,
-      furnitureActiveHazardId,
-      pipesState,
-      pipesTargetedHazardId,
-      pipesActiveHazardId,
+      targetState: CROSSHAIR_TARGET_STATES.VALID_TARGET,
       hintKey: null,
       hintText: exitHidingPrompt || 'Exit Hiding',
     };
   }
 
+  if (steamRepairActive || steamRepairState === 'repairing') {
+    return {
+      ...sharedP05Fields,
+      targetState: CROSSHAIR_TARGET_STATES.CARRYING,
+      progress: steamRepairProgress,
+      hintKey: null,
+      hintText: 'Sealing steam pipe…',
+    };
+  }
+
+  if (electricalWiringActive || electricalWiringState === 'neutralizing') {
+    return {
+      ...sharedP05Fields,
+      targetState: CROSSHAIR_TARGET_STATES.CARRYING,
+      progress: electricalWiringProgress,
+      hintKey: null,
+      hintText:
+        electricalWiringPhase === 'pull_lever' ||
+        electricalWiringPhase === 'neutralizing'
+          ? 'Pulling breaker…'
+          : 'Isolating breaker…',
+    };
+  }
+
   if (canPlace || rubbleState === 'carrying' || rubbleState === 'placing') {
     return {
+      ...sharedP05Fields,
       targetState: CROSSHAIR_TARGET_STATES.CARRYING,
-      rubbleState,
-      targetedPieceId,
-      carriedPieceId,
-      furnitureState,
-      furnitureTargetedHazardId,
-      furnitureActiveHazardId,
-      pipesState,
-      pipesTargetedHazardId,
-      pipesActiveHazardId,
       hintKey: null,
       hintText: rubbleState === 'placing' ? 'Placing rubble' : 'Place rubble',
     };
@@ -205,16 +221,10 @@ export function resolveCrosshairFeedbackState(
     furnitureState === 'releasing'
   ) {
     return {
-      targetState: CROSSHAIR_TARGET_STATES.CARRYING,
-      rubbleState,
+      ...sharedP05Fields,
       targetedPieceId: furnitureTargetedHazardId,
       carriedPieceId: furnitureActiveHazardId,
-      furnitureState,
-      furnitureTargetedHazardId,
-      furnitureActiveHazardId,
-      pipesState,
-      pipesTargetedHazardId,
-      pipesActiveHazardId,
+      targetState: CROSSHAIR_TARGET_STATES.CARRYING,
       hintKey: null,
       hintText:
         furnitureState === 'releasing' ? 'Releasing furniture' : 'Handling furniture',
@@ -227,16 +237,10 @@ export function resolveCrosshairFeedbackState(
     pipesState === 'releasing'
   ) {
     return {
-      targetState: CROSSHAIR_TARGET_STATES.CARRYING,
-      rubbleState,
+      ...sharedP05Fields,
       targetedPieceId: pipesTargetedHazardId,
       carriedPieceId: pipesActiveHazardId,
-      furnitureState,
-      furnitureTargetedHazardId,
-      furnitureActiveHazardId,
-      pipesState,
-      pipesTargetedHazardId,
-      pipesActiveHazardId,
+      targetState: CROSSHAIR_TARGET_STATES.CARRYING,
       hintKey: null,
       hintText: pipesState === 'releasing' ? 'Placing pipes' : 'Carrying pipes',
     };
@@ -249,13 +253,11 @@ export function resolveCrosshairFeedbackState(
     !stealthState?.isHazardActive
   ) {
     const baseWeaponFeedback = {
-      rubbleState,
+      ...sharedP05Fields,
       targetedPieceId: null,
       carriedPieceId: null,
-      furnitureState,
       furnitureTargetedHazardId: null,
       furnitureActiveHazardId: null,
-      pipesState,
       pipesTargetedHazardId: null,
       pipesActiveHazardId: null,
     };
@@ -290,6 +292,57 @@ export function resolveCrosshairFeedbackState(
       };
     }
 
+    if (canPickup) {
+      return {
+        ...baseWeaponFeedback,
+        targetedPieceId,
+        targetState: CROSSHAIR_TARGET_STATES.VALID_TARGET,
+        hintKey: null,
+        hintText: 'Pick up rubble',
+      };
+    }
+
+    if (furnitureCanGrip) {
+      return {
+        ...baseWeaponFeedback,
+        furnitureTargetedHazardId,
+        targetState: CROSSHAIR_TARGET_STATES.VALID_TARGET,
+        hintKey: null,
+        hintText: 'Grip furniture',
+      };
+    }
+
+    if (pipesCanGrip) {
+      return {
+        ...baseWeaponFeedback,
+        pipesTargetedHazardId,
+        targetState: CROSSHAIR_TARGET_STATES.VALID_TARGET,
+        hintKey: null,
+        hintText: 'Pick up pipes',
+      };
+    }
+
+    if (steamRepairReachableHazardId || nearbyHazardAction === 'seal_steam_pipe') {
+      return {
+        ...baseWeaponFeedback,
+        targetState: CROSSHAIR_TARGET_STATES.VALID_TARGET,
+        hintKey: null,
+        hintText: nearbyHazardLabel || 'Seal Steam Pipe',
+      };
+    }
+
+    if (
+      electricalWiringReachableHazardId ||
+      nearbyHazardAction === 'insulate_wiring'
+    ) {
+      return {
+        ...baseWeaponFeedback,
+        targetState: CROSSHAIR_TARGET_STATES.VALID_TARGET,
+        hintKey: null,
+        hintText: nearbyHazardLabel || 'Insulate Exposed Wiring',
+      };
+    }
+
     if (nearbyHidingPrompt) {
       return {
         ...baseWeaponFeedback,
@@ -309,16 +362,8 @@ export function resolveCrosshairFeedbackState(
 
   if (canPickup || rubbleState === 'picking_up') {
     return {
+      ...sharedP05Fields,
       targetState: CROSSHAIR_TARGET_STATES.VALID_TARGET,
-      rubbleState,
-      targetedPieceId,
-      carriedPieceId,
-      furnitureState,
-      furnitureTargetedHazardId,
-      furnitureActiveHazardId,
-      pipesState,
-      pipesTargetedHazardId,
-      pipesActiveHazardId,
       hintKey: null,
       hintText: rubbleState === 'picking_up' ? 'Lifting rubble' : 'Pick up rubble',
     };
@@ -326,16 +371,10 @@ export function resolveCrosshairFeedbackState(
 
   if (furnitureCanGrip || furnitureState === 'gripping') {
     return {
-      targetState: CROSSHAIR_TARGET_STATES.VALID_TARGET,
-      rubbleState,
+      ...sharedP05Fields,
       targetedPieceId: furnitureTargetedHazardId,
       carriedPieceId: furnitureActiveHazardId,
-      furnitureState,
-      furnitureTargetedHazardId,
-      furnitureActiveHazardId,
-      pipesState,
-      pipesTargetedHazardId,
-      pipesActiveHazardId,
+      targetState: CROSSHAIR_TARGET_STATES.VALID_TARGET,
       hintKey: null,
       hintText:
         furnitureState === 'gripping'
@@ -346,50 +385,61 @@ export function resolveCrosshairFeedbackState(
 
   if (pipesCanGrip || pipesState === 'gripping') {
     return {
-      targetState: CROSSHAIR_TARGET_STATES.VALID_TARGET,
-      rubbleState,
+      ...sharedP05Fields,
       targetedPieceId: pipesTargetedHazardId,
       carriedPieceId: pipesActiveHazardId,
-      furnitureState,
-      furnitureTargetedHazardId,
-      furnitureActiveHazardId,
-      pipesState,
-      pipesTargetedHazardId,
-      pipesActiveHazardId,
+      targetState: CROSSHAIR_TARGET_STATES.VALID_TARGET,
       hintKey: null,
       hintText:
         pipesState === 'gripping' ? 'Picking up pipes' : 'Pick up pipes',
     };
   }
 
+  if (steamRepairReachableHazardId || nearbyHazardAction === 'seal_steam_pipe') {
+    return {
+      ...sharedP05Fields,
+      targetState: CROSSHAIR_TARGET_STATES.VALID_TARGET,
+      hintKey: null,
+      hintText: nearbyHazardLabel || 'Seal Steam Pipe',
+    };
+  }
+
+  if (
+    electricalWiringReachableHazardId ||
+    nearbyHazardAction === 'insulate_wiring'
+  ) {
+    return {
+      ...sharedP05Fields,
+      targetState: CROSSHAIR_TARGET_STATES.VALID_TARGET,
+      hintKey: null,
+      hintText: nearbyHazardLabel || 'Insulate Exposed Wiring',
+    };
+  }
+
   if (nearbyHidingPrompt) {
     return {
-      targetState: CROSSHAIR_TARGET_STATES.VALID_TARGET,
-      rubbleState,
+      ...sharedP05Fields,
       targetedPieceId: null,
       carriedPieceId: null,
-      furnitureState,
       furnitureTargetedHazardId: null,
       furnitureActiveHazardId: null,
-      pipesState,
       pipesTargetedHazardId: null,
       pipesActiveHazardId: null,
+      targetState: CROSSHAIR_TARGET_STATES.VALID_TARGET,
       hintKey: null,
       hintText: nearbyHidingPrompt,
     };
   }
 
   return {
-    targetState: CROSSHAIR_TARGET_STATES.NORMAL,
-    rubbleState,
+    ...sharedP05Fields,
     targetedPieceId: null,
     carriedPieceId: null,
-    furnitureState,
     furnitureTargetedHazardId: null,
     furnitureActiveHazardId: null,
-    pipesState,
     pipesTargetedHazardId: null,
     pipesActiveHazardId: null,
+    targetState: CROSSHAIR_TARGET_STATES.NORMAL,
     hintKey: null,
     hintText: null,
   };

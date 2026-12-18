@@ -1073,13 +1073,23 @@ export class PlayerController {
       ? FALLING_PIPES_CONSTANTS?.traversalSpeedScale ?? 0.78
       : 1.0;
 
+    const extraSpeedScale =
+      typeof options?.extraSpeedScale === 'number' &&
+      Number.isFinite(options.extraSpeedScale)
+        ? clamp(options.extraSpeedScale, 0.1, 1.0)
+        : 1.0;
+
     const canAttemptSprint =
-      wantsSprint && !this._isExhausted && analogScale > 0.1;
+      wantsSprint &&
+      !this._isExhausted &&
+      analogScale > 0.1 &&
+      extraSpeedScale >= 0.999;
     const targetSpeed =
       (canAttemptSprint ? this.config.sprintSpeed : this.config.walkSpeed) *
       analogScale *
       this.getMovementSpeedMultiplier() *
-      pipeSpeedScale;
+      pipeSpeedScale *
+      extraSpeedScale;
     const stepDist = Math.max(0, targetSpeed) * dt;
     const deltaX = dirX * stepDist;
     const deltaZ = dirZ * stepDist;
@@ -1185,6 +1195,109 @@ export class PlayerController {
     }
 
     return this._populateUpdateResult(collided, hitBoundary);
+  }
+
+  /**
+   * Synchronizes coupled world-space displacement driven externally by a P05
+   * hazard controller (e.g. RottenFurnitureController / FallingPipesController)
+   * without running standard moveWithSubsteps again.
+   */
+  syncCoupledDisplacement(
+    deltaSec = 0,
+    worldDx = 0,
+    worldDz = 0,
+    targetYaw = null
+  ) {
+    if (this._disposed || !this._initialized) return false;
+
+    const rawDt = Number.isFinite(deltaSec) ? Math.max(0, deltaSec) : 0;
+    const dt = Math.min(rawDt, this.config.maxDeltaSec);
+    const dx = Number.isFinite(worldDx) ? worldDx : 0;
+    const dz = Number.isFinite(worldDz) ? worldDz : 0;
+
+    const startX = this._position.x;
+    const startZ = this._position.z;
+    const nextX = startX + dx;
+    const nextZ = startZ + dz;
+
+    this._position.x = nextX;
+    this._position.z = nextZ;
+    this._stepTraversalElevation(nextX, nextZ, dt);
+
+    const actualDistance = Math.hypot(nextX - startX, nextZ - startZ);
+    const moved = actualDistance > MOVE_EPSILON;
+    this._moved = moved;
+    this._isSprinting = false;
+    this._actualSpeed = moved && dt > 1e-6 ? actualDistance / dt : 0;
+    this._hasMidPosition = false;
+
+    if (moved) {
+      this._moveDirection.x = (nextX - startX) / actualDistance;
+      this._moveDirection.z = (nextZ - startZ) / actualDistance;
+    } else {
+      this._moveDirection.x = 0;
+      this._moveDirection.z = 0;
+    }
+
+    if (Number.isFinite(targetYaw)) {
+      if (dt > 0) {
+        this._rotateYawToward(targetYaw, dt, this._turnSpeed);
+      } else {
+        this._yaw = normalizeAngle(targetYaw);
+      }
+    }
+
+    if (this._playerGroup?.position) {
+      this._playerGroup.position.set(
+        this._position.x,
+        this._position.y,
+        this._position.z
+      );
+    }
+    if (this._playerGroup?.rotation) {
+      this._playerGroup.rotation.y = this._yaw;
+    }
+
+    this._syncCurrentCell();
+    if (dt > 0) {
+      this._stepStaminaRegen(dt);
+    }
+    return moved;
+  }
+
+  /**
+   * Synchronizes PlayerController motion telemetry, stamina recovery, and
+   * traversal grounding after an external coupled movement step (e.g.
+   * RottenFurnitureController or FallingPipesController push/pull).
+   */
+  syncCoupledDisplacement(dt, worldDx = 0, worldDz = 0, yaw = undefined) {
+    if (this._disposed) {
+      return this._populateUpdateResult(false, false);
+    }
+    const clampedDt = clampFinite(dt, 0, this.config.maxDeltaSec, 0);
+    const dx = Number.isFinite(worldDx) ? worldDx : 0;
+    const dz = Number.isFinite(worldDz) ? worldDz : 0;
+    const dist = Math.hypot(dx, dz);
+    const moved = dist > MOVE_EPSILON;
+    this._moved = moved;
+    this._isSprinting = false;
+    this._actualSpeed = moved && clampedDt > 1e-5 ? dist / clampedDt : 0;
+    if (moved) {
+      this._moveDirection.x = dx / dist;
+      this._moveDirection.z = dz / dist;
+    } else {
+      this._moveDirection.x = 0;
+      this._moveDirection.z = 0;
+    }
+    if (typeof yaw === 'number' && Number.isFinite(yaw)) {
+      this.setYaw(yaw);
+    }
+    if (clampedDt > 0) {
+      this._stepTraversalElevation(this._position.x, this._position.z, clampedDt);
+      this._stepStaminaRegen(clampedDt);
+    }
+    this._syncCurrentCell();
+    return this._populateUpdateResult(false, false);
   }
 
   /**

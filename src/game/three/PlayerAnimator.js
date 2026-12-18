@@ -338,6 +338,72 @@ export class PlayerAnimator {
     this._tpLastHammerCock = NaN;
     this._tpLastTriggerPull = NaN;
 
+    // Procedural Rubble Handling channels (zero per-frame allocations)
+    this._rubbleMode = RUBBLE_ANIM_MODES.NONE;
+    this._rubbleProgress = 0;
+    this._rubbleBlend = 0;
+    this._rubbleCrouch = 0;
+    this._rubbleReach = 0;
+    this._rubbleCarry = 0;
+    this._rubbleEffort = 0;
+    this._rubbleGazeDown = 0;
+    this._rubbleGripWidth = 0.34;
+    this._rubbleReleaseOpen = 0;
+
+    // Procedural Rotten Furniture Handling channels (zero per-frame allocations)
+    this._furnitureMode = FURNITURE_ANIM_MODES.NONE;
+    this._furnitureProgress = 0;
+    this._furnitureBlend = 0;
+    this._furnitureCrouch = 0;
+    this._furnitureReach = 0;
+    this._furnitureBrace = 0;
+    this._furniturePushSign = 0;
+    this._furnitureStrafeSign = 0;
+    this._furnitureHeightNorm = 0;
+    this._furnitureEffort = 0;
+    this._furnitureGazeDown = 0;
+    this._furnitureReleaseOpen = 0;
+
+    // Procedural Falling Pipes & Fixtures Handling channels (zero per-frame allocations)
+    this._pipesMode = PIPES_ANIM_MODES.NONE;
+    this._pipesProgress = 0;
+    this._pipesBlend = 0;
+    this._pipesCrouch = 0;
+    this._pipesReach = 0;
+    this._pipesCarry = 0;
+    this._pipesEffort = 0;
+    this._pipesGazeDown = 0;
+    this._pipesGripWidth = 0.52;
+    this._pipesIsHeavy = true;
+    this._pipesReleaseOpen = 0;
+    this._pipesPushSign = 0;
+    this._pipesStrafeSign = 0;
+    this._pipesPlaceTurn = 0;
+
+    // Procedural Steam Pipe Burst Tape Repair channels (zero per-frame allocations)
+    this._steamRepairMode = STEAM_REPAIR_ANIM_MODES.NONE;
+    this._steamRepairProgress = 0;
+    this._steamRepairBlend = 0;
+    this._steamRepairCrouch = 0;
+    this._steamRepairReach = 0;
+    this._steamRepairWrapPhase = 0;
+    this._steamRepairTension = 0;
+    this._steamRepairSmooth = 0;
+    this._steamRepairEffort = 0;
+    this._steamRepairGazeDown = 0;
+
+    // Procedural Exposed Electrical Wiring Isolation Breaker Neutralization channels (zero per-frame allocations)
+    this._elecMode = ELECTRICAL_WIRING_ANIM_MODES.NONE;
+    this._elecProgress = 0;
+    this._elecBlend = 0;
+    this._elecCrouch = 0;
+    this._elecReach = 0;
+    this._elecGrip = 0;
+    this._elecPull = 0;
+    this._elecEffort = 0;
+    this._elecGazeDown = 0;
+    this._elecRelease = 0;
+
     // Procedural Metal Cupboard hiding channels
     this._cupboardMode = METAL_CUPBOARD_ANIM_MODES.NONE;
     this._cupboardProgress = 0;
@@ -471,9 +537,120 @@ export class PlayerAnimator {
     this._ssApproachMove = 0;
     this._ssUrgency = 0;
 
+    // P05 Hazard Interaction Channels
+    this._rubbleMode = RUBBLE_ANIM_MODES.NONE;
+    this._rubbleProgress = 0;
+    this._rubbleBlend = 0;
+    this._rubbleCrouch = 0;
+    this._rubbleReach = 0;
+    this._rubbleCarry = 0;
+    this._rubbleEffort = 0;
+    this._rubbleGazeDown = 0;
+    this._rubbleGripWidth = 0.34;
+    this._rubbleReleaseOpen = 0;
+
+    this._furnMode = FURNITURE_ANIM_MODES.NONE;
+    this._furnProgress = 0;
+    this._furnBlend = 0;
+    this._furnCrouch = 0;
+    this._furnReach = 0;
+    this._furnBrace = 0;
+    this._furnEffort = 0;
+    this._furnPushSign = 0;
+    this._furnStrafeSign = 0;
+    this._furnGripHeight = 0.5;
+    this._furnGazeDown = 0;
+    this._furnReleaseOpen = 0;
+
+    this._pipesMode = PIPES_ANIM_MODES.NONE;
+    this._pipesProgress = 0;
+    this._pipesBlend = 0;
+    this._pipesCrouch = 0;
+    this._pipesReach = 0;
+    this._pipesCarry = 0;
+    this._pipesEffort = 0;
+    this._pipesPushSign = 0;
+    this._pipesStrafeSign = 0;
+    this._pipesCarrySide = 0;
+    this._pipesGazeDown = 0;
+    this._pipesReleaseOpen = 0;
+
+    this._steamMode = STEAM_REPAIR_ANIM_MODES.NONE;
+    this._steamProgress = 0;
+    this._steamBlend = 0;
+    this._steamReach = 0;
+    this._steamTapeWrap = 0;
+    this._steamWrapPhase = 0;
+    this._steamGazePitch = 0;
+
+    this._elecMode = ELECTRICAL_WIRING_ANIM_MODES.NONE;
+    this._elecProgress = 0;
+    this._elecBlend = 0;
+    this._elecReach = 0;
+    this._elecLeverThrow = 0;
+    this._elecInsulate = 0;
+    this._elecWrapPhase = 0;
+    this._elecGazePitch = 0;
+
     if (playerGroup) {
       this.initialize(playerGroup, config);
     }
+  }
+
+  clearP05HazardStates() {
+    this._rubbleMode = RUBBLE_ANIM_MODES.NONE;
+    this._rubbleProgress = 0;
+    this._rubbleBlend = 0;
+    this._rubbleCrouch = 0;
+    this._rubbleReach = 0;
+    this._rubbleCarry = 0;
+    this._rubbleEffort = 0;
+    this._rubbleGazeDown = 0;
+    this._rubbleGripWidth = 0.34;
+    this._rubbleReleaseOpen = 0;
+
+    this._furnMode = FURNITURE_ANIM_MODES.NONE;
+    this._furnProgress = 0;
+    this._furnBlend = 0;
+    this._furnCrouch = 0;
+    this._furnReach = 0;
+    this._furnBrace = 0;
+    this._furnEffort = 0;
+    this._furnPushSign = 0;
+    this._furnStrafeSign = 0;
+    this._furnGripHeight = 0.5;
+    this._furnGazeDown = 0;
+    this._furnReleaseOpen = 0;
+
+    this._pipesMode = PIPES_ANIM_MODES.NONE;
+    this._pipesProgress = 0;
+    this._pipesBlend = 0;
+    this._pipesCrouch = 0;
+    this._pipesReach = 0;
+    this._pipesCarry = 0;
+    this._pipesEffort = 0;
+    this._pipesPushSign = 0;
+    this._pipesStrafeSign = 0;
+    this._pipesCarrySide = 0;
+    this._pipesGazeDown = 0;
+    this._pipesReleaseOpen = 0;
+
+    this._steamMode = STEAM_REPAIR_ANIM_MODES.NONE;
+    this._steamProgress = 0;
+    this._steamBlend = 0;
+    this._steamReach = 0;
+    this._steamTapeWrap = 0;
+    this._steamWrapPhase = 0;
+    this._steamGazePitch = 0;
+
+    this._elecMode = ELECTRICAL_WIRING_ANIM_MODES.NONE;
+    this._elecProgress = 0;
+    this._elecBlend = 0;
+    this._elecReach = 0;
+    this._elecLeverThrow = 0;
+    this._elecInsulate = 0;
+    this._elecWrapPhase = 0;
+    this._elecGazePitch = 0;
   }
 
   initialize(playerGroup, options = {}) {
@@ -920,6 +1097,137 @@ export class PlayerAnimator {
     }
   }
 
+  getRubbleState() {
+    return {
+      mode: this._rubbleMode,
+      rubbleMode: this._rubbleMode,
+      rubbleProgress: this._rubbleProgress,
+      rubbleBlend: this._rubbleBlend,
+      rubbleCrouch: this._rubbleCrouch,
+      rubbleReach: this._rubbleReach,
+      rubbleCarry: this._rubbleCarry,
+    };
+  }
+
+  clearRubbleState() {
+    this._rubbleMode = RUBBLE_ANIM_MODES.NONE;
+    this._rubbleProgress = 0;
+    this._rubbleBlend = 0;
+    this._rubbleCrouch = 0;
+    this._rubbleReach = 0;
+    this._rubbleCarry = 0;
+    this._rubbleEffort = 0;
+    this._rubbleGazeDown = 0;
+    this._rubbleReleaseOpen = 0;
+  }
+
+  getFurnitureState() {
+    return {
+      mode: this._furnitureMode,
+      furnitureMode: this._furnitureMode,
+      furnitureProgress: this._furnitureProgress,
+      furnitureBlend: this._furnitureBlend,
+      furnitureCrouch: this._furnitureCrouch,
+      furnitureReach: this._furnitureReach,
+      furnitureBrace: this._furnitureBrace,
+    };
+  }
+
+  clearFurnitureState() {
+    this._furnitureMode = FURNITURE_ANIM_MODES.NONE;
+    this._furnitureProgress = 0;
+    this._furnitureBlend = 0;
+    this._furnitureCrouch = 0;
+    this._furnitureReach = 0;
+    this._furnitureBrace = 0;
+    this._furniturePushSign = 0;
+    this._furnitureStrafeSign = 0;
+    this._furnitureEffort = 0;
+    this._furnitureGazeDown = 0;
+    this._furnitureReleaseOpen = 0;
+  }
+
+  getPipesState() {
+    return {
+      mode: this._pipesMode,
+      pipesMode: this._pipesMode,
+      pipesProgress: this._pipesProgress,
+      pipesBlend: this._pipesBlend,
+      pipesCrouch: this._pipesCrouch,
+      pipesReach: this._pipesReach,
+      pipesCarry: this._pipesCarry,
+    };
+  }
+
+  clearPipesState() {
+    this._pipesMode = PIPES_ANIM_MODES.NONE;
+    this._pipesProgress = 0;
+    this._pipesBlend = 0;
+    this._pipesCrouch = 0;
+    this._pipesReach = 0;
+    this._pipesCarry = 0;
+    this._pipesEffort = 0;
+    this._pipesGazeDown = 0;
+    this._pipesReleaseOpen = 0;
+    this._pipesPushSign = 0;
+    this._pipesStrafeSign = 0;
+    this._pipesPlaceTurn = 0;
+  }
+
+  getSteamRepairState() {
+    return {
+      mode: this._steamRepairMode,
+      steamRepairMode: this._steamRepairMode,
+      steamRepairProgress: this._steamRepairProgress,
+      steamRepairBlend: this._steamRepairBlend,
+      steamRepairCrouch: this._steamRepairCrouch,
+      steamRepairReach: this._steamRepairReach,
+      steamRepairWrapPhase: this._steamRepairWrapPhase,
+      steamRepairTension: this._steamRepairTension,
+      steamRepairSmooth: this._steamRepairSmooth,
+    };
+  }
+
+  clearSteamRepairState() {
+    this._steamRepairMode = STEAM_REPAIR_ANIM_MODES.NONE;
+    this._steamRepairProgress = 0;
+    this._steamRepairBlend = 0;
+    this._steamRepairCrouch = 0;
+    this._steamRepairReach = 0;
+    this._steamRepairWrapPhase = 0;
+    this._steamRepairTension = 0;
+    this._steamRepairSmooth = 0;
+    this._steamRepairEffort = 0;
+    this._steamRepairGazeDown = 0;
+  }
+
+  getElectricalNeutralizeState() {
+    return {
+      mode: this._elecMode,
+      electricalNeutralizeMode: this._elecMode,
+      electricalNeutralizeProgress: this._elecProgress,
+      electricalNeutralizeBlend: this._elecBlend,
+      electricalNeutralizeCrouch: this._elecCrouch,
+      electricalNeutralizeReach: this._elecReach,
+      electricalNeutralizeGrip: this._elecGrip,
+      electricalNeutralizePull: this._elecPull,
+      electricalNeutralizeRelease: this._elecRelease,
+    };
+  }
+
+  clearElectricalNeutralizeState() {
+    this._elecMode = ELECTRICAL_WIRING_ANIM_MODES.NONE;
+    this._elecProgress = 0;
+    this._elecBlend = 0;
+    this._elecCrouch = 0;
+    this._elecReach = 0;
+    this._elecGrip = 0;
+    this._elecPull = 0;
+    this._elecEffort = 0;
+    this._elecGazeDown = 0;
+    this._elecRelease = 0;
+  }
+
   _applyNeutralPose() {
     const rig = this.playerGroup?.userData?.isDisposed ? null : this.rig;
     if (!rig) return;
@@ -1005,6 +1313,11 @@ export class PlayerAnimator {
     this._idleWeightPhase = 0;
     this._idleScanPhase = 0;
     this._idleMicroPhase = 0;
+    this.clearRubbleState();
+    this.clearFurnitureState();
+    this.clearPipesState();
+    this.clearSteamRepairState();
+    this.clearElectricalNeutralizeState();
     this.clearMetalCupboardState();
     this.clearElevatedPlatformState();
     this.clearPipeCrawlspaceState();
@@ -1013,6 +1326,7 @@ export class PlayerAnimator {
     this.clearHeavyCurtainsState();
     this.clearFloorHatchState();
     this.clearStorageShelvesState();
+    this.clearP05HazardStates();
     this._applyNeutralPose();
     if (this.rig?.flareGun && !this.rig.flareGun.isDisposed) {
       this.rig.flareGun.resetReloadVisuals?.(true);
@@ -1116,11 +1430,20 @@ export class PlayerAnimator {
 
         const locoSum = clamp(this.walkWeight + this.sprintWeight, 0, 1);
         const sprintRatio = locoSum > 1e-5 ? clamp(this.sprintWeight / locoSum, 0, 1) : 0;
-        const strideLength = lerp(
-          cfg.walkStrideLength,
-          cfg.sprintStrideLength,
-          sprintRatio
+        const isHandlingFurniture = Boolean(
+          motionState?.furniture &&
+            motionState.furniture.mode &&
+            motionState.furniture.mode !== FURNITURE_ANIM_MODES.NONE
         );
+        const isHandlingPipes = Boolean(
+          motionState?.pipes &&
+            motionState.pipes.mode &&
+            motionState.pipes.mode !== PIPES_ANIM_MODES.NONE
+        );
+        const strideLength =
+          isHandlingFurniture || isHandlingPipes
+            ? 0.94
+            : lerp(cfg.walkStrideLength, cfg.sprintStrideLength, sprintRatio);
         const distanceStep = actualSpeed * dt;
         const strideRate = (distanceStep / strideLength) * TWO_PI;
         this.stridePhase = (this.stridePhase + strideRate) % TWO_PI;
@@ -1172,6 +1495,661 @@ export class PlayerAnimator {
 
     const secondaryScale = this.reducedMotion ? 0 : 1;
     const gaitScale = this.reducedMotion ? 0.78 : 1;
+
+    // --- Procedural Rubble Handling Channels ---
+    const rubbleInput = motionState?.rubble || null;
+    const nextRubbleMode =
+      rubbleInput && typeof rubbleInput.mode === 'string'
+        ? rubbleInput.mode
+        : RUBBLE_ANIM_MODES.NONE;
+    const rubbleProgress =
+      rubbleInput && Number.isFinite(rubbleInput.progress)
+        ? clamp(rubbleInput.progress, 0, 1)
+        : 0;
+    const targetGripWidth =
+      rubbleInput && Number.isFinite(rubbleInput.slabHalfX)
+        ? clamp(rubbleInput.slabHalfX, 0.22, 0.44)
+        : 0.34;
+
+    this._rubbleMode = nextRubbleMode;
+    this._rubbleProgress = rubbleProgress;
+
+    let targetBlend = 0;
+    let targetRubbleCrouch = 0;
+    let targetReach = 0;
+    let targetCarry = 0;
+    let targetEffort = 0;
+    let targetGazeDown = 0;
+    let targetReleaseOpen = 0;
+
+    if (nextRubbleMode === RUBBLE_ANIM_MODES.PICKUP) {
+      targetBlend = 1;
+      const p = rubbleProgress;
+      if (p < 0.18) {
+        const u = smoothUnitBell(p / 0.18);
+        targetRubbleCrouch = 0.18 * u;
+        targetReach = 0.16 * u;
+        targetCarry = 0;
+        targetEffort = 0.12 * u;
+        targetGazeDown = 0.48 * u;
+      } else if (p < 0.5) {
+        const u = smoothUnitBell((p - 0.18) / 0.32);
+        targetRubbleCrouch = lerp(0.18, 1.0, u);
+        targetReach = lerp(0.16, 1.0, u);
+        targetCarry = 0;
+        targetEffort = lerp(0.12, 0.72, u);
+        targetGazeDown = lerp(0.48, 1.0, u);
+      } else if (p < 0.6) {
+        const u = (p - 0.5) / 0.1;
+        targetRubbleCrouch = 1.0 - 0.04 * u;
+        targetReach = 1.0 - 0.08 * u;
+        targetCarry = 0.12 * smoothUnitBell(u);
+        targetEffort = lerp(0.72, 1.0, Math.sin(u * Math.PI * 0.5));
+        targetGazeDown = 1.0 - 0.08 * u;
+      } else {
+        const u = smoothUnitBell((p - 0.6) / 0.4);
+        targetRubbleCrouch = lerp(0.96, 0.06, u);
+        targetReach = lerp(0.92, 0.0, u);
+        targetCarry = lerp(0.12, 1.0, u);
+        targetEffort = lerp(1.0, 0.36, u);
+        targetGazeDown = lerp(0.92, 0.14, u);
+      }
+    } else if (nextRubbleMode === RUBBLE_ANIM_MODES.CARRY) {
+      targetBlend = 1;
+      targetRubbleCrouch = 0.06;
+      targetReach = 0;
+      targetCarry = 1.0;
+      targetEffort = 0.36;
+      targetGazeDown = 0.12;
+    } else if (nextRubbleMode === RUBBLE_ANIM_MODES.PLACE) {
+      targetBlend = 1;
+      const p = rubbleProgress;
+      if (p < 0.55) {
+        const u = smoothUnitBell(p / 0.55);
+        targetRubbleCrouch = lerp(0.06, 0.94, u);
+        targetCarry = lerp(1.0, 0.0, u);
+        targetReach = lerp(0.0, 0.96, u);
+        targetEffort = lerp(0.36, 0.88, Math.sin(u * Math.PI * 0.85));
+        targetGazeDown = lerp(0.14, 0.95, u);
+      } else {
+        const u = smoothUnitBell((p - 0.55) / 0.45);
+        targetRubbleCrouch = lerp(0.94, 0.0, u);
+        targetCarry = 0;
+        targetReach = lerp(0.96, 0.0, u);
+        targetEffort = lerp(0.65, 0.0, u);
+        targetGazeDown = lerp(0.95, 0.0, u);
+        targetReleaseOpen = Math.sin(u * Math.PI) * 0.22;
+        targetBlend = lerp(1.0, 0.0, u);
+      }
+    }
+
+    const rubbleAlpha = dt > 0 ? 1 - Math.exp(-16.0 * dt) : 1;
+    this._rubbleBlend += (targetBlend - this._rubbleBlend) * rubbleAlpha;
+    this._rubbleCrouch += (targetRubbleCrouch - this._rubbleCrouch) * rubbleAlpha;
+    this._rubbleReach += (targetReach - this._rubbleReach) * rubbleAlpha;
+    this._rubbleCarry += (targetCarry - this._rubbleCarry) * rubbleAlpha;
+    this._rubbleEffort += (targetEffort - this._rubbleEffort) * rubbleAlpha;
+    this._rubbleGazeDown += (targetGazeDown - this._rubbleGazeDown) * rubbleAlpha;
+    this._rubbleGripWidth += (targetGripWidth - this._rubbleGripWidth) * rubbleAlpha;
+    this._rubbleReleaseOpen += (targetReleaseOpen - this._rubbleReleaseOpen) * rubbleAlpha;
+
+    if (nextRubbleMode === RUBBLE_ANIM_MODES.NONE && this._rubbleBlend < 0.002) {
+      this._rubbleBlend = 0;
+      this._rubbleCrouch = 0;
+      this._rubbleReach = 0;
+      this._rubbleCarry = 0;
+      this._rubbleEffort = 0;
+      this._rubbleGazeDown = 0;
+      this._rubbleReleaseOpen = 0;
+    }
+
+    const rBlend = this._rubbleBlend;
+    const rCrouch = this._rubbleCrouch;
+    const rReach = this._rubbleReach;
+    const rCarry = this._rubbleCarry;
+    const rEffort = this._rubbleEffort;
+    const rGazeDown = this._rubbleGazeDown;
+    const rArmWeight = clamp(Math.max(rReach, rCarry, rBlend * 0.85), 0, 1);
+
+    // --- Procedural Rotten Furniture Handling Channels ---
+    const furnitureInput = motionState?.furniture || null;
+    const nextFurnitureMode =
+      furnitureInput && typeof furnitureInput.mode === 'string'
+        ? furnitureInput.mode
+        : FURNITURE_ANIM_MODES.NONE;
+    const furnitureProgress =
+      furnitureInput && Number.isFinite(furnitureInput.progress)
+        ? clamp(furnitureInput.progress, 0, 1)
+        : 0;
+    const targetFurnPushSign =
+      furnitureInput && Number.isFinite(furnitureInput.pushSign)
+        ? clamp(furnitureInput.pushSign, -1, 1)
+        : 0;
+    const targetFurnStrafeSign =
+      furnitureInput && Number.isFinite(furnitureInput.strafeSign)
+        ? clamp(furnitureInput.strafeSign, -1, 1)
+        : 0;
+    const targetFurnHeightNorm =
+      furnitureInput && Number.isFinite(furnitureInput.gripHeightNorm)
+        ? clamp(furnitureInput.gripHeightNorm, 0, 1)
+        : 0;
+    const targetFurnInputEffort =
+      furnitureInput && Number.isFinite(furnitureInput.effort)
+        ? clamp(furnitureInput.effort, 0, 1)
+        : 0;
+
+    this._furnitureMode = nextFurnitureMode;
+    this._furnitureProgress = furnitureProgress;
+
+    let targetFBlend = 0;
+    let targetFCrouch = 0;
+    let targetFReach = 0;
+    let targetFBrace = 0;
+    let targetFEffort = 0;
+    let targetFGazeDown = 0;
+    let targetFReleaseOpen = 0;
+
+    if (nextFurnitureMode === FURNITURE_ANIM_MODES.GRIP) {
+      targetFBlend = 1;
+      const p = furnitureProgress;
+      if (p < 0.22) {
+        const u = smoothUnitBell(p / 0.22);
+        targetFCrouch = 0.24 * u;
+        targetFReach = 0.22 * u;
+        targetFBrace = 0.05 * u;
+        targetFEffort = 0.18 * u;
+        targetFGazeDown = 0.52 * u;
+      } else if (p < 0.56) {
+        const u = smoothUnitBell((p - 0.22) / 0.34);
+        targetFCrouch = lerp(0.24, 0.96, u);
+        targetFReach = lerp(0.22, 1.0, u);
+        targetFBrace = lerp(0.05, 0.48, u);
+        targetFEffort = lerp(0.18, 0.65, u);
+        targetFGazeDown = lerp(0.52, 0.94, u);
+      } else {
+        const u = smoothUnitBell((p - 0.56) / 0.44);
+        targetFCrouch = lerp(0.96, lerp(0.9, 0.46, targetFurnHeightNorm), u);
+        targetFReach = lerp(1.0, 0.94, u);
+        targetFBrace = lerp(0.48, 1.0, u);
+        targetFEffort = lerp(0.65, Math.max(0.45, targetFurnInputEffort), u);
+        targetFGazeDown = lerp(0.94, lerp(0.74, 0.32, targetFurnHeightNorm), u);
+      }
+    } else if (nextFurnitureMode === FURNITURE_ANIM_MODES.PUSH_DRAG) {
+      targetFBlend = 1;
+      targetFCrouch = lerp(0.88, 0.44, targetFurnHeightNorm);
+      targetFReach = 0.94;
+      targetFBrace = 1.0;
+      targetFEffort = Math.max(0.38, targetFurnInputEffort);
+      targetFGazeDown = lerp(0.72, 0.3, targetFurnHeightNorm);
+    } else if (nextFurnitureMode === FURNITURE_ANIM_MODES.RELEASE) {
+      const p = furnitureProgress;
+      const u = smoothUnitBell(p);
+      targetFBlend = 1.0 - u;
+      targetFCrouch = lerp(0.68, 0.0, u);
+      targetFReach = lerp(0.88, 0.0, u);
+      targetFBrace = lerp(0.9, 0.0, u);
+      targetFEffort = lerp(0.4, 0.0, u);
+      targetFGazeDown = lerp(0.55, 0.0, u);
+      targetFReleaseOpen = Math.sin(u * Math.PI) * 0.2;
+    }
+
+    const furnAlpha = dt > 0 ? 1 - Math.exp(-15.0 * dt) : 1;
+    this._furnitureBlend += (targetFBlend - this._furnitureBlend) * furnAlpha;
+    this._furnitureCrouch += (targetFCrouch - this._furnitureCrouch) * furnAlpha;
+    this._furnitureReach += (targetFReach - this._furnitureReach) * furnAlpha;
+    this._furnitureBrace += (targetFBrace - this._furnitureBrace) * furnAlpha;
+    this._furniturePushSign += (targetFurnPushSign - this._furniturePushSign) * furnAlpha;
+    this._furnitureStrafeSign +=
+      (targetFurnStrafeSign - this._furnitureStrafeSign) * furnAlpha;
+    this._furnitureHeightNorm +=
+      (targetFurnHeightNorm - this._furnitureHeightNorm) * furnAlpha;
+    this._furnitureEffort += (targetFEffort - this._furnitureEffort) * furnAlpha;
+    this._furnitureGazeDown += (targetFGazeDown - this._furnitureGazeDown) * furnAlpha;
+    this._furnitureReleaseOpen +=
+      (targetFReleaseOpen - this._furnitureReleaseOpen) * furnAlpha;
+
+    if (
+      nextFurnitureMode === FURNITURE_ANIM_MODES.NONE &&
+      this._furnitureBlend < 0.002
+    ) {
+      this._furnitureBlend = 0;
+      this._furnitureCrouch = 0;
+      this._furnitureReach = 0;
+      this._furnitureBrace = 0;
+      this._furniturePushSign = 0;
+      this._furnitureStrafeSign = 0;
+      this._furnitureEffort = 0;
+      this._furnitureGazeDown = 0;
+      this._furnitureReleaseOpen = 0;
+    }
+
+    const fBlend = this._furnitureBlend;
+    const fCrouch = this._furnitureCrouch;
+    const fReach = this._furnitureReach;
+    const fBrace = this._furnitureBrace;
+    const fPushSign = this._furniturePushSign;
+    const fStrafeSign = this._furnitureStrafeSign;
+    const fHeightNorm = this._furnitureHeightNorm;
+    const fEffort = this._furnitureEffort;
+    const fGazeDown = this._furnitureGazeDown;
+    const fArmWeight = clamp(Math.max(fReach, fBrace, fBlend * 0.9), 0, 1);
+
+    // --- Procedural Falling Pipes & Fixtures Handling Channels ---
+    const pipesInput = motionState?.pipes || null;
+    let nextPipesMode =
+      pipesInput && typeof pipesInput.mode === 'string'
+        ? pipesInput.mode
+        : PIPES_ANIM_MODES.NONE;
+    if (nextPipesMode === 'grip') nextPipesMode = PIPES_ANIM_MODES.PICKUP;
+    if (nextPipesMode === 'release') nextPipesMode = PIPES_ANIM_MODES.PLACE;
+
+    const pipesProgress =
+      pipesInput && Number.isFinite(pipesInput.progress)
+        ? clamp(pipesInput.progress, 0, 1)
+        : 0;
+    const targetPipesGripWidth =
+      pipesInput && Number.isFinite(pipesInput.gripWidth)
+        ? clamp(pipesInput.gripWidth, 0.28, 0.85)
+        : 0.52;
+    const targetPipesIsHeavy =
+      pipesInput && typeof pipesInput.isHeavy === 'boolean'
+        ? pipesInput.isHeavy
+        : true;
+    const targetPipesPushSign =
+      pipesInput && Number.isFinite(pipesInput.pushSign)
+        ? clamp(pipesInput.pushSign, -1, 1)
+        : 0;
+    const targetPipesStrafeSign =
+      pipesInput && Number.isFinite(pipesInput.strafeSign)
+        ? clamp(pipesInput.strafeSign, -1, 1)
+        : 0;
+    const targetPipesEffort =
+      pipesInput && Number.isFinite(pipesInput.effort)
+        ? clamp(pipesInput.effort, 0, 1)
+        : 0;
+    const targetPipesPlaceSide =
+      pipesInput && Number.isFinite(pipesInput.placeSideSign)
+        ? clamp(pipesInput.placeSideSign, -1, 1)
+        : 1;
+
+    this._pipesMode = nextPipesMode;
+    this._pipesProgress = pipesProgress;
+    this._pipesIsHeavy = targetPipesIsHeavy;
+
+    let targetPBlend = 0;
+    let targetPCrouch = 0;
+    let targetPReach = 0;
+    let targetPCarry = 0;
+    let targetPEffort = 0;
+    let targetPGazeDown = 0;
+    let targetPReleaseOpen = 0;
+    let targetPPlaceTurn = 0;
+
+    if (nextPipesMode === PIPES_ANIM_MODES.PICKUP) {
+      targetPBlend = 1;
+      const p = pipesProgress;
+      const attachThreshold = targetPipesIsHeavy ? 0.48 : 0.44;
+      if (p < 0.16) {
+        const u = smoothUnitBell(p / 0.16);
+        targetPCrouch = 0.45 * u;
+        targetPReach = 0.35 * u;
+        targetPEffort = 0.25 * u;
+        targetPGazeDown = 0.55 * u;
+      } else if (p < attachThreshold) {
+        const u = smoothUnitBell((p - 0.16) / (attachThreshold - 0.16));
+        targetPCrouch = lerp(0.45, 1.0, u);
+        targetPReach = lerp(0.35, 1.0, u);
+        targetPEffort = lerp(0.25, 0.58, u);
+        targetPGazeDown = lerp(0.55, 0.96, u);
+      } else {
+        const u = smoothUnitBell((p - attachThreshold) / (1 - attachThreshold));
+        targetPCrouch = lerp(1.0, 0.08, u);
+        targetPReach = lerp(1.0, 0.0, u);
+        targetPCarry = lerp(0.05, 1.0, u);
+        targetPEffort = lerp(1.0, targetPipesIsHeavy ? 0.48 : 0.26, u);
+        targetPGazeDown = lerp(0.96, 0.14, u);
+      }
+    } else if (nextPipesMode === PIPES_ANIM_MODES.CARRY) {
+      targetPBlend = 1;
+      targetPCrouch = 0.08;
+      targetPReach = 0;
+      targetPCarry = 1.0;
+      targetPEffort = Math.max(targetPipesIsHeavy ? 0.48 : 0.26, targetPipesEffort);
+      targetPGazeDown = 0.14;
+    } else if (nextPipesMode === PIPES_ANIM_MODES.PLACE) {
+      targetPBlend = 1;
+      const p = pipesProgress;
+      const releaseThreshold = targetPipesIsHeavy ? 0.52 : 0.46;
+      if (p < releaseThreshold) {
+        const u = smoothUnitBell(p / releaseThreshold);
+        targetPCrouch = lerp(0.08, 0.96, u);
+        targetPReach = lerp(0.0, 0.96, u);
+        targetPCarry = lerp(1.0, 0.12, u);
+        targetPEffort = lerp(0.45, 0.88, u);
+        targetPGazeDown = lerp(0.14, 0.92, u);
+        targetPPlaceTurn = targetPipesPlaceSide * 0.24 * u;
+      } else {
+        const u = smoothUnitBell((p - releaseThreshold) / (1 - releaseThreshold));
+        targetPBlend = 1.0 - 0.95 * u;
+        targetPCrouch = lerp(0.96, 0.0, u);
+        targetPReach = lerp(0.96, 0.0, u);
+        targetPCarry = 0;
+        targetPEffort = lerp(0.6, 0.0, u);
+        targetPGazeDown = lerp(0.92, 0.0, u);
+        targetPReleaseOpen = Math.sin(u * Math.PI) * 0.3;
+        targetPPlaceTurn = targetPipesPlaceSide * 0.24 * (1 - u);
+      }
+    } else if (nextPipesMode === PIPES_ANIM_MODES.PUSH_DRAG) {
+      targetPBlend = 1;
+      targetPCrouch = 0.25;
+      targetPReach = 0.75;
+      targetPCarry = 0.35;
+      targetPEffort = 0.6;
+      targetPGazeDown = 0.4;
+    }
+
+    const pipesAlpha = dt > 0 ? 1 - Math.exp(-20.0 * dt) : 1;
+    this._pipesBlend += (targetPBlend - this._pipesBlend) * pipesAlpha;
+    this._pipesCrouch += (targetPCrouch - this._pipesCrouch) * pipesAlpha;
+    this._pipesReach += (targetPReach - this._pipesReach) * pipesAlpha;
+    this._pipesCarry += (targetPCarry - this._pipesCarry) * pipesAlpha;
+    this._pipesEffort += (targetPEffort - this._pipesEffort) * pipesAlpha;
+    this._pipesGazeDown += (targetPGazeDown - this._pipesGazeDown) * pipesAlpha;
+    this._pipesGripWidth += (targetPipesGripWidth - this._pipesGripWidth) * pipesAlpha;
+    this._pipesReleaseOpen += (targetPReleaseOpen - this._pipesReleaseOpen) * pipesAlpha;
+    this._pipesPushSign += (targetPipesPushSign - this._pipesPushSign) * pipesAlpha;
+    this._pipesStrafeSign += (targetPipesStrafeSign - this._pipesStrafeSign) * pipesAlpha;
+    this._pipesPlaceTurn += (targetPPlaceTurn - this._pipesPlaceTurn) * pipesAlpha;
+
+    if (nextPipesMode === PIPES_ANIM_MODES.NONE && this._pipesBlend < 0.002) {
+      this._pipesBlend = 0;
+      this._pipesCrouch = 0;
+      this._pipesReach = 0;
+      this._pipesCarry = 0;
+      this._pipesEffort = 0;
+      this._pipesGazeDown = 0;
+      this._pipesReleaseOpen = 0;
+      this._pipesPushSign = 0;
+      this._pipesStrafeSign = 0;
+      this._pipesPlaceTurn = 0;
+    }
+
+    const pBlend = this._pipesBlend;
+    const pCrouch = this._pipesCrouch;
+    const pReach = this._pipesReach;
+    const pCarry = this._pipesCarry;
+    const pEffort = this._pipesEffort;
+    const pGazeDown = this._pipesGazeDown;
+    const pArmWeight = clamp(Math.max(pReach, pCarry, pBlend * 0.9), 0, 1);
+
+    // --- Procedural Steam Pipe Burst Tape Repair Channels ---
+    const steamRepairInput = motionState?.steamRepair || null;
+    let nextSteamRepairMode =
+      steamRepairInput && typeof steamRepairInput.mode === 'string'
+        ? steamRepairInput.mode
+        : STEAM_REPAIR_ANIM_MODES.NONE;
+    if (nextSteamRepairMode === 'repairing') {
+      nextSteamRepairMode = STEAM_REPAIR_ANIM_MODES.REPAIR;
+    }
+
+    const steamRepairProgress =
+      steamRepairInput && Number.isFinite(steamRepairInput.progress)
+        ? clamp(steamRepairInput.progress, 0, 1)
+        : 0;
+
+    this._steamRepairMode = nextSteamRepairMode;
+    this._steamRepairProgress = steamRepairProgress;
+
+    let targetSRBlend = 0;
+    let targetSRCrouch = 0;
+    let targetSRReach = 0;
+    let targetSRWrapPhase = this._steamRepairWrapPhase;
+    let targetSRTension = 0;
+    let targetSRSmooth = 0;
+    let targetSREffort = 0;
+    let targetSRGazeDown = 0;
+
+    if (nextSteamRepairMode === STEAM_REPAIR_ANIM_MODES.REPAIR) {
+      targetSRBlend = 1.0;
+      const p = steamRepairProgress;
+      if (p < 0.14) {
+        const s = smoothstep01(p / 0.14);
+        targetSRCrouch = lerp(0.0, 0.36, s);
+        targetSRReach = lerp(0.0, 0.92, s);
+        targetSRGazeDown = lerp(0.0, 0.42, s);
+        targetSREffort = lerp(0.12, 0.42, s);
+        targetSRWrapPhase = 0;
+      } else if (p < 0.22) {
+        const u = (p - 0.14) / 0.08;
+        targetSRCrouch = 0.36;
+        targetSRReach = lerp(0.92, 1.0, u);
+        targetSRGazeDown = lerp(0.42, 0.5, u);
+        targetSREffort = lerp(0.42, 0.65, u);
+        targetSRWrapPhase = u * Math.PI * 0.45;
+      } else if (p < 0.42) {
+        const u = (p - 0.22) / 0.2;
+        targetSRCrouch = 0.36 + 0.04 * Math.sin(u * Math.PI * 2);
+        targetSRReach = 1.0;
+        targetSRGazeDown = 0.52;
+        targetSREffort = 0.72 + 0.14 * Math.sin(u * Math.PI * 2);
+        targetSRWrapPhase = Math.PI * 0.45 + u * Math.PI * 2.15;
+      } else if (p < 0.5) {
+        const u = (p - 0.42) / 0.08;
+        const pull = Math.sin(u * Math.PI);
+        targetSRCrouch = 0.38;
+        targetSRReach = 1.0;
+        targetSRGazeDown = 0.5;
+        targetSRTension = pull;
+        targetSREffort = 0.78 + 0.2 * pull;
+        targetSRWrapPhase = Math.PI * 2.6;
+      } else if (p < 0.68) {
+        const u = (p - 0.5) / 0.18;
+        targetSRCrouch = 0.36 + 0.04 * Math.sin(u * Math.PI * 2);
+        targetSRReach = 1.0;
+        targetSRGazeDown = 0.52;
+        targetSREffort = 0.76 + 0.14 * Math.sin(u * Math.PI * 2);
+        targetSRWrapPhase = Math.PI * 2.6 + u * Math.PI * 2.2;
+      } else if (p < 0.76) {
+        const u = (p - 0.68) / 0.08;
+        const pull = Math.sin(u * Math.PI);
+        targetSRCrouch = 0.38;
+        targetSRReach = 1.0;
+        targetSRGazeDown = 0.5;
+        targetSRTension = pull;
+        targetSREffort = 0.8 + 0.18 * pull;
+        targetSRWrapPhase = Math.PI * 4.8;
+      } else if (p < 0.9) {
+        const u = (p - 0.76) / 0.14;
+        const smoothEnv = Math.sin(clamp(u, 0, 1) * Math.PI);
+        targetSRCrouch = 0.36;
+        targetSRReach = 1.0;
+        targetSRGazeDown = 0.48;
+        targetSRSmooth = smoothEnv;
+        targetSREffort = 0.85 + 0.12 * smoothEnv;
+        targetSRWrapPhase = Math.PI * 4.8 + u * Math.PI * 2.4;
+      } else {
+        const s = smoothstep01((p - 0.9) / 0.1);
+        targetSRCrouch = lerp(0.36, 0.0, s);
+        targetSRReach = lerp(1.0, 0.0, s);
+        targetSRGazeDown = lerp(0.48, 0.0, s);
+        targetSREffort = lerp(0.55, 0.0, s);
+        targetSRBlend = lerp(1.0, 0.0, s);
+        targetSRWrapPhase = Math.PI * 7.2;
+      }
+    }
+
+    const srAlpha = dt > 0 ? 1 - Math.exp(-18.0 * dt) : 1;
+    this._steamRepairBlend += (targetSRBlend - this._steamRepairBlend) * srAlpha;
+    this._steamRepairCrouch += (targetSRCrouch - this._steamRepairCrouch) * srAlpha;
+    this._steamRepairReach += (targetSRReach - this._steamRepairReach) * srAlpha;
+    this._steamRepairWrapPhase +=
+      (targetSRWrapPhase - this._steamRepairWrapPhase) * srAlpha;
+    this._steamRepairTension += (targetSRTension - this._steamRepairTension) * srAlpha;
+    this._steamRepairSmooth += (targetSRSmooth - this._steamRepairSmooth) * srAlpha;
+    this._steamRepairEffort += (targetSREffort - this._steamRepairEffort) * srAlpha;
+    this._steamRepairGazeDown += (targetSRGazeDown - this._steamRepairGazeDown) * srAlpha;
+
+    if (
+      nextSteamRepairMode === STEAM_REPAIR_ANIM_MODES.NONE &&
+      this._steamRepairBlend < 0.002
+    ) {
+      this._steamRepairBlend = 0;
+      this._steamRepairCrouch = 0;
+      this._steamRepairReach = 0;
+      this._steamRepairWrapPhase = 0;
+      this._steamRepairTension = 0;
+      this._steamRepairSmooth = 0;
+      this._steamRepairEffort = 0;
+      this._steamRepairGazeDown = 0;
+    }
+
+    const srBlend = this._steamRepairBlend;
+    const srCrouch = this._steamRepairCrouch;
+    const srReach = this._steamRepairReach;
+    const srWrapPhase = this._steamRepairWrapPhase;
+    const srTension = this._steamRepairTension;
+    const srSmooth = this._steamRepairSmooth;
+    const srEffort = this._steamRepairEffort;
+    const srGazeDown = this._steamRepairGazeDown;
+    const srArmWeight = clamp(Math.max(srReach, srBlend * 0.92), 0, 1);
+
+    // --- Procedural Exposed Electrical Wiring Isolation Breaker Channels ---
+    const elecInput = motionState?.electricalNeutralize || null;
+    let nextElecMode =
+      elecInput && typeof elecInput.mode === 'string'
+        ? elecInput.mode
+        : ELECTRICAL_WIRING_ANIM_MODES.NONE;
+    if (nextElecMode === 'neutralizing') {
+      nextElecMode = ELECTRICAL_WIRING_ANIM_MODES.NEUTRALIZE;
+    }
+
+    const elecProgress =
+      elecInput && Number.isFinite(elecInput.progress)
+        ? clamp(elecInput.progress, 0, 1)
+        : 0;
+    const elecLeverInput =
+      elecInput && Number.isFinite(elecInput.leverProgress)
+        ? clamp(elecInput.leverProgress, 0, 1)
+        : null;
+
+    this._elecMode = nextElecMode;
+    this._elecProgress = elecProgress;
+
+    let targetEWBlend = 0;
+    let targetEWCrouch = 0;
+    let targetEWReach = 0;
+    let targetEWGrip = 0;
+    let targetEWPull = 0;
+    let targetEWEffort = 0;
+    let targetEWGazeDown = 0;
+    let targetEWRelease = 0;
+
+    if (nextElecMode === ELECTRICAL_WIRING_ANIM_MODES.NEUTRALIZE) {
+      const p = elecProgress;
+      if (p < 0.22) {
+        const s = smoothstep01(p / 0.22);
+        targetEWBlend = lerp(0.0, 0.72, s);
+        targetEWCrouch = lerp(0.0, 0.16, s);
+        targetEWReach = lerp(0.0, 0.38, s);
+        targetEWGrip = 0;
+        targetEWPull = 0;
+        targetEWEffort = lerp(0.0, 0.14, s);
+        targetEWGazeDown = lerp(0.0, 0.22, s);
+      } else if (p < 0.42) {
+        const s = smoothstep01((p - 0.22) / 0.2);
+        targetEWBlend = lerp(0.72, 1.0, s);
+        targetEWCrouch = lerp(0.16, 0.34, s);
+        targetEWReach = lerp(0.38, 1.0, s);
+        targetEWGrip = s;
+        targetEWPull = 0;
+        targetEWEffort = lerp(0.14, 0.42, s);
+        targetEWGazeDown = lerp(0.22, 0.38, s);
+      } else if (p < 0.56) {
+        const s = smoothstep01((p - 0.42) / 0.14);
+        targetEWBlend = 1.0;
+        targetEWCrouch = lerp(0.34, 0.39, s);
+        targetEWReach = 1.0;
+        targetEWGrip = 1.0;
+        targetEWPull = elecLeverInput !== null ? elecLeverInput : lerp(0.0, 0.22, s);
+        targetEWEffort = lerp(0.42, 0.82, s);
+        targetEWGazeDown = lerp(0.38, 0.44, s);
+      } else if (p < 0.74) {
+        const u = clamp((p - 0.56) / 0.18, 0, 1);
+        const s = u * u * (3 - 2 * u);
+        const detentPeak = Math.sin(u * Math.PI);
+        targetEWBlend = 1.0;
+        targetEWCrouch = lerp(0.39, 0.44, s) + 0.03 * detentPeak;
+        targetEWReach = 1.0;
+        targetEWGrip = 1.0;
+        targetEWPull = elecLeverInput !== null ? elecLeverInput : lerp(0.22, 0.98, s);
+        targetEWEffort = lerp(0.82, 0.64, s) + 0.18 * detentPeak;
+        targetEWGazeDown = lerp(0.44, 0.52, s);
+      } else if (p < 0.78) {
+        const u = clamp((p - 0.74) / 0.04, 0, 1);
+        targetEWBlend = 1.0;
+        targetEWCrouch = lerp(0.44, 0.4, u);
+        targetEWReach = 1.0;
+        targetEWGrip = 1.0;
+        targetEWPull = 1.0;
+        targetEWEffort = lerp(0.64, 0.42, u);
+        targetEWGazeDown = 0.5;
+      } else if (p < 0.87) {
+        const u = clamp((p - 0.78) / 0.09, 0, 1);
+        const s = u * u * (3 - 2 * u);
+        targetEWBlend = 1.0;
+        targetEWCrouch = lerp(0.4, 0.24, s);
+        targetEWReach = lerp(1.0, 0.62, s);
+        targetEWGrip = lerp(1.0, 0.0, s);
+        targetEWPull = lerp(1.0, 0.55, s);
+        targetEWEffort = lerp(0.42, 0.1, s);
+        targetEWGazeDown = lerp(0.5, 0.24, s);
+        targetEWRelease = Math.sin(u * Math.PI);
+      } else {
+        const s = smoothstep01((p - 0.87) / 0.13);
+        targetEWBlend = lerp(1.0, 0.0, s);
+        targetEWCrouch = lerp(0.24, 0.0, s);
+        targetEWReach = lerp(0.62, 0.0, s);
+        targetEWGrip = 0;
+        targetEWPull = lerp(0.55, 0.0, s);
+        targetEWEffort = lerp(0.1, 0.0, s);
+        targetEWGazeDown = lerp(0.24, 0.0, s);
+        targetEWRelease = 0;
+      }
+    }
+
+    const ewAlpha = dt > 0 ? 1 - Math.exp(-18.0 * dt) : 1;
+    this._elecBlend += (targetEWBlend - this._elecBlend) * ewAlpha;
+    this._elecCrouch += (targetEWCrouch - this._elecCrouch) * ewAlpha;
+    this._elecReach += (targetEWReach - this._elecReach) * ewAlpha;
+    this._elecGrip += (targetEWGrip - this._elecGrip) * ewAlpha;
+    this._elecPull += (targetEWPull - this._elecPull) * ewAlpha;
+    this._elecEffort += (targetEWEffort - this._elecEffort) * ewAlpha;
+    this._elecGazeDown += (targetEWGazeDown - this._elecGazeDown) * ewAlpha;
+    this._elecRelease += (targetEWRelease - this._elecRelease) * ewAlpha;
+
+    if (
+      nextElecMode === ELECTRICAL_WIRING_ANIM_MODES.NONE &&
+      this._elecBlend < 0.002
+    ) {
+      this._elecBlend = 0;
+      this._elecCrouch = 0;
+      this._elecReach = 0;
+      this._elecGrip = 0;
+      this._elecPull = 0;
+      this._elecEffort = 0;
+      this._elecGazeDown = 0;
+      this._elecRelease = 0;
+    }
+
+    const ewBlend = this._elecBlend;
+    const ewCrouch = this._elecCrouch;
+    const ewReach = this._elecReach;
+    const ewGrip = this._elecGrip;
+    const ewPull = this._elecPull;
+    const ewEffort = this._elecEffort;
+    const ewGazeDown = this._elecGazeDown;
+    const ewRelease = this._elecRelease;
+    const ewArmWeight = clamp(Math.max(ewReach, ewBlend * 0.92), 0, 1);
 
     // --- Metal Cupboard Hiding Channels ---
     const cbInput = motionState?.metalCupboard || null;
@@ -2624,6 +3602,341 @@ export class PlayerAnimator {
       secondaryScale;
     const hcArmWeight = clamp(hcBlend, 0, 1);
 
+    const hazardActiveBlend = Math.max(
+      rBlend,
+      fBlend,
+      pBlend,
+      srBlend,
+      ewBlend
+    );
+    // --- P05 Procedural Hazard Interaction Channels ---
+    const rubbleIn = motionState?.rubble || null;
+    const nextRubbleMode =
+      rubbleIn && typeof rubbleIn.mode === 'string'
+        ? rubbleIn.mode
+        : RUBBLE_ANIM_MODES.NONE;
+    const rubbleProg = Number.isFinite(rubbleIn?.progress)
+      ? clamp(rubbleIn.progress, 0, 1)
+      : 0;
+    const targetRubbleGripWidth = Number.isFinite(rubbleIn?.slabHalfX)
+      ? clamp(rubbleIn.slabHalfX, 0.22, 0.44)
+      : 0.34;
+    this._rubbleMode = nextRubbleMode;
+    this._rubbleProgress = rubbleProg;
+    let targetRBlend = 0;
+    let targetRCrouch = 0;
+    let targetRReach = 0;
+    let targetRCarry = 0;
+    let targetREffort = 0;
+    let targetRGazeDown = 0;
+    let targetRReleaseOpen = 0;
+    if (nextRubbleMode === RUBBLE_ANIM_MODES.PICKUP) {
+      targetRBlend = 1;
+      if (rubbleProg < 0.5) {
+        const u = smoothstep01(rubbleProg / 0.5);
+        targetRCrouch = u;
+        targetRReach = u;
+        targetREffort = 0.7 * u;
+        targetRGazeDown = u;
+      } else {
+        const u = smoothstep01((rubbleProg - 0.5) / 0.5);
+        targetRCrouch = lerp(1.0, 0.08, u);
+        targetRReach = lerp(1.0, 0.0, u);
+        targetRCarry = u;
+        targetREffort = lerp(0.95, 0.36, u);
+        targetRGazeDown = lerp(1.0, 0.14, u);
+      }
+    } else if (nextRubbleMode === RUBBLE_ANIM_MODES.CARRY) {
+      targetRBlend = 1;
+      targetRCrouch = 0.08;
+      targetRCarry = 1;
+      targetREffort = 0.36;
+      targetRGazeDown = 0.12;
+    } else if (nextRubbleMode === RUBBLE_ANIM_MODES.PLACE) {
+      targetRBlend = 1;
+      if (rubbleProg < 0.55) {
+        const u = smoothstep01(rubbleProg / 0.55);
+        targetRCrouch = lerp(0.08, 0.94, u);
+        targetRCarry = 1 - u;
+        targetRReach = u;
+        targetREffort = lerp(0.36, 0.85, u);
+        targetRGazeDown = lerp(0.12, 0.95, u);
+      } else {
+        const u = smoothstep01((rubbleProg - 0.55) / 0.45);
+        targetRCrouch = lerp(0.94, 0, u);
+        targetRReach = 1 - u;
+        targetREffort = lerp(0.6, 0, u);
+        targetRGazeDown = lerp(0.95, 0, u);
+        targetRReleaseOpen = Math.sin(u * Math.PI) * 0.24;
+        targetRBlend = 1 - u;
+      }
+    }
+    const rAlpha = dt > 0 ? 1 - Math.exp(-16 * dt) : 1;
+    this._rubbleBlend += (targetRBlend - this._rubbleBlend) * rAlpha;
+    this._rubbleCrouch += (targetRCrouch - this._rubbleCrouch) * rAlpha;
+    this._rubbleReach += (targetRReach - this._rubbleReach) * rAlpha;
+    this._rubbleCarry += (targetRCarry - this._rubbleCarry) * rAlpha;
+    this._rubbleEffort += (targetREffort - this._rubbleEffort) * rAlpha;
+    this._rubbleGazeDown += (targetRGazeDown - this._rubbleGazeDown) * rAlpha;
+    this._rubbleGripWidth += (targetRubbleGripWidth - this._rubbleGripWidth) * rAlpha;
+    this._rubbleReleaseOpen += (targetRReleaseOpen - this._rubbleReleaseOpen) * rAlpha;
+    if (nextRubbleMode === RUBBLE_ANIM_MODES.NONE && this._rubbleBlend < 0.002) {
+      this._rubbleBlend = 0;
+      this._rubbleCrouch = 0;
+      this._rubbleReach = 0;
+      this._rubbleCarry = 0;
+      this._rubbleEffort = 0;
+      this._rubbleGazeDown = 0;
+      this._rubbleReleaseOpen = 0;
+    }
+
+    const furnIn = motionState?.furniture || null;
+    const nextFurnMode =
+      furnIn && typeof furnIn.mode === 'string'
+        ? furnIn.mode
+        : FURNITURE_ANIM_MODES.NONE;
+    const furnProg = Number.isFinite(furnIn?.progress)
+      ? clamp(furnIn.progress, 0, 1)
+      : 0;
+    const targetFurnPush = Number.isFinite(furnIn?.pushSign) ? clamp(furnIn.pushSign, -1, 1) : 0;
+    const targetFurnStrafe = Number.isFinite(furnIn?.strafeSign) ? clamp(furnIn.strafeSign, -1, 1) : 0;
+    const targetFurnGripH = Number.isFinite(furnIn?.gripHeightNorm) ? clamp(furnIn.gripHeightNorm, 0, 1) : 0.5;
+    const targetFurnEff = Number.isFinite(furnIn?.effort) ? clamp(furnIn.effort, 0, 1) : 0;
+    this._furnMode = nextFurnMode;
+    this._furnProgress = furnProg;
+    let targetFBlend = 0;
+    let targetFCrouch = 0;
+    let targetFReach = 0;
+    let targetFBrace = 0;
+    let targetFGaze = 0;
+    let targetFRelease = 0;
+    if (nextFurnMode === FURNITURE_ANIM_MODES.GRIP) {
+      targetFBlend = 1;
+      const u = smoothstep01(furnProg);
+      targetFCrouch = 0.22 * u;
+      targetFReach = u;
+      targetFBrace = 0.65 * u;
+      targetFGaze = 0.16 * u;
+    } else if (nextFurnMode === FURNITURE_ANIM_MODES.PUSH_DRAG) {
+      targetFBlend = 1;
+      targetFCrouch = 0.26 + 0.12 * targetFurnEff;
+      targetFReach = 1.0;
+      targetFBrace = 0.72 + 0.28 * targetFurnEff;
+      targetFGaze = 0.14;
+    } else if (nextFurnMode === FURNITURE_ANIM_MODES.RELEASE) {
+      targetFBlend = 1 - smoothstep01(furnProg);
+      targetFCrouch = 0.22 * targetFBlend;
+      targetFReach = targetFBlend;
+      targetFBrace = 0.5 * targetFBlend;
+      targetFRelease = Math.sin(furnProg * Math.PI) * 0.22;
+    }
+    const fAlpha = dt > 0 ? 1 - Math.exp(-16 * dt) : 1;
+    this._furnBlend += (targetFBlend - this._furnBlend) * fAlpha;
+    this._furnCrouch += (targetFCrouch - this._furnCrouch) * fAlpha;
+    this._furnReach += (targetFReach - this._furnReach) * fAlpha;
+    this._furnBrace += (targetFBrace - this._furnBrace) * fAlpha;
+    this._furnEffort += (targetFurnEff - this._furnEffort) * fAlpha;
+    this._furnPushSign += (targetFurnPush - this._furnPushSign) * fAlpha;
+    this._furnStrafeSign += (targetFurnStrafe - this._furnStrafeSign) * fAlpha;
+    this._furnGripHeight += (targetFurnGripH - this._furnGripHeight) * fAlpha;
+    this._furnGazeDown += (targetFGaze - this._furnGazeDown) * fAlpha;
+    this._furnReleaseOpen += (targetFRelease - this._furnReleaseOpen) * fAlpha;
+    if (nextFurnMode === FURNITURE_ANIM_MODES.NONE && this._furnBlend < 0.002) {
+      this._furnBlend = 0;
+      this._furnCrouch = 0;
+      this._furnReach = 0;
+      this._furnBrace = 0;
+      this._furnEffort = 0;
+      this._furnGazeDown = 0;
+      this._furnReleaseOpen = 0;
+    }
+
+    const pipesIn = motionState?.pipes || null;
+    const nextPipesMode =
+      pipesIn && typeof pipesIn.mode === 'string'
+        ? pipesIn.mode
+        : PIPES_ANIM_MODES.NONE;
+    const pipesProg = Number.isFinite(pipesIn?.progress)
+      ? clamp(pipesIn.progress, 0, 1)
+      : 0;
+    const targetPipesPush = Number.isFinite(pipesIn?.pushSign) ? clamp(pipesIn.pushSign, -1, 1) : 0;
+    const targetPipesStrafe = Number.isFinite(pipesIn?.strafeSign) ? clamp(pipesIn.strafeSign, -1, 1) : 0;
+    const targetPipesSide = Number.isFinite(pipesIn?.carrySide) ? clamp(pipesIn.carrySide, -1, 1) : 0;
+    const targetPipesEff = Number.isFinite(pipesIn?.effort) ? clamp(pipesIn.effort, 0, 1) : 0;
+    this._pipesMode = nextPipesMode;
+    this._pipesProgress = pipesProg;
+    let targetPBlend = 0;
+    let targetPCrouch = 0;
+    let targetPReach = 0;
+    let targetPCarry = 0;
+    let targetPGaze = 0;
+    let targetPRelease = 0;
+    if (nextPipesMode === PIPES_ANIM_MODES.PICKUP) {
+      targetPBlend = 1;
+      const u = smoothstep01(pipesProg);
+      targetPCrouch = u < 0.55 ? smoothstep01(u / 0.55) * 0.9 : lerp(0.9, 0.14, (u - 0.55) / 0.45);
+      targetPReach = u < 0.55 ? smoothstep01(u / 0.55) : lerp(1, 0, (u - 0.55) / 0.45);
+      targetPCarry = u > 0.45 ? smoothstep01((u - 0.45) / 0.55) : 0;
+      targetPGaze = lerp(0.85, 0.15, u);
+    } else if (nextPipesMode === PIPES_ANIM_MODES.CARRY) {
+      targetPBlend = 1;
+      targetPCrouch = 0.12;
+      targetPCarry = 1;
+      targetPGaze = 0.1;
+    } else if (nextPipesMode === PIPES_ANIM_MODES.PUSH_DRAG) {
+      targetPBlend = 1;
+      targetPCrouch = 0.24;
+      targetPReach = 1;
+      targetPGaze = 0.22;
+    } else if (nextPipesMode === PIPES_ANIM_MODES.PLACE) {
+      targetPBlend = 1 - smoothstep01(Math.max(0, (pipesProg - 0.5) / 0.5));
+      targetPCrouch = pipesProg < 0.55 ? smoothstep01(pipesProg / 0.55) * 0.86 : lerp(0.86, 0, (pipesProg - 0.55) / 0.45);
+      targetPReach = pipesProg < 0.55 ? smoothstep01(pipesProg / 0.55) : lerp(1, 0, (pipesProg - 0.55) / 0.45);
+      targetPRelease = Math.sin(pipesProg * Math.PI) * 0.22;
+      targetPGaze = 0.6 * targetPBlend;
+    }
+    const pAlpha = dt > 0 ? 1 - Math.exp(-16 * dt) : 1;
+    this._pipesBlend += (targetPBlend - this._pipesBlend) * pAlpha;
+    this._pipesCrouch += (targetPCrouch - this._pipesCrouch) * pAlpha;
+    this._pipesReach += (targetPReach - this._pipesReach) * pAlpha;
+    this._pipesCarry += (targetPCarry - this._pipesCarry) * pAlpha;
+    this._pipesEffort += (targetPipesEff - this._pipesEffort) * pAlpha;
+    this._pipesPushSign += (targetPipesPush - this._pipesPushSign) * pAlpha;
+    this._pipesStrafeSign += (targetPipesStrafe - this._pipesStrafeSign) * pAlpha;
+    this._pipesCarrySide += (targetPipesSide - this._pipesCarrySide) * pAlpha;
+    this._pipesGazeDown += (targetPGaze - this._pipesGazeDown) * pAlpha;
+    this._pipesReleaseOpen += (targetPRelease - this._pipesReleaseOpen) * pAlpha;
+    if (nextPipesMode === PIPES_ANIM_MODES.NONE && this._pipesBlend < 0.002) {
+      this._pipesBlend = 0;
+      this._pipesCrouch = 0;
+      this._pipesReach = 0;
+      this._pipesCarry = 0;
+      this._pipesEffort = 0;
+      this._pipesGazeDown = 0;
+      this._pipesReleaseOpen = 0;
+    }
+
+    const steamIn = motionState?.steamRepair || null;
+    const nextSteamMode =
+      steamIn && typeof steamIn.mode === 'string'
+        ? steamIn.mode
+        : STEAM_REPAIR_ANIM_MODES.NONE;
+    const steamProg = Number.isFinite(steamIn?.progress)
+      ? clamp(steamIn.progress, 0, 1)
+      : 0;
+    this._steamMode = nextSteamMode;
+    this._steamProgress = steamProg;
+    let targetSBlend = 0;
+    let targetSReach = 0;
+    let targetSTapeWrap = 0;
+    let targetSGaze = 0;
+    if (nextSteamMode === STEAM_REPAIR_ANIM_MODES.REPAIR) {
+      targetSBlend = 1;
+      targetSReach = 0.9;
+      targetSTapeWrap = steamProg > 0.12 ? smoothstep01((steamProg - 0.12) / 0.72) : 0;
+      targetSGaze = 0.16;
+      if (dt > 0) {
+        this._steamWrapPhase += dt * 11.5 * (0.4 + 0.6 * targetSTapeWrap);
+      }
+    }
+    const sAlpha = dt > 0 ? 1 - Math.exp(-16 * dt) : 1;
+    this._steamBlend += (targetSBlend - this._steamBlend) * sAlpha;
+    this._steamReach += (targetSReach - this._steamReach) * sAlpha;
+    this._steamTapeWrap += (targetSTapeWrap - this._steamTapeWrap) * sAlpha;
+    this._steamGazePitch += (targetSGaze - this._steamGazePitch) * sAlpha;
+    if (nextSteamMode === STEAM_REPAIR_ANIM_MODES.NONE && this._steamBlend < 0.002) {
+      this._steamBlend = 0;
+      this._steamReach = 0;
+      this._steamTapeWrap = 0;
+      this._steamGazePitch = 0;
+    }
+
+    const elecIn = motionState?.electricalNeutralize || null;
+    const nextElecMode =
+      elecIn && typeof elecIn.mode === 'string'
+        ? elecIn.mode
+        : ELECTRICAL_WIRING_ANIM_MODES.NONE;
+    const elecProg = Number.isFinite(elecIn?.progress)
+      ? clamp(elecIn.progress, 0, 1)
+      : 0;
+    const targetElecLever = Number.isFinite(elecIn?.leverThrow)
+      ? clamp(elecIn.leverThrow, 0, 1)
+      : 0;
+    this._elecMode = nextElecMode;
+    this._elecProgress = elecProg;
+    let targetEBlend = 0;
+    let targetEReach = 0;
+    let targetEInsulate = 0;
+    let targetEGaze = 0;
+    if (nextElecMode === ELECTRICAL_WIRING_ANIM_MODES.NEUTRALIZE) {
+      targetEBlend = 1;
+      targetEReach = 0.92;
+      targetEInsulate = elecIn?.phase === 'insulating' ? 1 : 0;
+      targetEGaze = elecIn?.phase === 'insulating' ? 0.24 : 0.1;
+      if (dt > 0 && targetEInsulate > 0.1) {
+        this._elecWrapPhase += dt * 10.5;
+      }
+    }
+    const eAlpha = dt > 0 ? 1 - Math.exp(-16 * dt) : 1;
+    this._elecBlend += (targetEBlend - this._elecBlend) * eAlpha;
+    this._elecReach += (targetEReach - this._elecReach) * eAlpha;
+    this._elecLeverThrow += (targetElecLever - this._elecLeverThrow) * eAlpha;
+    this._elecInsulate += (targetEInsulate - this._elecInsulate) * eAlpha;
+    this._elecGazePitch += (targetEGaze - this._elecGazePitch) * eAlpha;
+    if (nextElecMode === ELECTRICAL_WIRING_ANIM_MODES.NONE && this._elecBlend < 0.002) {
+      this._elecBlend = 0;
+      this._elecReach = 0;
+      this._elecLeverThrow = 0;
+      this._elecInsulate = 0;
+      this._elecGazePitch = 0;
+    }
+
+    const rBlend = this._rubbleBlend;
+    const rCrouch = this._rubbleCrouch;
+    const rReach = this._rubbleReach;
+    const rCarry = this._rubbleCarry;
+    const rEffort = this._rubbleEffort;
+    const rGazeDown = this._rubbleGazeDown;
+    const rReleaseOpen = this._rubbleReleaseOpen;
+    const rArmWeight = clamp(Math.max(rReach, rCarry, rBlend * 0.85), 0, 1);
+
+    const fBlend = this._furnBlend;
+    const fCrouch = this._furnCrouch;
+    const fReach = this._furnReach;
+    const fBrace = this._furnBrace;
+    const fEffort = this._furnEffort;
+    const fPushSign = this._furnPushSign;
+    const fGripHeight = this._furnGripHeight;
+    const fGazeDown = this._furnGazeDown;
+    const fReleaseOpen = this._furnReleaseOpen;
+    const fArmWeight = clamp(Math.max(fReach, fBrace, fBlend * 0.85), 0, 1);
+
+    const pBlend = this._pipesBlend;
+    const pCrouch = this._pipesCrouch;
+    const pReach = this._pipesReach;
+    const pCarry = this._pipesCarry;
+    const pEffort = this._pipesEffort;
+    const pGazeDown = this._pipesGazeDown;
+    const pReleaseOpen = this._pipesReleaseOpen;
+    const pArmWeight = clamp(Math.max(pReach, pCarry, pBlend * 0.85), 0, 1);
+
+    const sBlend = this._steamBlend;
+    const sReach = this._steamReach;
+    const sTapeWrap = this._steamTapeWrap;
+    const sWrapWave = Math.sin(this._steamWrapPhase) * sTapeWrap * secondaryScale;
+    const sGazePitch = this._steamGazePitch;
+    const sArmWeight = clamp(sBlend, 0, 1);
+
+    const eBlend = this._elecBlend;
+    const eReach = this._elecReach;
+    const eLeverThrow = this._elecLeverThrow;
+    const eInsulate = this._elecInsulate;
+    const eWrapWave = Math.sin(this._elecWrapPhase) * eInsulate * secondaryScale;
+    const eGazePitch = this._elecGazePitch;
+    const eArmWeight = clamp(eBlend, 0, 1);
+
+    const p05ActiveBlend = Math.max(rBlend, fBlend, pBlend, sBlend, eBlend);
+
     const hidingActiveBlend = Math.max(
       cbBlend,
       epBlend,
@@ -2632,8 +3945,10 @@ export class PlayerAnimator {
       waBlend,
       hcBlend,
       fhBlend,
-      ssBlend
+      ssBlend,
+      p05ActiveBlend
     );
+    const activeBlend = Math.max(hazardActiveBlend, hidingActiveBlend);
 
     // When the entire player mesh is hidden (e.g. hiding during TP handoff),
     // locomotion phase & hiding channel weights above have already advanced so
@@ -2660,6 +3975,13 @@ export class PlayerAnimator {
     const isFirstPersonView = Boolean(
       fpEmbodiedActive || motionState?.isFirstPerson
     );
+    const fpHazardCalib = clamp(
+      (fpEmbodiedActive ? 1 : 0) *
+        clamp(hazardActiveBlend * 8, 0, 1) *
+        (1 - hidingActiveBlend),
+      0,
+      1
+    );
     const fpHidingCalib = clamp(
       (fpEmbodiedActive ? 1 : 0) *
         clamp(hidingActiveBlend * 8, 0, 1) *
@@ -2682,7 +4004,7 @@ export class PlayerAnimator {
         ? clamp(motionState.fpLookYawDelta, -1.25, 1.25)
         : 0;
 
-    const fpLookActive = fpEmbodiedActive && hidingActiveBlend < 0.999;
+    const fpLookActive = fpEmbodiedActive && activeBlend < 0.999;
 
     const leftPhase = this.stridePhase;
     const rightPhase = this.stridePhase + Math.PI;
@@ -2904,6 +4226,230 @@ export class PlayerAnimator {
     let effRightHipX = lerp(rightHipBaseX, crouchRightHipX, crouchW);
     let effRightKneeX = lerp(rightKneeBaseX, crouchRightKneeX, crouchW);
     let effRightAnkleX = lerp(rightAnkleBaseX, crouchRightAnkleX, crouchW);
+
+    if (rBlend > 1e-4) {
+      const carryLocDamp = 1 - 0.45 * rCarry;
+      effPelvisY *= carryLocDamp;
+
+      const crouchHipL = 0.88 * rCrouch;
+      const crouchHipR = 0.78 * rCrouch;
+      const crouchKneeL = -1.52 * rCrouch;
+      const crouchKneeR = -1.38 * rCrouch;
+      const crouchPelvisPitch = -0.15 * rCrouch + 0.03 * rCarry;
+      const crouchWeightShiftX = -0.024 * rCrouch * (0.6 + 0.4 * rEffort);
+
+      const crouchOverride = clamp(rCrouch * 1.15, 0, 1);
+      effPelvisX = lerp(
+        effPelvisX,
+        crouchPelvisPitch,
+        clamp(Math.max(crouchOverride, rCarry * 0.6), 0, 1)
+      );
+      effPelvisZ = lerp(effPelvisZ, -0.032 * rCrouch, crouchOverride);
+      effPelvisShiftX = lerp(effPelvisShiftX, crouchWeightShiftX, crouchOverride);
+      effPelvisShiftZ = 0.065 * rCrouch;
+
+      const legCrouchWeight = clamp(rCrouch * (1 - 0.55 * loco * rCarry), 0, 1);
+      effLeftHipX = lerp(effLeftHipX, crouchHipL, legCrouchWeight);
+      effRightHipX = lerp(effRightHipX, crouchHipR, legCrouchWeight);
+      effLeftKneeX = clamp(lerp(effLeftKneeX, crouchKneeL, legCrouchWeight), -1.72, 0);
+      effRightKneeX = clamp(lerp(effRightKneeX, crouchKneeR, legCrouchWeight), -1.72, 0);
+
+      const crouchAnkleL = clamp(
+        -(effPelvisX + effLeftHipX + effLeftKneeX),
+        -0.55,
+        0.78
+      );
+      const crouchAnkleR = clamp(
+        -(effPelvisX + effRightHipX + effRightKneeX),
+        -0.55,
+        0.78
+      );
+      effLeftAnkleX = lerp(effLeftAnkleX, crouchAnkleL, legCrouchWeight);
+      effRightAnkleX = lerp(effRightAnkleX, crouchAnkleR, legCrouchWeight);
+    }
+
+    if (fBlend > 1e-4) {
+      const staticCrouchWeight = clamp(fCrouch * (1 - 0.52 * loco * fBrace), 0, 1);
+      const moveCrouchBias = lerp(0.58, 0.26, fHeightNorm) * fCrouch * loco * fBrace;
+
+      const furnStaticHipL = lerp(0.96, 0.54, fHeightNorm) * fCrouch;
+      const furnStaticHipR = lerp(0.88, 0.48, fHeightNorm) * fCrouch;
+      const furnStaticKneeL = -lerp(1.62, 0.96, fHeightNorm) * fCrouch;
+      const furnStaticKneeR = -lerp(1.5, 0.88, fHeightNorm) * fCrouch;
+
+      const driveSign = clamp(fPushSign * 2.5, -1, 1);
+      const driveLeftHip =
+        leftHipBaseX * (0.35 + 0.8 * Math.abs(driveSign)) * (driveSign >= 0 ? 1 : -1) +
+        moveCrouchBias * 1.18;
+      const driveRightHip =
+        rightHipBaseX * (0.35 + 0.8 * Math.abs(driveSign)) * (driveSign >= 0 ? 1 : -1) +
+        moveCrouchBias * 1.18;
+      const driveLeftKnee = clamp(
+        leftKneeBaseX * 0.92 - moveCrouchBias * 1.95,
+        -1.72,
+        -0.18
+      );
+      const driveRightKnee = clamp(
+        rightKneeBaseX * 0.92 - moveCrouchBias * 1.95,
+        -1.72,
+        -0.18
+      );
+
+      const locoLeftHip = lerp(effLeftHipX, driveLeftHip, fBrace * loco);
+      const locoRightHip = lerp(effRightHipX, driveRightHip, fBrace * loco);
+      const locoLeftKnee = lerp(effLeftKneeX, driveLeftKnee, fBrace * loco);
+      const locoRightKnee = lerp(effRightKneeX, driveRightKnee, fBrace * loco);
+
+      effLeftHipX = lerp(locoLeftHip, furnStaticHipL, staticCrouchWeight);
+      effRightHipX = lerp(locoRightHip, furnStaticHipR, staticCrouchWeight);
+      effLeftKneeX = clamp(
+        lerp(locoLeftKnee, furnStaticKneeL, staticCrouchWeight),
+        -1.72,
+        0
+      );
+      effRightKneeX = clamp(
+        lerp(locoRightKnee, furnStaticKneeR, staticCrouchWeight),
+        -1.72,
+        0
+      );
+
+      const furnPelvisPitch =
+        (-0.22 * fCrouch +
+          0.06 * fHeightNorm * fCrouch -
+          0.05 * Math.max(0, fPushSign) * fBrace +
+          0.08 * Math.max(0, -fPushSign) * fBrace) *
+        fBlend;
+      effPelvisX = lerp(effPelvisX, furnPelvisPitch, clamp(fBlend * 1.1, 0, 1));
+      effPelvisY =
+        effPelvisY * (1 - 0.35 * fBrace) - 0.06 * fStrafeSign * fBrace;
+      effPelvisZ = lerp(
+        effPelvisZ,
+        pelvisRollWave * 0.042 * loco * fBrace - 0.025 * fStrafeSign * fBrace,
+        fBlend
+      );
+      effPelvisShiftX = lerp(
+        effPelvisShiftX,
+        strideCos * 0.026 * loco * fBrace + 0.024 * fStrafeSign * fBrace,
+        fBlend
+      );
+      effPelvisShiftZ = lerp(
+        effPelvisShiftZ,
+        (0.068 - 0.018 * fPushSign) * fCrouch,
+        fBlend
+      );
+
+      const furnFlatAnkleL = clamp(
+        -(effPelvisX + effLeftHipX + effLeftKneeX),
+        -0.58,
+        0.78
+      );
+      const furnFlatAnkleR = clamp(
+        -(effPelvisX + effRightHipX + effRightKneeX),
+        -0.58,
+        0.78
+      );
+      const ankleBlend = clamp(Math.max(staticCrouchWeight, 0.55 * fBlend), 0, 1);
+      effLeftAnkleX = lerp(effLeftAnkleX, furnFlatAnkleL, ankleBlend);
+      effRightAnkleX = lerp(effRightAnkleX, furnFlatAnkleR, ankleBlend);
+    }
+
+    if (pBlend > 1e-4) {
+      const carryLocDamp = 1 - 0.45 * pCarry;
+      effPelvisY = effPelvisY * carryLocDamp - this._pipesPlaceTurn * 0.42;
+
+      const crouchHipL = 0.88 * pCrouch;
+      const crouchHipR = 0.78 * pCrouch;
+      const crouchKneeL = -1.52 * pCrouch;
+      const crouchKneeR = -1.38 * pCrouch;
+      const crouchPelvisPitch = -0.15 * pCrouch + 0.03 * pCarry;
+      const crouchWeightShiftX = -0.024 * pCrouch * (0.6 + 0.4 * pEffort);
+
+      const crouchOverride = clamp(pCrouch * 1.15, 0, 1);
+      effPelvisX = lerp(
+        effPelvisX,
+        crouchPelvisPitch,
+        clamp(Math.max(crouchOverride, pCarry * 0.6), 0, 1)
+      );
+      effPelvisZ = lerp(effPelvisZ, -0.032 * pCrouch, crouchOverride);
+      effPelvisShiftX = lerp(effPelvisShiftX, crouchWeightShiftX, crouchOverride);
+      effPelvisShiftZ = 0.065 * pCrouch;
+
+      const legCrouchWeight = clamp(pCrouch * (1 - 0.55 * loco * pCarry), 0, 1);
+      effLeftHipX = lerp(effLeftHipX, crouchHipL, legCrouchWeight);
+      effRightHipX = lerp(effRightHipX, crouchHipR, legCrouchWeight);
+      effLeftKneeX = clamp(lerp(effLeftKneeX, crouchKneeL, legCrouchWeight), -1.72, 0);
+      effRightKneeX = clamp(lerp(effRightKneeX, crouchKneeR, legCrouchWeight), -1.72, 0);
+
+      const crouchAnkleL = clamp(
+        -(effPelvisX + effLeftHipX + effLeftKneeX),
+        -0.55,
+        0.78
+      );
+      const crouchAnkleR = clamp(
+        -(effPelvisX + effRightHipX + effRightKneeX),
+        -0.55,
+        0.78
+      );
+      effLeftAnkleX = lerp(effLeftAnkleX, crouchAnkleL, legCrouchWeight);
+      effRightAnkleX = lerp(effRightAnkleX, crouchAnkleR, legCrouchWeight);
+    }
+
+    if (srBlend > 1e-4) {
+      effPelvisY -= 0.04 * srCrouch;
+      const crouchHipL = 0.25 * srCrouch;
+      const crouchHipR = 0.22 * srCrouch;
+      const crouchKneeL = -0.46 * srCrouch;
+      const crouchKneeR = -0.4 * srCrouch;
+      const crouchPelvisPitch = -0.06 * srCrouch;
+
+      effPelvisX = lerp(effPelvisX, crouchPelvisPitch, srCrouch);
+      effPelvisZ = lerp(effPelvisZ, -0.014 * srCrouch, srCrouch);
+      effPelvisShiftZ = lerp(effPelvisShiftZ, 0.03 * srCrouch, srCrouch);
+
+      effLeftHipX = lerp(effLeftHipX, crouchHipL, srCrouch);
+      effRightHipX = lerp(effRightHipX, crouchHipR, srCrouch);
+      effLeftKneeX = clamp(lerp(effLeftKneeX, crouchKneeL, srCrouch), -1.72, 0);
+      effRightKneeX = clamp(lerp(effRightKneeX, crouchKneeR, srCrouch), -1.72, 0);
+
+      const crouchAnkleL = clamp(
+        -(effPelvisX + effLeftHipX + effLeftKneeX),
+        -0.55,
+        0.78
+      );
+      const crouchAnkleR = clamp(
+        -(effPelvisX + effRightHipX + effRightKneeX),
+        -0.55,
+        0.78
+      );
+      effLeftAnkleX = lerp(effLeftAnkleX, crouchAnkleL, srCrouch);
+      effRightAnkleX = lerp(effRightAnkleX, crouchAnkleR, srCrouch);
+    }
+
+    if (ewBlend > 1e-4) {
+      effPelvisY = lerp(effPelvisY, -0.055 * ewReach - 0.04 * ewPull, ewBlend);
+      const ewHipL = 0.38 * ewCrouch + 0.06 * ewPull;
+      const ewHipR = 0.32 * ewCrouch + 0.08 * ewPull;
+      const ewKneeL = -0.72 * ewCrouch - 0.12 * ewPull;
+      const ewKneeR = -0.64 * ewCrouch - 0.14 * ewPull;
+      const ewPelvisPitch = -0.075 * ewCrouch - 0.03 * ewPull;
+      const ewWeightShiftX = 0.018 * ewReach + 0.014 * ewPull * ewEffort;
+
+      const stanceW = clamp(Math.max(ewCrouch * 1.1, ewBlend * 0.75), 0, 1);
+      effPelvisX = lerp(effPelvisX, ewPelvisPitch, stanceW);
+      effPelvisZ = lerp(effPelvisZ, 0.018 * ewReach + 0.016 * ewPull, stanceW);
+      effPelvisShiftX = lerp(effPelvisShiftX, ewWeightShiftX, stanceW);
+      effPelvisShiftZ = lerp(effPelvisShiftZ, 0.034 * ewCrouch + 0.015 * ewPull, stanceW);
+
+      effLeftHipX = lerp(effLeftHipX, ewHipL, stanceW);
+      effRightHipX = lerp(effRightHipX, ewHipR, stanceW);
+      effLeftKneeX = clamp(lerp(effLeftKneeX, ewKneeL, stanceW), -1.72, 0);
+      effRightKneeX = clamp(lerp(effRightKneeX, ewKneeR, stanceW), -1.72, 0);
+
+      const ewAnkleL = clamp(-(effPelvisX + effLeftHipX + effLeftKneeX), -0.55, 0.78);
+      const ewAnkleR = clamp(-(effPelvisX + effRightHipX + effRightKneeX), -0.55, 0.78);
+      effLeftAnkleX = lerp(effLeftAnkleX, ewAnkleL, stanceW);
+      effRightAnkleX = lerp(effRightAnkleX, ewAnkleR, stanceW);
+    }
 
     if (cbBlend > 1e-4) {
       const stanceW = clamp(cbBlend, 0, 1);
@@ -3197,6 +4743,33 @@ export class PlayerAnimator {
       effRightAnkleX = lerp(effRightAnkleX, hcAnkleR, stanceW);
     }
 
+    if (fpHazardCalib > 1e-4) {
+      const hazardCrouch = Math.max(rCrouch, fCrouch, pCrouch, srCrouch, ewCrouch);
+      if (effPelvisShiftZ < 0) {
+        const fpCounterbalanceZ = 0.045 * hazardCrouch;
+        effPelvisShiftZ = lerp(effPelvisShiftZ, fpCounterbalanceZ, fpHazardCalib);
+      }
+      if (effPelvisX < 0) {
+        const calPelvisX = Math.max(-0.14, effPelvisX * 0.55);
+        effPelvisX = lerp(effPelvisX, calPelvisX, fpHazardCalib);
+      }
+      if (hazardCrouch > 1e-4) {
+        const ankleSyncW = clamp(fpHazardCalib * hazardCrouch, 0, 1);
+        const calAnkleL = clamp(
+          -(effPelvisX + effLeftHipX + effLeftKneeX),
+          -0.68,
+          0.94
+        );
+        const calAnkleR = clamp(
+          -(effPelvisX + effRightHipX + effRightKneeX),
+          -0.68,
+          0.94
+        );
+        effLeftAnkleX = lerp(effLeftAnkleX, calAnkleL, ankleSyncW);
+        effRightAnkleX = lerp(effRightAnkleX, calAnkleR, ankleSyncW);
+      }
+    }
+
     // --- Grounding & Pelvis Height ---
     const leftBootMinY = computeBootMinRelY(
       effPelvisX,
@@ -3223,7 +4796,7 @@ export class PlayerAnimator {
       doubleBounce *
       this.sprintWeight *
       secondaryScale *
-      (1 - hidingActiveBlend);
+      (1 - activeBlend);
 
     if (pelvis) {
       if (pelvis.position) {
@@ -3238,6 +4811,11 @@ export class PlayerAnimator {
 
     const activeCrouch = Math.max(
       crouchW,
+      rCrouch,
+      fCrouch,
+      pCrouch,
+      srCrouch,
+      ewCrouch,
       cbCrouch,
       epCrouch,
       pcCrouch,
@@ -3407,6 +4985,7 @@ export class PlayerAnimator {
           tpDrawBlend = 1;
         }
       }
+      tpDrawBlend *= 1 - activeBlend;
       const weaponAimWeight = tpWeaponVisible
         ? clamp(
             Number.isFinite(motionState?.weaponAimWeight)
@@ -3596,6 +5175,275 @@ export class PlayerAnimator {
         rElbowY = lerp(rElbowY, 0.14, interactionArmW);
         rWristX = lerp(rWristX, -0.1, interactionArmW);
         rWristZ = lerp(rWristZ, -0.22, interactionArmW);
+      }
+
+      // --- P05 Procedural Hazard Handling Arm Layers ---
+      if (hazardActiveBlend > 1e-4) {
+        // 1) Ceiling Rubble
+        const gripWidthFactor = clamp((this._rubbleGripWidth - 0.22) / 0.22, 0, 1);
+        const carryWalkLoadBob = doubleBounce * 0.028 * loco * rCarry;
+        const carryIdleBreath = idleBreathChest * 0.014 * idleWeight * rCarry;
+        const reachVsCarryDenom = rReach + rCarry;
+        const reachRatio = reachVsCarryDenom > 1e-4 ? rReach / reachVsCarryDenom : 0;
+
+        const rubbleShoulderX =
+          lerp(0.46 + carryWalkLoadBob + carryIdleBreath, 0.94 + 0.06 * rEffort, reachRatio) +
+          lerp(0.52, 0.24, reachRatio) * fpHazardCalib;
+        const rubbleShoulderAbduct =
+          lerp(0.14 + gripWidthFactor * 0.14, 0.2 + gripWidthFactor * 0.18, reachRatio) +
+          this._rubbleReleaseOpen;
+        const rubbleShoulderYaw = lerp(0.14, 0.18, reachRatio);
+        const rubbleElbowX =
+          lerp(1.24 - carryWalkLoadBob * 0.6, 0.44 + 0.08 * rEffort, reachRatio) +
+          lerp(-0.44, 0.14, reachRatio) * fpHazardCalib;
+        const rubbleElbowYaw = lerp(
+          0.24 - gripWidthFactor * 0.08,
+          0.16 - gripWidthFactor * 0.05,
+          reachRatio
+        );
+        const rubbleWristX = lerp(0.18, -0.22, reachRatio);
+        const rubbleWristY = lerp(
+          -0.08,
+          0.48 * (1 - reachRatio) - 0.08 * reachRatio,
+          fpHazardCalib
+        );
+        const rubbleWristZ = lerp(0.32, 0.26, reachRatio);
+
+        // 2) Rotten Furniture
+        const furnStepPulse = doubleBounce * 0.036 * loco * fBrace;
+        const furnBreathPulse = idleBreathChest * 0.012 * idleWeight * fBrace;
+        const furnShoulderX =
+          lerp(1.24, 1.34, fHeightNorm) +
+          0.06 * fPushSign * fBrace +
+          0.04 * fEffort +
+          furnStepPulse +
+          furnBreathPulse +
+          (isFirstPersonView ? lerp(0.06, 0.18, fpHazardCalib) * fBlend : 0);
+        const furnShoulderAbduct =
+          0.11 + 0.03 * fBrace + this._furnitureReleaseOpen;
+        const furnShoulderYaw = 0.08 + 0.04 * fBrace;
+        const furnElbowX =
+          lerp(0.28, 0.44, fBrace) -
+          0.07 * Math.max(0, fPushSign) * fBrace +
+          0.09 * Math.max(0, -fPushSign) * fBrace +
+          furnStepPulse * 0.7 +
+          (isFirstPersonView ? 0.14 * fpHazardCalib * fBlend : 0);
+        const furnElbowYaw = 0.14;
+        const furnWristX = -0.4 - 0.08 * fBrace;
+        const furnWristZ = 0.12;
+
+        // 3) Falling Pipes & Fixtures
+        const pipeWidthFactor = clamp((this._pipesGripWidth - 0.3) / 0.35, 0, 1);
+        const pipeCarryBob = doubleBounce * 0.026 * loco * pCarry;
+        const pipeCarryBreath = idleBreathChest * 0.012 * idleWeight * pCarry;
+        const pipeReachVsCarry = pReach + pCarry;
+        const pipeReachRatio = pipeReachVsCarry > 1e-4 ? pReach / pipeReachVsCarry : 0;
+
+        const pipesShoulderX =
+          lerp(0.48 + pipeCarryBob + pipeCarryBreath, 0.94 + 0.06 * pEffort, pipeReachRatio) +
+          (isFirstPersonView
+            ? lerp(0.14, 0.48, fpHazardCalib) * pCarry + 0.24 * fpHazardCalib * pReach
+            : 0);
+        const pipesShoulderAbduct =
+          lerp(0.16 + pipeWidthFactor * 0.16, 0.22 + pipeWidthFactor * 0.18, pipeReachRatio) +
+          this._pipesReleaseOpen;
+        const pipesShoulderYaw = lerp(0.12, 0.16, pipeReachRatio);
+        const pipesElbowX =
+          lerp(1.18 - pipeCarryBob * 0.5, 0.42 + 0.06 * pEffort, pipeReachRatio) +
+          lerp(-0.34, 0.14, pipeReachRatio) * fpHazardCalib;
+        const pipesElbowYaw = lerp(
+          0.22 - pipeWidthFactor * 0.06,
+          0.15 - pipeWidthFactor * 0.04,
+          pipeReachRatio
+        );
+        const pipesWristX = lerp(0.15, -0.24, pipeReachRatio);
+        const pipesWristY = lerp(
+          -0.08,
+          0.44 * (1 - pipeReachRatio) - 0.08 * pipeReachRatio,
+          fpHazardCalib
+        );
+        const pipesWristZ = lerp(0.28, 0.22, pipeReachRatio);
+
+        // 4) Steam Pipe Burst Tape Repair
+        const srWrapCos = Math.cos(srWrapPhase);
+        const srWrapSin = Math.sin(srWrapPhase);
+        const srWrapEnv = clamp(
+          srReach * (1 - srTension * 0.65) * (1 - srSmooth * 0.75),
+          0,
+          1
+        );
+        const srSmoothRub = Math.sin(srWrapPhase * 1.5) * 0.14 * srSmooth;
+        const srLatSweep = Math.sin(srWrapPhase * 0.5) * 0.08 * srWrapEnv;
+
+        const srLeftShoulderX = lerp(
+          0.36,
+          1.62 + 0.05 * srEffort + 0.03 * srSmooth,
+          srReach
+        );
+        const srLeftShoulderYaw = lerp(0.06, 0.19, srReach);
+        const srLeftShoulderAbduct = lerp(0.08, 0.13, srReach);
+        const srLeftElbowX = lerp(
+          0.28,
+          0.56 + 0.04 * srEffort + 0.04 * srSmooth,
+          srReach
+        );
+        const srLeftElbowYaw = 0.15;
+        const srLeftWristX = lerp(0.0, -0.18 - 0.05 * srSmooth, srReach);
+        const srLeftWristZ = 0.14;
+
+        const srRightBaseShoulderX = lerp(0.36, 1.6, srReach);
+        const srRightShoulderX =
+          srRightBaseShoulderX +
+          (0.22 * srWrapSin - 0.26 * srWrapCos) * srWrapEnv -
+          0.16 * srTension +
+          0.06 * srSmooth +
+          0.03 * srEffort +
+          (isFirstPersonView ? 0.04 : 0);
+        const srRightShoulderYaw =
+          lerp(0.06, 0.17, srReach) + srLatSweep + 0.09 * srSmoothRub;
+        const srRightShoulderAbduct =
+          lerp(0.08, 0.14, srReach) + 0.07 * srWrapCos * srWrapEnv + 0.06 * srTension;
+        const srRightElbowX =
+          lerp(0.28, 0.58, srReach) +
+          0.44 * srWrapCos * srWrapEnv +
+          0.24 * srTension +
+          0.08 * srSmooth;
+        const srRightElbowYaw =
+          0.16 + 0.1 * srWrapSin * srWrapEnv + 0.08 * srSmoothRub;
+        const srRightWristX =
+          lerp(0.0, -0.16, srReach) +
+          0.26 * srWrapSin * srWrapEnv -
+          0.14 * srTension -
+          0.12 * srSmooth +
+          srSmoothRub * 0.5;
+        const srRightWristZ =
+          -0.14 - 0.18 * srWrapCos * srWrapEnv - 0.1 * srSmooth;
+
+        // 5) Exposed Electrical Wiring Isolation Breaker
+        const ewPullMidArc = Math.sin(clamp(ewPull, 0, 1) * Math.PI);
+        const ewLeftShoulderX =
+          lerp(0.28, 0.96, ewReach) +
+          0.08 * ewEffort -
+          0.06 * ewPull +
+          (isFirstPersonView ? 0.12 * ewBlend : 0);
+        const ewLeftShoulderYaw = lerp(0.04, 0.16, ewReach) + 0.04 * ewEffort;
+        const ewLeftShoulderAbduct =
+          lerp(0.08, 0.18, ewReach) + 0.05 * ewRelease;
+        const ewLeftElbowX = lerp(0.26, 0.88, ewReach) + 0.1 * ewEffort;
+        const ewLeftElbowYaw = 0.18;
+        const ewLeftWristX = lerp(0.0, -0.14, ewReach) - 0.04 * ewEffort;
+        const ewLeftWristZ = 0.16;
+
+        const ewRightShoulderX =
+          lerp(0.32, 1.56, ewReach) -
+          0.56 * ewPull +
+          0.06 * ewGrip -
+          0.04 * ewRelease +
+          (isFirstPersonView ? 0.08 * ewBlend : 0);
+        const ewRightShoulderYaw =
+          lerp(0.05, 0.15, ewReach) - 0.05 * ewPull + 0.04 * ewRelease;
+        const ewRightShoulderAbduct =
+          lerp(0.08, 0.12, ewReach) + 0.06 * ewPullMidArc + 0.08 * ewRelease;
+        const ewRightElbowX =
+          lerp(0.26, 0.56, ewReach) +
+          0.34 * ewPullMidArc +
+          0.08 * ewEffort -
+          0.1 * ewRelease;
+        const ewRightElbowYaw = 0.15 + 0.08 * ewGrip - 0.06 * ewPull;
+        const ewRightWristX =
+          lerp(0.0, -0.22, ewReach) +
+          0.42 * ewPull -
+          0.08 * ewGrip +
+          0.06 * ewRelease;
+        const ewRightWristZ = -0.18 - 0.12 * ewGrip + 0.08 * ewPull;
+
+        // Blend P05 Left Arm
+        lShoulderX = lerp(lShoulderX, rubbleShoulderX + 0.015 * rEffort, rArmWeight);
+        lShoulderY = lerp(lShoulderY, -rubbleShoulderYaw, rArmWeight);
+        lShoulderZ = lerp(lShoulderZ, -rubbleShoulderAbduct, rArmWeight);
+        lShoulderX = lerp(lShoulderX, furnShoulderX - 0.03 * fStrafeSign, fArmWeight);
+        lShoulderY = lerp(lShoulderY, -furnShoulderYaw - 0.05 * fStrafeSign, fArmWeight);
+        lShoulderZ = lerp(lShoulderZ, -furnShoulderAbduct, fArmWeight);
+        lShoulderX = lerp(lShoulderX, pipesShoulderX + 0.015 * pEffort, pArmWeight);
+        lShoulderY = lerp(lShoulderY, -pipesShoulderYaw, pArmWeight);
+        lShoulderZ = lerp(lShoulderZ, -pipesShoulderAbduct, pArmWeight);
+        lShoulderX = lerp(lShoulderX, srLeftShoulderX, srArmWeight);
+        lShoulderY = lerp(lShoulderY, -srLeftShoulderYaw, srArmWeight);
+        lShoulderZ = lerp(lShoulderZ, -srLeftShoulderAbduct, srArmWeight);
+        lShoulderX = lerp(lShoulderX, ewLeftShoulderX, ewArmWeight);
+        lShoulderY = lerp(lShoulderY, -ewLeftShoulderYaw, ewArmWeight);
+        lShoulderZ = lerp(lShoulderZ, -ewLeftShoulderAbduct, ewArmWeight);
+
+        lElbowX = lerp(lElbowX, rubbleElbowX, rArmWeight);
+        lElbowY = lerp(lElbowY, -rubbleElbowYaw, rArmWeight);
+        lElbowX = lerp(lElbowX, furnElbowX, fArmWeight);
+        lElbowY = lerp(lElbowY, -furnElbowYaw, fArmWeight);
+        lElbowX = lerp(lElbowX, pipesElbowX, pArmWeight);
+        lElbowY = lerp(lElbowY, -pipesElbowYaw, pArmWeight);
+        lElbowX = lerp(lElbowX, srLeftElbowX, srArmWeight);
+        lElbowY = lerp(lElbowY, -srLeftElbowYaw, srArmWeight);
+        lElbowX = lerp(lElbowX, ewLeftElbowX, ewArmWeight);
+        lElbowY = lerp(lElbowY, -ewLeftElbowYaw, ewArmWeight);
+
+        lWristX = lerp(lWristX, rubbleWristX, rArmWeight);
+        lWristY = lerp(lWristY, rubbleWristY, rArmWeight);
+        lWristZ = lerp(lWristZ, rubbleWristZ, rArmWeight);
+        lWristX = lerp(lWristX, furnWristX, fArmWeight);
+        lWristY = lerp(lWristY, -0.06, fArmWeight);
+        lWristZ = lerp(lWristZ, furnWristZ, fArmWeight);
+        lWristX = lerp(lWristX, pipesWristX, pArmWeight);
+        lWristY = lerp(lWristY, pipesWristY, pArmWeight);
+        lWristZ = lerp(lWristZ, pipesWristZ, pArmWeight);
+        lWristX = lerp(lWristX, srLeftWristX, srArmWeight);
+        lWristY = lerp(lWristY, -0.06, srArmWeight);
+        lWristZ = lerp(lWristZ, srLeftWristZ, srArmWeight);
+        lWristX = lerp(lWristX, ewLeftWristX, ewArmWeight);
+        lWristY = lerp(lWristY, -0.06, ewArmWeight);
+        lWristZ = lerp(lWristZ, ewLeftWristZ, ewArmWeight);
+
+        // Blend P05 Right Arm
+        rShoulderX = lerp(rShoulderX, rubbleShoulderX - 0.012 * rEffort, rArmWeight);
+        rShoulderY = lerp(rShoulderY, rubbleShoulderYaw, rArmWeight);
+        rShoulderZ = lerp(rShoulderZ, rubbleShoulderAbduct, rArmWeight);
+        rShoulderX = lerp(rShoulderX, furnShoulderX + 0.03 * fStrafeSign, fArmWeight);
+        rShoulderY = lerp(rShoulderY, furnShoulderYaw - 0.05 * fStrafeSign, fArmWeight);
+        rShoulderZ = lerp(rShoulderZ, furnShoulderAbduct, fArmWeight);
+        rShoulderX = lerp(rShoulderX, pipesShoulderX - 0.012 * pEffort, pArmWeight);
+        rShoulderY = lerp(rShoulderY, pipesShoulderYaw, pArmWeight);
+        rShoulderZ = lerp(rShoulderZ, pipesShoulderAbduct, pArmWeight);
+        rShoulderX = lerp(rShoulderX, srRightShoulderX, srArmWeight);
+        rShoulderY = lerp(rShoulderY, srRightShoulderYaw, srArmWeight);
+        rShoulderZ = lerp(rShoulderZ, srRightShoulderAbduct, srArmWeight);
+        rShoulderX = lerp(rShoulderX, ewRightShoulderX, ewArmWeight);
+        rShoulderY = lerp(rShoulderY, ewRightShoulderYaw, ewArmWeight);
+        rShoulderZ = lerp(rShoulderZ, ewRightShoulderAbduct, ewArmWeight);
+
+        rElbowX = lerp(rElbowX, rubbleElbowX, rArmWeight);
+        rElbowY = lerp(rElbowY, rubbleElbowYaw, rArmWeight);
+        rElbowX = lerp(rElbowX, furnElbowX, fArmWeight);
+        rElbowY = lerp(rElbowY, furnElbowYaw, fArmWeight);
+        rElbowX = lerp(rElbowX, pipesElbowX, pArmWeight);
+        rElbowY = lerp(rElbowY, pipesElbowYaw, pArmWeight);
+        rElbowX = lerp(rElbowX, srRightElbowX, srArmWeight);
+        rElbowY = lerp(rElbowY, srRightElbowYaw, srArmWeight);
+        rElbowX = lerp(rElbowX, ewRightElbowX, ewArmWeight);
+        rElbowY = lerp(rElbowY, ewRightElbowYaw, ewArmWeight);
+
+        rWristX = lerp(rWristX, rubbleWristX, rArmWeight);
+        rWristY = lerp(rWristY, -rubbleWristY, rArmWeight);
+        rWristZ = lerp(rWristZ, -rubbleWristZ, rArmWeight);
+        rWristX = lerp(rWristX, furnWristX, fArmWeight);
+        rWristY = lerp(rWristY, 0.06, fArmWeight);
+        rWristZ = lerp(rWristZ, -furnWristZ, fArmWeight);
+        rWristX = lerp(rWristX, pipesWristX, pArmWeight);
+        rWristY = lerp(rWristY, -pipesWristY, pArmWeight);
+        rWristZ = lerp(rWristZ, -pipesWristZ, pArmWeight);
+        rWristX = lerp(rWristX, srRightWristX, srArmWeight);
+        rWristY = lerp(rWristY, 0.05 * srWrapCos, srArmWeight);
+        rWristZ = lerp(rWristZ, srRightWristZ, srArmWeight);
+        rWristX = lerp(rWristX, ewRightWristX, ewArmWeight);
+        rWristY = lerp(rWristY, 0.06 * ewGrip - 0.04 * ewPull, ewArmWeight);
+        rWristZ = lerp(rWristZ, ewRightWristZ, ewArmWeight);
       }
 
       // --- All 8 Hiding Spot Procedural Arm Layers ---
@@ -4232,6 +6080,92 @@ export class PlayerAnimator {
         rWristZ = lerp(rWristZ, hcRightWristZ, hcArmWeight);
       }
 
+      // --- P05 Procedural Hazard Interaction Arm Layers ---
+      if (rArmWeight > 1e-4) {
+        const gAbduct = clamp((this._rubbleGripWidth - 0.24) * 0.65, -0.05, 0.16);
+        const rLShX = lerp(1.02, 1.34, rReach) - 0.14 * rCarry;
+        const rRShX = lerp(1.02, 1.34, rReach) - 0.14 * rCarry;
+        const rLShY = 0.22 - gAbduct * 0.4 + rReleaseOpen * 0.5;
+        const rRShY = -0.22 + gAbduct * 0.4 - rReleaseOpen * 0.5;
+        const rLElX = lerp(0.86, 0.34, rReach) + 0.18 * rCarry;
+        const rRElX = lerp(0.86, 0.34, rReach) + 0.18 * rCarry;
+        lShoulderX = lerp(lShoulderX, rLShX, rArmWeight);
+        lShoulderY = lerp(lShoulderY, rLShY, rArmWeight);
+        lShoulderZ = lerp(lShoulderZ, -gAbduct - rReleaseOpen, rArmWeight);
+        lElbowX = lerp(lElbowX, rLElX, rArmWeight);
+        lElbowY = lerp(lElbowY, -0.24, rArmWeight);
+        lWristX = lerp(lWristX, -0.14 * rCarry, rArmWeight);
+        lWristZ = lerp(lWristZ, 0.26, rArmWeight);
+
+        rShoulderX = lerp(rShoulderX, rRShX, rArmWeight);
+        rShoulderY = lerp(rShoulderY, rRShY, rArmWeight);
+        rShoulderZ = lerp(rShoulderZ, gAbduct + rReleaseOpen, rArmWeight);
+        rElbowX = lerp(rElbowX, rRElX, rArmWeight);
+        rElbowY = lerp(rElbowY, 0.24, rArmWeight);
+        rWristX = lerp(rWristX, -0.14 * rCarry, rArmWeight);
+        rWristZ = lerp(rWristZ, -0.26, rArmWeight);
+      }
+
+      if (fArmWeight > 1e-4) {
+        const heightPitch = lerp(0.92, 1.38, fGripHeight);
+        const fBraceBend = lerp(0.68, 0.28, fEffort * (fPushSign >= 0 ? 1 : 0.3));
+        lShoulderX = lerp(lShoulderX, heightPitch + 0.08 * fEffort, fArmWeight);
+        lShoulderY = lerp(lShoulderY, 0.18 + fReleaseOpen * 0.4, fArmWeight);
+        lShoulderZ = lerp(lShoulderZ, -0.08 - fReleaseOpen, fArmWeight);
+        lElbowX = lerp(lElbowX, fBraceBend, fArmWeight);
+        lElbowY = lerp(lElbowY, -0.14, fArmWeight);
+        lWristX = lerp(lWristX, 0.14 * fBrace, fArmWeight);
+
+        rShoulderX = lerp(rShoulderX, heightPitch + 0.08 * fEffort, fArmWeight);
+        rShoulderY = lerp(rShoulderY, -0.18 - fReleaseOpen * 0.4, fArmWeight);
+        rShoulderZ = lerp(rShoulderZ, 0.08 + fReleaseOpen, fArmWeight);
+        rElbowX = lerp(rElbowX, fBraceBend, fArmWeight);
+        rElbowY = lerp(rElbowY, 0.14, fArmWeight);
+        rWristX = lerp(rWristX, 0.14 * fBrace, fArmWeight);
+      }
+
+      if (pArmWeight > 1e-4) {
+        const pShX = lerp(0.98, 1.28, pReach) - 0.1 * pCarry;
+        lShoulderX = lerp(lShoulderX, pShX, pArmWeight);
+        lShoulderY = lerp(lShoulderY, 0.24 + pReleaseOpen * 0.45, pArmWeight);
+        lShoulderZ = lerp(lShoulderZ, -0.1 - pReleaseOpen, pArmWeight);
+        lElbowX = lerp(lElbowX, lerp(0.84, 0.38, pReach) + 0.16 * pCarry, pArmWeight);
+        lElbowY = lerp(lElbowY, -0.2, pArmWeight);
+
+        rShoulderX = lerp(rShoulderX, pShX, pArmWeight);
+        rShoulderY = lerp(rShoulderY, -0.24 - pReleaseOpen * 0.45, pArmWeight);
+        rShoulderZ = lerp(rShoulderZ, 0.1 + pReleaseOpen, pArmWeight);
+        rElbowX = lerp(rElbowX, lerp(0.84, 0.38, pReach) + 0.16 * pCarry, pArmWeight);
+        rElbowY = lerp(rElbowY, 0.2, pArmWeight);
+      }
+
+      if (sArmWeight > 1e-4) {
+        lShoulderX = lerp(lShoulderX, 1.18 * sReach, sArmWeight);
+        lShoulderY = lerp(lShoulderY, 0.24, sArmWeight);
+        lElbowX = lerp(lElbowX, 0.54, sArmWeight);
+        lElbowY = lerp(lElbowY, -0.18, sArmWeight);
+
+        rShoulderX = lerp(rShoulderX, 1.22 * sReach + 0.14 * sWrapWave, sArmWeight);
+        rShoulderY = lerp(rShoulderY, -0.16 + 0.16 * sWrapWave, sArmWeight);
+        rShoulderZ = lerp(rShoulderZ, 0.08 + 0.1 * sTapeWrap, sArmWeight);
+        rElbowX = lerp(rElbowX, 0.58 - 0.14 * sWrapWave, sArmWeight);
+        rElbowY = lerp(rElbowY, 0.22, sArmWeight);
+        rWristZ = lerp(rWristZ, -0.2 + 0.18 * sWrapWave, sArmWeight);
+      }
+
+      if (eArmWeight > 1e-4) {
+        const leverPullPitch = lerp(1.36, 0.88, eLeverThrow);
+        lShoulderX = lerp(lShoulderX, 1.06 * eReach + 0.12 * eInsulate, eArmWeight);
+        lShoulderY = lerp(lShoulderY, 0.22, eArmWeight);
+        lElbowX = lerp(lElbowX, 0.62, eArmWeight);
+
+        rShoulderX = lerp(rShoulderX, lerp(leverPullPitch, 1.18, eInsulate) + 0.12 * eWrapWave, eArmWeight);
+        rShoulderY = lerp(rShoulderY, -0.18 + 0.15 * eWrapWave, eArmWeight);
+        rElbowX = lerp(rElbowX, lerp(0.36, 0.64, eLeverThrow) - 0.12 * eWrapWave, eArmWeight);
+        rElbowY = lerp(rElbowY, 0.18, eArmWeight);
+        rWristX = lerp(rWristX, -0.14 * eLeverThrow, eArmWeight);
+      }
+
       const cbShoulderTuckInX = isFirstPersonConnectedBody
         ? 0
         : 0.036 *
@@ -4293,8 +6227,89 @@ export class PlayerAnimator {
     let effSpineLean = spineLean - 0.14 * crouchW * activeLeanScale;
     let effSpineTwist =
       locoSpineTwist +
-      (fpLookActive ? fpLookSpineTwist : 0) * (1 - hidingActiveBlend);
+      (fpLookActive ? fpLookSpineTwist : 0) * (1 - activeBlend);
     let effSpineRoll = spineRoll;
+
+    if (rBlend > 1e-4) {
+      const rubbleSpineLean =
+        -0.46 * rCrouch + 0.055 * rCarry - 0.04 * rEffort * rCrouch;
+      effSpineLean = lerp(
+        effSpineLean,
+        rubbleSpineLean,
+        clamp(Math.max(rCrouch * 1.15, rCarry * 0.85), 0, 1)
+      );
+      effSpineTwist *= 1 - 0.62 * rCarry;
+      effSpineRoll = lerp(effSpineRoll, 0.025 * rCrouch, rCrouch);
+    }
+    if (fBlend > 1e-4) {
+      const furnSpineLean =
+        lerp(-0.68, -0.34, fHeightNorm) * fCrouch -
+        0.08 * Math.max(0, fPushSign) * fBrace +
+        0.12 * Math.max(0, -fPushSign) * fBrace -
+        0.03 * fEffort;
+      effSpineLean = lerp(
+        effSpineLean,
+        furnSpineLean,
+        clamp(Math.max(fCrouch * 1.15, fBrace * 0.94), 0, 1)
+      );
+      effSpineTwist =
+        effSpineTwist * (1 - 0.55 * fBrace) - 0.11 * fStrafeSign * fBrace;
+      effSpineRoll = lerp(
+        effSpineRoll,
+        -0.055 * fStrafeSign * fBrace + 0.018 * strideCos * loco * fBrace,
+        fBlend
+      );
+    }
+    if (pBlend > 1e-4) {
+      const pipesSpineLean =
+        -0.44 * pCrouch + 0.05 * pCarry - 0.035 * pEffort * pCrouch;
+      effSpineLean = lerp(
+        effSpineLean,
+        pipesSpineLean,
+        clamp(Math.max(pCrouch * 1.15, pCarry * 0.85), 0, 1)
+      );
+      effSpineTwist =
+        effSpineTwist * (1 - 0.6 * pCarry) - this._pipesPlaceTurn * 0.58;
+      effSpineRoll = lerp(effSpineRoll, 0.02 * pCrouch, pCrouch);
+    }
+    if (srBlend > 1e-4) {
+      const srWrapCosSpine = Math.cos(srWrapPhase);
+      const srWrapSinSpine = Math.sin(srWrapPhase);
+      const srWrapEnvSpine = clamp(
+        srReach * (1 - srTension * 0.65) * (1 - srSmooth * 0.75),
+        0,
+        1
+      );
+      const srSmoothRubSpine = Math.sin(srWrapPhase * 1.5) * 0.14 * srSmooth;
+      const srSpineLean =
+        -0.22 * srReach - 0.04 * srEffort + 0.05 * srTension;
+      effSpineLean = lerp(effSpineLean, srSpineLean, srBlend);
+      effSpineTwist = lerp(
+        effSpineTwist,
+        0.05 * srWrapSinSpine * srWrapEnvSpine - 0.04 * srTension,
+        srBlend
+      );
+      effSpineRoll = lerp(
+        effSpineRoll,
+        0.02 * srBlend + 0.025 * srSmoothRubSpine + 0.005 * srWrapCosSpine * srWrapEnvSpine,
+        srBlend
+      );
+    }
+    if (ewBlend > 1e-4) {
+      const ewSpineLean =
+        -0.18 * ewReach - 0.08 * ewPull - 0.04 * ewEffort;
+      effSpineLean = lerp(effSpineLean, ewSpineLean, ewBlend);
+      effSpineTwist = lerp(
+        effSpineTwist,
+        0.07 * ewReach - 0.11 * ewPull,
+        ewBlend
+      );
+      effSpineRoll = lerp(
+        effSpineRoll,
+        -0.025 * ewReach - 0.035 * ewPull,
+        ewBlend
+      );
+    }
 
     if (cbBlend > 1e-4) {
       const cbSpineLean =
@@ -4407,9 +6422,31 @@ export class PlayerAnimator {
       effSpineTwist = lerp(effSpineTwist, hcSpineTwist, hcBlend);
       effSpineRoll = lerp(effSpineRoll, hcSpineRoll, hcBlend);
     }
+    if (fpHazardCalib > 1e-4 && effSpineLean < 0) {
+      const calSpineLean = Math.max(-0.28, effSpineLean * 0.54);
+      effSpineLean = lerp(effSpineLean, calSpineLean, fpHazardCalib);
+    }
     if (fpHidingCalib > 1e-4 && effSpineLean < 0) {
       const calHidingSpineLean = Math.max(-0.34, effSpineLean * 0.65);
       effSpineLean = lerp(effSpineLean, calHidingSpineLean, fpHidingCalib);
+    }
+
+    if (rBlend > 1e-4) {
+      effSpineLean = lerp(effSpineLean, -0.26 * rCrouch - 0.08 * rEffort, rBlend);
+    }
+    if (fBlend > 1e-4) {
+      effSpineLean = lerp(effSpineLean, -0.18 * fCrouch + 0.1 * fPushSign * fEffort, fBlend);
+    }
+    if (pBlend > 1e-4) {
+      effSpineLean = lerp(effSpineLean, -0.22 * pCrouch - 0.06 * pEffort, pBlend);
+    }
+    if (sBlend > 1e-4) {
+      effSpineLean = lerp(effSpineLean, -0.12 * sBlend, sBlend);
+      effSpineTwist = lerp(effSpineTwist, 0.12 * sWrapWave, sBlend);
+    }
+    if (eBlend > 1e-4) {
+      effSpineLean = lerp(effSpineLean, -0.1 * eBlend - 0.08 * eInsulate, eBlend);
+      effSpineTwist = lerp(effSpineTwist, 0.1 * eWrapWave - 0.08 * eLeverThrow, eBlend);
     }
 
     if (spine) {
@@ -4428,13 +6465,21 @@ export class PlayerAnimator {
       const totalYaw = effPelvisY + effSpineTwist;
       const totalRoll = effPelvisZ + effSpineRoll;
       const fpNeckLookFollow = fpEmbodiedActive
-        ? fpLookYawDelta * 0.25 * (1 - hidingActiveBlend)
+        ? fpLookYawDelta * 0.25 * (1 - activeBlend)
         : 0;
       const stepNod =
         doubleBounce * lerp(0.008, 0.012, sprintRatio) * loco * secondaryScale;
+      const activeGazeDown = Math.max(
+        rGazeDown,
+        fGazeDown,
+        pGazeDown,
+        srGazeDown,
+        ewGazeDown
+      );
 
       const gazeDownNeck =
-        -0.08 * cbCrouch +
+        -0.18 * activeGazeDown -
+        0.08 * cbCrouch +
         0.24 * epGazePitch * epBlend +
         0.22 * pcGazePitch * pcBlend +
         0.2 * machGazePitch * machBlend -
@@ -4443,7 +6488,8 @@ export class PlayerAnimator {
         0.22 * fhGazePitch * fhBlend +
         (0.2 * ssGazePitch - 0.06 * ssCrouch) * ssBlend;
       const gazeDownHead =
-        -0.1 * cbCrouch +
+        -0.26 * activeGazeDown -
+        0.1 * cbCrouch +
         0.34 * epGazePitch * epBlend +
         0.32 * pcGazePitch * pcBlend +
         0.28 * machGazePitch * machBlend -
@@ -4497,11 +6543,11 @@ export class PlayerAnimator {
         head.rotation.y =
           (-totalYaw * 0.46 +
             cbHeadYaw +
-            idleHeadScan * (1 - hidingActiveBlend * 0.8) +
+            idleHeadScan * (1 - activeBlend * 0.8) +
             fpNeckLookFollow) ||
           0;
         head.rotation.z =
-          (-totalRoll * 0.46 + idleHeadTilt * (1 - hidingActiveBlend * 0.8)) ||
+          (-totalRoll * 0.46 + idleHeadTilt * (1 - activeBlend * 0.8)) ||
           0;
       }
     }

@@ -538,6 +538,56 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     return null;
   }, []);
 
+  const handlePrimaryAction = useCallback((options = {}) => {
+    if (interactionBlockedRef.current) {
+      return { handled: false, action: null, reason: 'blocked' };
+    }
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return (
+        activeSession.handlePrimaryAction?.(options) ?? {
+          handled: false,
+          action: null,
+          reason: 'unavailable',
+        }
+      );
+    }
+    return { handled: false, action: null, reason: 'unavailable' };
+  }, []);
+
+  const handleSecondaryAction = useCallback((options = {}) => {
+    if (interactionBlockedRef.current) {
+      return { handled: false, action: null, reason: 'blocked' };
+    }
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return (
+        activeSession.handleSecondaryAction?.(options) ?? {
+          handled: false,
+          action: null,
+          reason: 'unavailable',
+        }
+      );
+    }
+    return { handled: false, action: null, reason: 'unavailable' };
+  }, []);
+
+  const isCarryingHazardObject = useCallback(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return Boolean(activeSession.isCarryingHazardObject?.());
+    }
+    return false;
+  }, []);
+
+  const isAnyHazardInteractionActive = useCallback(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return Boolean(activeSession.isAnyHazardInteractionActive?.());
+    }
+    return false;
+  }, []);
+
   const setArrivalCameraPose = useCallback((pose = null) => {
     const activeSession = sessionRef.current;
     if (activeSession && !activeSession.isDisposed) {
@@ -952,6 +1002,10 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       clearHidingState,
       setHazardInteractionState,
       clearHazardInteractionState,
+      handlePrimaryAction,
+      handleSecondaryAction,
+      isCarryingHazardObject,
+      isAnyHazardInteractionActive,
       setArrivalCameraPose,
       clearArrivalCameraPose,
       setStealthInteractionState,
@@ -1019,6 +1073,10 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       clearHidingState,
       setHazardInteractionState,
       clearHazardInteractionState,
+      handlePrimaryAction,
+      handleSecondaryAction,
+      isCarryingHazardObject,
+      isAnyHazardInteractionActive,
       setArrivalCameraPose,
       clearArrivalCameraPose,
       setStealthInteractionState,

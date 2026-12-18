@@ -770,6 +770,8 @@ export default function GameplayScreen({
   const camera3pLayoutRef = useRef(null);
   const torchBtnLayoutRef = useRef(null);
   const hidingBtnLayoutRef = useRef(null);
+  const hazardPrimaryBtnLayoutRef = useRef(null);
+  const hazardSecondaryBtnLayoutRef = useRef(null);
   const weaponHudLayoutRef = useRef(null);
   const weaponActionsLayoutRef = useRef(null);
   const weaponAimLayoutRef = useRef(null);
@@ -991,6 +993,36 @@ export default function GameplayScreen({
             height: hb.height,
             padding: 8,
             disabled: Boolean(cfg.isHidingActionDisabled),
+          });
+        }
+      }
+
+      if (cfg.isHazardPrimaryVisible) {
+        const hpb = hazardPrimaryBtnLayoutRef.current;
+        if (hpb && hpb.width > 0 && hpb.height > 0) {
+          nextButtons.push({
+            id: 'hazard:primary',
+            x: hpb.x,
+            y: hpb.y,
+            width: hpb.width,
+            height: hpb.height,
+            padding: 8,
+            disabled: Boolean(cfg.isHazardPrimaryDisabled),
+          });
+        }
+      }
+
+      if (cfg.isHazardSecondaryVisible) {
+        const hsb = hazardSecondaryBtnLayoutRef.current;
+        if (hsb && hsb.width > 0 && hsb.height > 0) {
+          nextButtons.push({
+            id: 'hazard:secondary',
+            x: hsb.x,
+            y: hsb.y,
+            width: hsb.width,
+            height: hsb.height,
+            padding: 8,
+            disabled: Boolean(cfg.isHazardSecondaryDisabled),
           });
         }
       }
@@ -1368,6 +1400,36 @@ export default function GameplayScreen({
       const l = event?.nativeEvent?.layout;
       if (!l) return;
       hidingBtnLayoutRef.current = { x: l.x, y: l.y, width: l.width, height: l.height };
+      syncActionButtonsInRouter();
+    },
+    [syncActionButtonsInRouter]
+  );
+
+  const handleHazardPrimaryBtnLayout = useCallback(
+    (event) => {
+      const l = event?.nativeEvent?.layout;
+      if (!l) return;
+      hazardPrimaryBtnLayoutRef.current = {
+        x: l.x,
+        y: l.y,
+        width: l.width,
+        height: l.height,
+      };
+      syncActionButtonsInRouter();
+    },
+    [syncActionButtonsInRouter]
+  );
+
+  const handleHazardSecondaryBtnLayout = useCallback(
+    (event) => {
+      const l = event?.nativeEvent?.layout;
+      if (!l) return;
+      hazardSecondaryBtnLayoutRef.current = {
+        x: l.x,
+        y: l.y,
+        width: l.width,
+        height: l.height,
+      };
       syncActionButtonsInRouter();
     },
     [syncActionButtonsInRouter]
@@ -4348,6 +4410,111 @@ export default function GameplayScreen({
     };
   }, [handleInteractHiding, isGameplayInputLocked]);
 
+  const handleHazardPrimaryAction = useCallback(() => {
+    if (isGameplayInputLocked) return null;
+    const bridge = viewportBridgeRef.current;
+    if (!bridge || typeof bridge.handlePrimaryAction !== 'function') {
+      return null;
+    }
+    const result = bridge.handlePrimaryAction({ autoHolsterWeapon: true });
+    if (result?.handled) {
+      triggerPickupHaptic(touchHapticsEnabled);
+      bridge.setWeaponAiming?.(false);
+      return result;
+    }
+    if (result?.reason || result?.feedbackMessage) {
+      triggerRejectedHaptic(touchHapticsEnabled);
+      let msg = result.feedbackMessage || null;
+      if (!msg && result.reason === 'player_in_danger_zone') {
+        msg = 'Step back from the danger zone first';
+      } else if (!msg && result.reason === 'unsafe_position') {
+        msg = 'Move to a safe angle before interacting';
+      } else if (!msg && result.reason === 'hiding_active') {
+        msg = 'Exit hiding before interacting with hazards';
+      }
+      if (msg) {
+        pushToast(msg, 'warning', 2000, `hazard_primary_denied:${result.reason || 'blocked'}`);
+      }
+    }
+    return result;
+  }, [isGameplayInputLocked, pushToast, touchHapticsEnabled]);
+
+  const handleHazardSecondaryAction = useCallback(() => {
+    if (isGameplayInputLocked) return null;
+    const bridge = viewportBridgeRef.current;
+    if (!bridge || typeof bridge.handleSecondaryAction !== 'function') {
+      return null;
+    }
+    const result = bridge.handleSecondaryAction();
+    if (result?.handled) {
+      triggerPickupHaptic(touchHapticsEnabled);
+      return result;
+    }
+    if (result?.reason === 'invalid_placement' || result?.placementValid === false) {
+      triggerRejectedHaptic(touchHapticsEnabled);
+      pushToast(
+        'Cannot place rubble here — move to clear floor',
+        'warning',
+        1800,
+        'hazard_secondary_invalid_place'
+      );
+    }
+    return result;
+  }, [isGameplayInputLocked, pushToast, touchHapticsEnabled]);
+
+  useEffect(() => {
+    if (
+      Platform.OS !== 'web' ||
+      typeof window === 'undefined' ||
+      isGameplayInputLocked
+    ) {
+      return undefined;
+    }
+
+    const handleHazardKeyDown = (event) => {
+      if (
+        !event ||
+        event.defaultPrevented ||
+        event.repeat ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey
+      ) {
+        return;
+      }
+      const target = event.target;
+      if (target && typeof target.tagName === 'string') {
+        const tag = target.tagName.toUpperCase();
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          target.isContentEditable
+        ) {
+          return;
+        }
+      }
+      const normalizedEventKey =
+        typeof event.key === 'string'
+          ? normalizeBindingKeyToken(event.key)
+          : '';
+      if (normalizedEventKey === 'g' || event.code === 'KeyG') {
+        handleHazardPrimaryAction();
+      } else if (normalizedEventKey === 'v' || event.code === 'KeyV') {
+        handleHazardSecondaryAction();
+      }
+    };
+
+    window.addEventListener('keydown', handleHazardKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleHazardKeyDown);
+    };
+  }, [
+    handleHazardPrimaryAction,
+    handleHazardSecondaryAction,
+    isGameplayInputLocked,
+  ]);
+
   const topInset = Math.max(insets.top, SPACING[3]);
   const bottomInset = Math.max(insets.bottom, SPACING[4]);
   const leftInset = Math.max(insets.left, SPACING[5]);
@@ -4418,6 +4585,109 @@ export default function GameplayScreen({
   const hidingActionBottomOffset =
     torchButtonBottomOffset + TORCH_BUTTON_SIZE + 12;
   const hidingActionRightOffset = rightInset;
+
+  const stealthSnap = specialCameraState?.stealthState || null;
+  const isSteamActionTarget = Boolean(
+    stealthSnap?.steamRepairActive ||
+      stealthSnap?.steamRepairReachableHazardId ||
+      stealthSnap?.nearbyHazardAction === 'seal_steam_pipe'
+  );
+  const isElectricalActionTarget = Boolean(
+    stealthSnap?.electricalWiringActive ||
+      stealthSnap?.electricalWiringReachableHazardId ||
+      stealthSnap?.nearbyHazardAction === 'insulate_wiring'
+  );
+  const hazardPrimaryCanTrigger = Boolean(
+    !isGameplayInputLocked &&
+      !isHidingTransitioning &&
+      !canExitHiding &&
+      (stealthSnap?.rubbleCanPickup ||
+        stealthSnap?.furnitureCanGrip ||
+        stealthSnap?.pipesCanGrip ||
+        isSteamActionTarget ||
+        isElectricalActionTarget)
+  );
+  const isHazardPrimaryActiveAnim = Boolean(
+    stealthSnap?.steamRepairActive || stealthSnap?.electricalWiringActive
+  );
+  const isHazardPrimaryVisible = Boolean(
+    isWeaponHudVisible && (hazardPrimaryCanTrigger || isHazardPrimaryActiveAnim)
+  );
+  const isHazardPrimaryDisabled = Boolean(
+    isGameplayInputLocked || isHazardPrimaryActiveAnim || !hazardPrimaryCanTrigger
+  );
+  let hazardPrimaryLabel = 'INTERACT';
+  let hazardPrimarySubLabel = null;
+  if (stealthSnap?.steamRepairActive) {
+    const pct = Math.round(
+      Math.max(0, Math.min(1, Number(stealthSnap?.steamRepairProgress) || 0)) * 100
+    );
+    hazardPrimaryLabel = 'SEALING';
+    hazardPrimarySubLabel = `${pct}%`;
+  } else if (stealthSnap?.electricalWiringActive) {
+    const pct = Math.round(
+      Math.max(0, Math.min(1, Number(stealthSnap?.electricalWiringProgress) || 0)) * 100
+    );
+    hazardPrimaryLabel = 'ISOLATING';
+    hazardPrimarySubLabel = `${pct}%`;
+  } else if (stealthSnap?.rubbleCanPickup) {
+    hazardPrimaryLabel = 'GRAB';
+    hazardPrimarySubLabel = 'RUBBLE';
+  } else if (stealthSnap?.furnitureCanGrip) {
+    hazardPrimaryLabel = 'GRIP';
+    hazardPrimarySubLabel = 'SHELF';
+  } else if (stealthSnap?.pipesCanGrip) {
+    hazardPrimaryLabel = 'GRIP';
+    hazardPrimarySubLabel = 'PIPES';
+  } else if (isSteamActionTarget) {
+    hazardPrimaryLabel =
+      stealthSnap?.nearbyHazardShortLabel === 'Seal' ? 'SEAL' : 'REPAIR';
+    hazardPrimarySubLabel = 'STEAM';
+  } else if (isElectricalActionTarget) {
+    hazardPrimaryLabel = 'ISOLATE';
+    hazardPrimarySubLabel = 'BREAKER';
+  }
+  const hazardPrimaryAccessibilityLabel = hazardPrimarySubLabel
+    ? `${hazardPrimaryLabel} ${hazardPrimarySubLabel}`
+    : hazardPrimaryLabel;
+
+  const isRubbleSecondaryVisible = Boolean(
+    stealthSnap?.rubbleCanPlace || stealthSnap?.rubbleCarriedPieceId
+  );
+  const isFurnitureSecondaryVisible = Boolean(stealthSnap?.furnitureIsHandling);
+  const isPipesSecondaryVisible = Boolean(
+    stealthSnap?.pipesIsHandling || stealthSnap?.pipesIsCarrying
+  );
+  const isHazardSecondaryVisible = Boolean(
+    isWeaponHudVisible &&
+      (isRubbleSecondaryVisible ||
+        isFurnitureSecondaryVisible ||
+        isPipesSecondaryVisible)
+  );
+  const isHazardSecondaryInvalid = Boolean(
+    isRubbleSecondaryVisible && stealthSnap?.rubblePlacementValid === false
+  );
+  const isHazardSecondaryDisabled = Boolean(isGameplayInputLocked);
+  let hazardSecondaryLabel = 'DROP';
+  let hazardSecondarySubLabel = null;
+  if (isFurnitureSecondaryVisible) {
+    hazardSecondaryLabel = 'RELEASE';
+    hazardSecondarySubLabel = 'SHELF';
+  } else if (isPipesSecondaryVisible) {
+    hazardSecondaryLabel = stealthSnap?.pipesIsHandling ? 'RELEASE' : 'DROP';
+    hazardSecondarySubLabel = 'PIPES';
+  } else if (isRubbleSecondaryVisible) {
+    hazardSecondaryLabel = isHazardSecondaryInvalid ? 'BLOCKED' : 'PLACE';
+    hazardSecondarySubLabel = isHazardSecondaryInvalid ? 'FLOOR' : 'RUBBLE';
+  }
+  const hazardSecondaryAccessibilityLabel = hazardSecondarySubLabel
+    ? `${hazardSecondaryLabel} ${hazardSecondarySubLabel}`
+    : hazardSecondaryLabel;
+
+  const hazardPrimaryBottomOffset =
+    hidingActionBottomOffset + (isHidingActionVisible ? 50 : 0);
+  const hazardSecondaryBottomOffset =
+    hazardPrimaryBottomOffset + (isHazardPrimaryVisible ? 50 : 0);
   const hidingExposurePct = Math.round(
     Math.max(0, Math.min(1, Number(specialCameraState?.hidingExposure) || 0)) * 100
   );
@@ -4626,6 +4896,10 @@ export default function GameplayScreen({
       isTorchDisabled,
       isHidingActionVisible,
       isHidingActionDisabled,
+      isHazardPrimaryVisible,
+      isHazardPrimaryDisabled,
+      isHazardSecondaryVisible,
+      isHazardSecondaryDisabled,
       weaponAimDisabled: isGameplayInputLocked || weaponHud.isReloading || isSlotTransitioning,
       weaponReloadDisabled: isGameplayInputLocked || !weaponHud.canReload,
       weaponFireDisabled: isGameplayInputLocked || weaponHud.isReloading || isSlotTransitioning,
@@ -4646,6 +4920,8 @@ export default function GameplayScreen({
       'camera:3p': () => handleSelectCameraMode(CAMERA_MODES.THIRD_PERSON),
       torch: handleToggleFlashlight,
       'hiding:interact': handleInteractHiding,
+      'hazard:primary': handleHazardPrimaryAction,
+      'hazard:secondary': handleHazardSecondaryAction,
       'weapon:toggle': handleToggleFlareGun,
       'weapon:aim': handleToggleWeaponAim,
       'weapon:reload': handleReloadFlareGun,
@@ -4671,6 +4947,8 @@ export default function GameplayScreen({
     if (!isWeaponHudVisible) {
       torchBtnLayoutRef.current = null;
       hidingBtnLayoutRef.current = null;
+      hazardPrimaryBtnLayoutRef.current = null;
+      hazardSecondaryBtnLayoutRef.current = null;
       weaponHudLayoutRef.current = null;
       weaponActionsLayoutRef.current = null;
       weaponAimLayoutRef.current = null;
@@ -4686,6 +4964,12 @@ export default function GameplayScreen({
     if (!isHidingActionVisible) {
       hidingBtnLayoutRef.current = null;
     }
+    if (!isHazardPrimaryVisible) {
+      hazardPrimaryBtnLayoutRef.current = null;
+    }
+    if (!isHazardSecondaryVisible) {
+      hazardSecondaryBtnLayoutRef.current = null;
+    }
     if (!isGameplayHudVisible) {
       abilitySlotBoundsRef.current = {};
     }
@@ -4695,6 +4979,8 @@ export default function GameplayScreen({
     isLevelTransitionActive,
     handleActivateAbility,
     handleFireFlareGun,
+    handleHazardPrimaryAction,
+    handleHazardSecondaryAction,
     handleInteractHiding,
     handleOpenPause,
     handleReloadFlareGun,
@@ -4707,6 +4993,10 @@ export default function GameplayScreen({
     isFlareEquipped,
     isGameplayHudVisible,
     isGameOver,
+    isHazardPrimaryDisabled,
+    isHazardPrimaryVisible,
+    isHazardSecondaryDisabled,
+    isHazardSecondaryVisible,
     isHidingActionDisabled,
     isHidingActionVisible,
     isPauseDisabled,
@@ -4908,6 +5198,91 @@ export default function GameplayScreen({
               </View>
             </View>
           </>
+        ) : null}
+
+        {isHazardPrimaryVisible ? (
+          <Pressable
+            pointerEvents={touchButtonPointerMode}
+            onLayout={handleHazardPrimaryBtnLayout}
+            onPress={handleHazardPrimaryAction}
+            disabled={isHazardPrimaryDisabled}
+            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+            accessibilityRole="button"
+            accessibilityLabel={hazardPrimaryAccessibilityLabel}
+            accessibilityState={{
+              disabled: isHazardPrimaryDisabled,
+              busy: isHazardPrimaryActiveAnim,
+            }}
+            testID="gameplay-hazard-primary-btn"
+            style={({ pressed }) => [
+              styles.hazardActionButton,
+              {
+                bottom: hazardPrimaryBottomOffset,
+                right: hidingActionRightOffset,
+              },
+              styles.hazardActionButtonPrimary,
+              isHazardPrimaryDisabled ? styles.weaponActionButtonDisabled : null,
+              (pressed || activeTouchButtonId === 'hazard:primary') &&
+              !isHazardPrimaryDisabled
+                ? styles.hazardActionButtonPressed
+                : null,
+            ]}
+          >
+            <Text numberOfLines={1} style={styles.hazardActionLabel}>
+              {hazardPrimaryLabel}
+            </Text>
+            {hazardPrimarySubLabel ? (
+              <Text numberOfLines={1} style={styles.hazardActionSubLabel}>
+                {hazardPrimarySubLabel}
+              </Text>
+            ) : null}
+          </Pressable>
+        ) : null}
+
+        {isHazardSecondaryVisible ? (
+          <Pressable
+            pointerEvents={touchButtonPointerMode}
+            onLayout={handleHazardSecondaryBtnLayout}
+            onPress={handleHazardSecondaryAction}
+            disabled={isHazardSecondaryDisabled}
+            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+            accessibilityRole="button"
+            accessibilityLabel={hazardSecondaryAccessibilityLabel}
+            accessibilityState={{
+              disabled: isHazardSecondaryDisabled,
+            }}
+            testID="gameplay-hazard-secondary-btn"
+            style={({ pressed }) => [
+              styles.hazardActionButton,
+              {
+                bottom: hazardSecondaryBottomOffset,
+                right: hidingActionRightOffset,
+              },
+              isHazardSecondaryInvalid
+                ? styles.hazardActionButtonInvalid
+                : styles.hazardActionButtonSecondary,
+              isHazardSecondaryDisabled ? styles.weaponActionButtonDisabled : null,
+              (pressed || activeTouchButtonId === 'hazard:secondary') &&
+              !isHazardSecondaryDisabled
+                ? styles.hazardActionButtonPressed
+                : null,
+            ]}
+          >
+            <Text
+              numberOfLines={1}
+              style={[
+                styles.hazardActionLabel,
+                isHazardSecondaryInvalid ? styles.hazardActionLabelInvalid : null,
+              ]}
+            >
+              {hazardSecondaryLabel}
+            </Text>
+            {hazardSecondarySubLabel ? (
+              <Text numberOfLines={1} style={styles.hazardActionSubLabel}>
+                {hazardSecondarySubLabel}
+              </Text>
+            ) : null}
+          </Pressable>
         ) : null}
 
         {isTopHudVisible ? (
@@ -5782,6 +6157,54 @@ const styles = StyleSheet.create({
     color: COLORS.playerGlow,
   },
   hidingActionSubLabel: {
+    fontFamily: FONT_FAMILIES.mono.semiBold,
+    fontWeight: FONT_WEIGHTS.semiBold,
+    fontSize: 8.5,
+    letterSpacing: 0.7,
+    color: COLORS.textSecondary,
+    includeFontPadding: false,
+  },
+  hazardActionButton: {
+    position: 'absolute',
+    zIndex: 21,
+    minWidth: 78,
+    maxWidth: 118,
+    minHeight: 40,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: RADII.xs,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+    borderWidth: 1.5,
+  },
+  hazardActionButtonPrimary: {
+    backgroundColor: 'rgba(10, 32, 34, 0.88)',
+    borderColor: '#34d399',
+  },
+  hazardActionButtonSecondary: {
+    backgroundColor: 'rgba(30, 22, 10, 0.88)',
+    borderColor: '#f59e0b',
+  },
+  hazardActionButtonInvalid: {
+    backgroundColor: 'rgba(42, 12, 14, 0.90)',
+    borderColor: '#ef4444',
+  },
+  hazardActionButtonPressed: {
+    backgroundColor: 'rgba(26, 35, 50, 0.95)',
+  },
+  hazardActionLabel: {
+    fontFamily: FONT_FAMILIES.mono.bold,
+    fontWeight: FONT_WEIGHTS.bold,
+    fontSize: 11,
+    letterSpacing: 1.0,
+    color: '#d1fae5',
+    includeFontPadding: false,
+  },
+  hazardActionLabelInvalid: {
+    color: '#fecaca',
+  },
+  hazardActionSubLabel: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
     fontWeight: FONT_WEIGHTS.semiBold,
     fontSize: 8.5,

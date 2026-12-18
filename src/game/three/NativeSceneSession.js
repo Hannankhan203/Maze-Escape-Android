@@ -61,6 +61,7 @@ import {
 } from '../mechanics/flashlightConfig';
 import { CameraRig, THIRD_PERSON_CAMERA_MODES } from './CameraRig';
 import {
+  DEFAULT_PLAYER_MOVEMENT_CONFIG,
   PLAYER_ROTATION_MODES,
   PlayerController,
 } from './PlayerController';
@@ -121,6 +122,14 @@ import {
   isSandboxSession,
 } from '../sandbox/sandboxSession';
 import { HORROR_EVENT_TYPES, HorrorDirector } from './HorrorDirector';
+import {
+  CeilingRubbleController,
+  ElectricalWiringController,
+  FallingPipesController,
+  RUBBLE_HANDLING_CONSTANTS,
+  RottenFurnitureController,
+  SteamRepairController,
+} from './hazards/controllers';
 
 const TWO_PI = Math.PI * 2;
 
@@ -651,6 +660,31 @@ export class NativeSceneSession {
       rearCompZ: 0,
     };
 
+    // P05 hazard interaction controllers & pre-allocated engine adapter scratches
+    this._playerWorldPos = new THREE.Vector3(0, 0, 0);
+    this._moveCollisionOptions = {
+      radius: PLAYER_RADIUS,
+      propColliders: null,
+      allowStepOver: true,
+      maxStepHeight: DEFAULT_PLAYER_MOVEMENT_CONFIG.maxStepHeight,
+    };
+    this._movementConfigScratch = {
+      radius: PLAYER_RADIUS,
+      walkSpeed: DEFAULT_PLAYER_MOVEMENT_CONFIG.walkSpeed,
+      sprintSpeed: DEFAULT_PLAYER_MOVEMENT_CONFIG.sprintSpeed,
+    };
+    this._hazardInteractContextScratch = {
+      playerWorldPos: this._playerWorldPos,
+      playerGridCell: null,
+      propColliders: null,
+      engine: this,
+    };
+    this.rubbleController = new CeilingRubbleController(this);
+    this.furnitureController = new RottenFurnitureController(this);
+    this.pipesController = new FallingPipesController(this);
+    this.steamRepairController = new SteamRepairController(this);
+    this.electricalWiringController = new ElectricalWiringController(this);
+
     // Enemy AI, perception, sound propagation, combat damage & incapacitation state
     this.damageImmunityDuration = 1.1;
     this.damageImmunityTimer = 0;
@@ -778,7 +812,10 @@ export class NativeSceneSession {
     this._loopRenderOptionsScratch = { skipShadowMatrixUpdate: true };
     this._renderSceneSkipSyncOpt = { skipSurfaceSync: true };
     this._aimWeightOptionsScratch = { reducedMotion: false };
-    this._playerUpdateOptionsScratch = { movementLocked: false };
+    this._playerUpdateOptionsScratch = {
+      movementLocked: false,
+      extraSpeedScale: 1,
+    };
     this._mazeUpdateOptionsScratch = {
       paused: false,
       reducedMotion: false,
@@ -902,6 +939,11 @@ export class NativeSceneSession {
       heavyCurtains: null,
       floorHatch: null,
       storageShelves: null,
+      rubble: null,
+      furniture: null,
+      pipes: null,
+      steamRepair: null,
+      electricalNeutralize: null,
     };
 
     try {
@@ -1070,6 +1112,8 @@ export class NativeSceneSession {
           ? PLAYER_ROTATION_MODES.FREE_LOOK
           : PLAYER_ROTATION_MODES.FOLLOW,
     });
+    this._syncHazardEngineState();
+    this._registerP05Controllers(controller.hazardManager);
     this._syncHazardColliders({ allowPushOut: false });
 
     const startYaw = Number.isFinite(initialOrientation?.yaw)
@@ -1857,7 +1901,10 @@ export class NativeSceneSession {
         (this._hazardInteraction?.active &&
           this._hazardInteraction.lockMovement) ||
         (this._arrivalInteraction?.active &&
-          this._arrivalInteraction.lockMovement)
+          this._arrivalInteraction.lockMovement) ||
+        this.rubbleController?.isActionLocked?.() ||
+        this.furnitureController?.isActionLocked?.() ||
+        this.pipesController?.isActionLocked?.()
     );
   }
 
@@ -2790,7 +2837,8 @@ export class NativeSceneSession {
         : (this._hazardInteraction?.active &&
             this._hazardInteraction.disallowWeapon) ||
             (this._arrivalInteraction?.active &&
-              this._arrivalInteraction.disallowWeapon)
+              this._arrivalInteraction.disallowWeapon) ||
+            this.isAnyHazardInteractionActive()
     );
     const activeSpot =
       this._hidingCoordinator?.getActiveSpot?.() ||
@@ -2875,13 +2923,46 @@ export class NativeSceneSession {
       nearbyHidingPrompt ||
       null;
 
+    const rubbleSnap = this.rubbleController?.getInteractionSnapshot?.() || null;
+    const furnitureSnap =
+      this.furnitureController?.getInteractionSnapshot?.() || null;
+    const pipesSnap = this.pipesController?.getInteractionSnapshot?.() || null;
+    const steamRepairSnap =
+      this.steamRepairController?.getInteractionSnapshot?.() || null;
+    const electricalSnap =
+      this.electricalWiringController?.getInteractionSnapshot?.() || null;
+    const nearbyHazard = this.hazardManager?.nearbyInteractable || null;
+
+    const hasP05HazardTelemetry = Boolean(
+      rubbleSnap?.canPickup ||
+        rubbleSnap?.canPlace ||
+        rubbleSnap?.isCarrying ||
+        rubbleSnap?.feedbackMessage ||
+        (rubbleSnap?.state && rubbleSnap.state !== 'idle') ||
+        furnitureSnap?.canGrip ||
+        furnitureSnap?.isHandling ||
+        furnitureSnap?.feedbackMessage ||
+        (furnitureSnap?.state && furnitureSnap.state !== 'idle') ||
+        pipesSnap?.canGrip ||
+        pipesSnap?.isHandling ||
+        pipesSnap?.isCarrying ||
+        pipesSnap?.feedbackMessage ||
+        (pipesSnap?.state && pipesSnap.state !== 'idle') ||
+        steamRepairSnap?.isRepairing ||
+        steamRepairSnap?.reachableHazardId ||
+        electricalSnap?.isNeutralizing ||
+        electricalSnap?.reachableHazardId ||
+        nearbyHazard
+    );
+
     if (
       !manual &&
       !isHiding &&
       !isHazardActive &&
       !hidingSpotType &&
       !nearbySpot &&
-      !activeDenial
+      !activeDenial &&
+      !hasP05HazardTelemetry
     ) {
       return null;
     }
@@ -2909,6 +2990,46 @@ export class NativeSceneSession {
       interactionState,
       interactionPrompt,
       hidingDenialReason: activeDenial?.reason || null,
+      rubbleState: rubbleSnap?.state || 'idle',
+      rubbleCanPickup: Boolean(rubbleSnap?.canPickup),
+      rubbleCanPlace: Boolean(rubbleSnap?.canPlace),
+      rubblePlacementValid: Boolean(rubbleSnap?.placementValid),
+      rubbleTargetedPieceId: rubbleSnap?.targetedPieceId || null,
+      rubbleCarriedPieceId: rubbleSnap?.carriedPieceId || null,
+      rubbleFeedback: rubbleSnap?.feedbackMessage || null,
+      furnitureState: furnitureSnap?.state || 'idle',
+      furnitureCanGrip: Boolean(furnitureSnap?.canGrip),
+      furnitureIsHandling: Boolean(furnitureSnap?.isHandling),
+      furnitureGripAttached: Boolean(furnitureSnap?.gripAttached),
+      furnitureTargetedHazardId: furnitureSnap?.targetedHazardId || null,
+      furnitureActiveHazardId: furnitureSnap?.activeHazardId || null,
+      furnitureFeedback: furnitureSnap?.feedbackMessage || null,
+      pipesState: pipesSnap?.state || 'idle',
+      pipesCanGrip: Boolean(pipesSnap?.canGrip),
+      pipesIsHandling: Boolean(pipesSnap?.isHandling),
+      pipesIsCarrying: Boolean(pipesSnap?.isCarrying),
+      pipesGripAttached: Boolean(pipesSnap?.gripAttached),
+      pipesTargetedHazardId: pipesSnap?.targetedHazardId || null,
+      pipesActiveHazardId: pipesSnap?.activeHazardId || null,
+      pipesFeedback: pipesSnap?.feedbackMessage || null,
+      steamRepairState: steamRepairSnap?.state || 'idle',
+      steamRepairActive: Boolean(steamRepairSnap?.isRepairing),
+      steamRepairProgress: steamRepairSnap?.progress || 0,
+      steamRepairTapeProgress: steamRepairSnap?.tapeProgress || 0,
+      steamRepairReachableHazardId:
+        steamRepairSnap?.reachableHazardId || null,
+      electricalWiringState: electricalSnap?.state || 'idle',
+      electricalWiringActive: Boolean(electricalSnap?.isNeutralizing),
+      electricalWiringProgress: electricalSnap?.progress || 0,
+      electricalWiringLeverProgress: electricalSnap?.leverProgress || 0,
+      electricalWiringPhase: electricalSnap?.phase || 'idle',
+      electricalWiringReachableHazardId:
+        electricalSnap?.reachableHazardId || null,
+      nearbyHazardId: nearbyHazard?.id || null,
+      nearbyHazardType: nearbyHazard?.type || null,
+      nearbyHazardAction: nearbyHazard?.action || null,
+      nearbyHazardLabel: nearbyHazard?.label || null,
+      nearbyHazardShortLabel: nearbyHazard?.shortLabel || null,
     };
   }
 
@@ -2960,7 +3081,10 @@ export class NativeSceneSession {
         !blockedInteractive && !isHiding && stealthState?.nearbyHidingSpotId
       ),
       canExitHiding: Boolean(!blockedInteractive && isConcealed && !isTransitioning),
-      isHazardActive: Boolean(this._hazardInteraction?.active),
+      isHazardActive: Boolean(
+        this._hazardInteraction?.active || this.isAnyHazardInteractionActive()
+      ),
+      isCarryingHazardObject: this.isCarryingHazardObject(),
       hazardKind: this._hazardInteraction?.kind ?? null,
       isArrivalActive: Boolean(
         this._arrivalInteraction?.active || this._arrivalState?.active
@@ -2985,8 +3109,9 @@ export class NativeSceneSession {
     if (this.isDisposed || !this._onSpecialCameraStateChange) return;
     const prev = this._lastPublishedSpecialState;
 
+    const hasHazards = (this.hazardManager?.getCount?.() || 0) > 0;
     // Zero-allocation fast path for steady-state frames when no special camera/stealth
-    // interaction or nearby hiding target is active.
+    // interaction, nearby hiding target, or active/targeted hazard is present.
     if (
       !force &&
       prev &&
@@ -3000,7 +3125,13 @@ export class NativeSceneSession {
       !this._hazardInteraction?.active &&
       !this._arrivalInteraction?.active &&
       !this._arrivalState?.active &&
-      !this._levelTransitionState?.active
+      !this._levelTransitionState?.active &&
+      !this.isAnyHazardInteractionActive() &&
+      !this.rubbleController?.targetedPiece &&
+      !this.furnitureController?.getTargetedHazard?.() &&
+      !this.pipesController?.getTargetedHazard?.() &&
+      !this.hazardManager?.nearbyInteractable &&
+      !hasHazards
     ) {
       const movementLocked = this._isMovementLocked();
       const weaponBlockedReason = this._getWeaponBlockReason();
@@ -3032,8 +3163,9 @@ export class NativeSceneSession {
     }
 
     const next = this.getSpecialCameraState();
-    const stealthKey = next.stealthState
-      ? `${next.stealthState.isHiding ? 1 : 0}:${next.stealthState.isHazardActive ? 1 : 0}:${next.stealthState.hidingSpotType || ''}:${next.stealthState.nearbyHidingSpotId || ''}:${next.stealthState.interactionPrompt || ''}:${next.stealthState.interactionState || ''}:${next.stealthState.hidingFlashlightLeak ? 1 : 0}:${next.stealthState.hidingWarning ? 1 : 0}:${next.stealthState.hidingCompromised ? 1 : 0}:${Math.round(next.stealthState.hidingTimeRemainingSec || 0)}`
+    const s = next.stealthState;
+    const stealthKey = s
+      ? `${s.isHiding ? 1 : 0}:${s.isHazardActive ? 1 : 0}:${s.hidingSpotType || ''}:${s.nearbyHidingSpotId || ''}:${s.interactionPrompt || ''}:${s.interactionState || ''}:${s.hidingFlashlightLeak ? 1 : 0}:${s.hidingWarning ? 1 : 0}:${s.hidingCompromised ? 1 : 0}:${Math.round(s.hidingTimeRemainingSec || 0)}|${s.rubbleState}:${s.rubbleCanPickup ? 1 : 0}:${s.rubbleCanPlace ? 1 : 0}:${s.rubblePlacementValid ? 1 : 0}:${s.rubbleTargetedPieceId || ''}:${s.rubbleCarriedPieceId || ''}:${s.rubbleFeedback || ''}|${s.furnitureState}:${s.furnitureCanGrip ? 1 : 0}:${s.furnitureIsHandling ? 1 : 0}:${s.furnitureGripAttached ? 1 : 0}:${s.furnitureTargetedHazardId || ''}:${s.furnitureActiveHazardId || ''}:${s.furnitureFeedback || ''}|${s.pipesState}:${s.pipesCanGrip ? 1 : 0}:${s.pipesIsHandling ? 1 : 0}:${s.pipesIsCarrying ? 1 : 0}:${s.pipesGripAttached ? 1 : 0}:${s.pipesTargetedHazardId || ''}:${s.pipesActiveHazardId || ''}:${s.pipesFeedback || ''}|${s.steamRepairState}:${s.steamRepairActive ? 1 : 0}:${s.steamRepairReachableHazardId || ''}:${Math.round((s.steamRepairProgress || 0) * 50)}|${s.electricalWiringState}:${s.electricalWiringActive ? 1 : 0}:${s.electricalWiringPhase || ''}:${s.electricalWiringReachableHazardId || ''}:${Math.round((s.electricalWiringProgress || 0) * 50)}|${s.nearbyHazardId || ''}:${s.nearbyHazardAction || ''}`
       : '';
     const prevStealthKey = prev?._stealthKey || '';
 
@@ -3051,6 +3183,7 @@ export class NativeSceneSession {
       prev.canInteractHiding !== next.canInteractHiding ||
       prev.canExitHiding !== next.canExitHiding ||
       prev.isHazardActive !== next.isHazardActive ||
+      prev.isCarryingHazardObject !== next.isCarryingHazardObject ||
       prev.hazardKind !== next.hazardKind ||
       prev.isArrivalActive !== next.isArrivalActive ||
       prev.isLevelTransitionActive !== next.isLevelTransitionActive ||
@@ -3277,6 +3410,503 @@ export class NativeSceneSession {
 
   get hazardManager() {
     return this.mazeController?.hazardManager || null;
+  }
+
+  get _currentMaze() {
+    return this.mazeSceneData?.maze ?? null;
+  }
+
+  get _mazeGroup() {
+    return this.mazeController?.mazeGroup || null;
+  }
+
+  get _playerGroup() {
+    return this.mazeController?.playerGroup || null;
+  }
+
+  get _propCollisionIndex() {
+    return this.mazeController?.propColliders || null;
+  }
+
+  get elevatorSceneryGroup() {
+    return this.mazeController?.elevatorSceneryGroup || null;
+  }
+
+  get movementConfig() {
+    const cfg = this.playerController?.config;
+    this._movementConfigScratch.radius = cfg?.radius ?? PLAYER_RADIUS;
+    this._movementConfigScratch.walkSpeed =
+      cfg?.walkSpeed ?? DEFAULT_PLAYER_MOVEMENT_CONFIG.walkSpeed;
+    this._movementConfigScratch.sprintSpeed =
+      cfg?.sprintSpeed ?? DEFAULT_PLAYER_MOVEMENT_CONFIG.sprintSpeed;
+    return this._movementConfigScratch;
+  }
+
+  get _arrivalActive() {
+    return Boolean(this._arrivalInteraction?.active || this._arrivalState?.active);
+  }
+
+  get isGameOver() {
+    return Boolean(this._isGameOver);
+  }
+
+  get hasWon() {
+    return Boolean(this._hasWon);
+  }
+
+  get isPaused() {
+    return Boolean(this._paused);
+  }
+
+  getEnemies() {
+    return this.enemyManager?.getEnemies?.() || [];
+  }
+
+  getPlayerGridCell() {
+    const maze = this._currentMaze;
+    if (!maze || !this.playerController) return null;
+    const pos = this.playerController.getPosition(this._currPlayerPosScratch);
+    return worldToGrid(pos.x, pos.z, maze, this._currCellScratch);
+  }
+
+  syncPlayerVisibility() {
+    if (this.isDisposed || !this._initialized) return;
+    if (this.isAnyHazardInteractionActive()) {
+      this._enforceWeaponRestrictions(FLARE_FEEDBACK_TYPES.BLOCKED_HAZARD);
+    }
+    const flags = this._applyPresentationAndWeaponSync(0, null);
+    this._syncFlashlightRig(flags);
+    this._syncCameraFov(false, flags);
+    this._publishWeaponHud(true);
+  }
+
+  _notifyStealthChange(force = false) {
+    this._publishSpecialCameraState(Boolean(force));
+  }
+
+  isHidingBlockingHazardInteraction() {
+    return Boolean(
+      this._hidingCoordinator?.isActive?.() ||
+        this.hidingSpotManager?.isPlayerHiding?.() ||
+        this._hidingInteraction?.active
+    );
+  }
+
+  isHazardBlockingHidingEntry() {
+    return Boolean(this.isAnyHazardInteractionActive() || this._hazardInteraction?.active);
+  }
+
+  getRubbleController() {
+    return this.rubbleController || null;
+  }
+
+  getFurnitureController() {
+    return this.furnitureController || null;
+  }
+
+  getPipesController() {
+    return this.pipesController || null;
+  }
+
+  getSteamRepairController() {
+    return this.steamRepairController || null;
+  }
+
+  getElectricalWiringController() {
+    return this.electricalWiringController || null;
+  }
+
+  isCarryingRubble() {
+    return Boolean(this.rubbleController?.isCarrying?.());
+  }
+
+  isHandlingFurniture() {
+    return Boolean(
+      this.furnitureController?.isHandling?.() ||
+        this.furnitureController?.isActive?.()
+    );
+  }
+
+  isHandlingPipes() {
+    return Boolean(
+      this.pipesController?.isHandling?.() ||
+        this.pipesController?.isCarrying?.() ||
+        this.pipesController?.isActive?.()
+    );
+  }
+
+  isRepairingSteamPipe() {
+    return Boolean(this.steamRepairController?.isRepairing?.());
+  }
+
+  isNeutralizingElectricalWiring() {
+    return Boolean(this.electricalWiringController?.isNeutralizing?.());
+  }
+
+  isCarryingHazardObject() {
+    return Boolean(
+      this.rubbleController?.isCarrying?.() ||
+        this.pipesController?.isCarrying?.()
+    );
+  }
+
+  isAnyHazardInteractionActive() {
+    return Boolean(
+      this.rubbleController?.isActive?.() ||
+        this.furnitureController?.isActive?.() ||
+        this.pipesController?.isActive?.() ||
+        this.steamRepairController?.isActive?.() ||
+        this.electricalWiringController?.isActive?.()
+    );
+  }
+
+  _syncHazardEngineState() {
+    if (this.playerController && !this.playerController.isDisposed) {
+      const pos = this.playerController.getPosition(this._currPlayerPosScratch);
+      this._playerWorldPos.set(pos.x || 0, pos.y || 0, pos.z || 0);
+      this._moveCollisionOptions.radius =
+        this.playerController.config?.radius ?? PLAYER_RADIUS;
+      this._moveCollisionOptions.maxStepHeight =
+        this.playerController.config?.maxStepHeight ??
+        DEFAULT_PLAYER_MOVEMENT_CONFIG.maxStepHeight;
+    }
+    this._moveCollisionOptions.propColliders =
+      this.mazeController?.propColliders || null;
+    this._moveCollisionOptions.allowStepOver = !Boolean(
+      this.playerController?.isVerticalGroundingSuppressed
+    );
+  }
+
+  _reconcileHazardPlayerTransform(prevX, prevZ, prevYaw, { syncCameraRig = true } = {}) {
+    if (!this.playerController || this.playerController.isDisposed) return;
+    const dx = this._playerWorldPos.x - prevX;
+    const dz = this._playerWorldPos.z - prevZ;
+    if (Math.abs(dx) > 1e-6 || Math.abs(dz) > 1e-6) {
+      this.playerController.setPosition(
+        this._playerWorldPos.x,
+        null,
+        this._playerWorldPos.z
+      );
+    }
+    const groupYaw = this._playerGroup?.rotation?.y;
+    if (Number.isFinite(groupYaw) && Math.abs(normalizeAngle(groupYaw - prevYaw)) > 1e-6) {
+      const normYaw = normalizeAngle(groupYaw);
+      this._fpBodyYaw = normYaw;
+      this.playerController.setYaw(normYaw);
+    }
+    if (syncCameraRig) {
+      this._syncPlayerAnchorToCameraRig();
+    }
+  }
+
+  _registerP05Controllers(mgr) {
+    if (!mgr || mgr.isDisposed) return;
+    mgr.attachEngine?.(this);
+    mgr.registerController?.('ceiling_rubble', this.rubbleController);
+    mgr.registerController?.('rotten_furniture', this.furnitureController);
+    mgr.registerController?.('falling_pipes', this.pipesController);
+    mgr.registerController?.('steam_repair', this.steamRepairController);
+    mgr.registerController?.('electrical_wiring', this.electricalWiringController);
+  }
+
+  _unregisterP05Controllers(mgr) {
+    if (!mgr) return;
+    mgr.unregisterController?.('ceiling_rubble', { dispose: false });
+    mgr.unregisterController?.('rotten_furniture', { dispose: false });
+    mgr.unregisterController?.('falling_pipes', { dispose: false });
+    mgr.unregisterController?.('steam_repair', { dispose: false });
+    mgr.unregisterController?.('electrical_wiring', { dispose: false });
+  }
+
+  _resetP05Controllers() {
+    this.rubbleController?.reset?.();
+    this.furnitureController?.reset?.();
+    this.pipesController?.reset?.();
+    this.steamRepairController?.reset?.();
+    this.electricalWiringController?.reset?.();
+  }
+
+  _interruptP05Controllers(reason = 'interrupt', options = {}) {
+    const activeDamageMeta = options?.activeDamageMeta || null;
+    if (options?.reset) {
+      this._resetP05Controllers();
+      return;
+    }
+    this.rubbleController?.interruptHandling?.();
+    this.furnitureController?.interruptHandling?.({ immediate: true, reason });
+    this.pipesController?.interruptHandling?.({ immediate: true, reason });
+    this.electricalWiringController?.interruptNeutralize?.({
+      immediate: true,
+      reason,
+    });
+    const isSelfSteamTick = Boolean(
+      activeDamageMeta &&
+        this.steamRepairController?.isRepairing?.() &&
+        activeDamageMeta.hazardId &&
+        activeDamageMeta.hazardId ===
+          this.steamRepairController.getActiveHazard?.()?.id &&
+        !activeDamageMeta.enemyId
+    );
+    if (!isSelfSteamTick) {
+      this.steamRepairController?.interruptRepair?.();
+    }
+  }
+
+  _disposeP05Controllers() {
+    const mgr = this.hazardManager;
+    this._unregisterP05Controllers(mgr);
+    try {
+      this.rubbleController?.dispose?.();
+    } catch {
+      // Ignore controller dispose error.
+    }
+    this.rubbleController = null;
+    try {
+      this.furnitureController?.dispose?.();
+    } catch {
+      // Ignore controller dispose error.
+    }
+    this.furnitureController = null;
+    try {
+      this.pipesController?.dispose?.();
+    } catch {
+      // Ignore controller dispose error.
+    }
+    this.pipesController = null;
+    try {
+      this.steamRepairController?.dispose?.();
+    } catch {
+      // Ignore controller dispose error.
+    }
+    this.steamRepairController = null;
+    try {
+      this.electricalWiringController?.dispose?.();
+    } catch {
+      // Ignore controller dispose error.
+    }
+    this.electricalWiringController = null;
+  }
+
+  handlePrimaryAction(options = {}) {
+    if (
+      this.isDisposed ||
+      !this._initialized ||
+      this._paused ||
+      this._isGameOver ||
+      this._hasWon ||
+      this.isSequenceProtected() ||
+      this.isLevelTransitionActive() ||
+      this._hazardInteraction?.active ||
+      this._arrivalActive
+    ) {
+      return { handled: false, action: null, reason: 'blocked' };
+    }
+
+    if (this.isHidingBlockingHazardInteraction()) {
+      return this.exitHidingSpot(options);
+    }
+
+    if (this.isAnyHazardInteractionActive()) {
+      return { handled: false, action: null, reason: 'hazard_busy' };
+    }
+
+    this._syncHazardEngineState();
+    const prevX = this._playerWorldPos.x;
+    const prevZ = this._playerWorldPos.z;
+    const prevYaw = this.playerController?.yaw ?? 0;
+
+    const autoHolster = Boolean(options?.autoHolsterWeapon);
+    const prepareHandsIfNeeded = () => {
+      if (autoHolster && this._equippedSlot === WEAPON_SLOTS.FLARE_GUN) {
+        this.equipWeaponSlot(WEAPON_SLOTS.EMPTY_HANDS);
+      }
+    };
+
+    const ndcOpt = options?.ndc ? { ndc: options.ndc } : null;
+
+    // 1. Ceiling rubble pickup
+    if (this.rubbleController) {
+      const target = this.rubbleController.updateTargeting(options?.ndc || null);
+      if (target) {
+        prepareHandsIfNeeded();
+        const rubbleRes = this.rubbleController.tryPickup(ndcOpt);
+        this._reconcileHazardPlayerTransform(prevX, prevZ, prevYaw);
+        if (rubbleRes?.handled) {
+          this._enforceWeaponRestrictions(FLARE_FEEDBACK_TYPES.BLOCKED_HAZARD);
+          this.syncPlayerVisibility();
+          this._publishSpecialCameraState(true);
+          return {
+            handled: true,
+            action: 'rubble_pickup',
+            result: rubbleRes,
+          };
+        }
+      }
+    }
+
+    // 2. Rotten furniture grip
+    if (this.furnitureController) {
+      const furnTarget = this.furnitureController.updateTargeting(
+        options?.ndc || null
+      );
+      if (furnTarget) {
+        prepareHandsIfNeeded();
+        const furnRes = this.furnitureController.tryStartHandling(ndcOpt);
+        this._reconcileHazardPlayerTransform(prevX, prevZ, prevYaw);
+        if (furnRes?.handled) {
+          this._enforceWeaponRestrictions(FLARE_FEEDBACK_TYPES.BLOCKED_HAZARD);
+          this.syncPlayerVisibility();
+          this._publishSpecialCameraState(true);
+          return {
+            handled: true,
+            action: 'furniture_grip',
+            result: furnRes,
+          };
+        }
+      }
+    }
+
+    // 3. Falling pipes & fixtures grip
+    if (this.pipesController) {
+      const pipesTarget = this.pipesController.updateTargeting(
+        options?.ndc || null
+      );
+      if (pipesTarget) {
+        prepareHandsIfNeeded();
+        const pipesRes = this.pipesController.tryStartHandling(ndcOpt);
+        this._reconcileHazardPlayerTransform(prevX, prevZ, prevYaw);
+        if (pipesRes?.handled) {
+          this._enforceWeaponRestrictions(FLARE_FEEDBACK_TYPES.BLOCKED_HAZARD);
+          this.syncPlayerVisibility();
+          this._publishSpecialCameraState(true);
+          return {
+            handled: true,
+            action: 'pipes_grip',
+            result: pipesRes,
+          };
+        }
+      }
+    }
+
+    // 4. Direct interactable hazards (Steam Pipe Burst / Exposed Electrical Wiring)
+    const mgr = this.hazardManager;
+    if (mgr && !mgr.isDisposed) {
+      const ctx = this._hazardInteractContextScratch;
+      ctx.playerWorldPos = this._playerWorldPos;
+      ctx.playerGridCell = this.getPlayerGridCell();
+      ctx.propColliders = this._propCollisionIndex;
+      ctx.engine = this;
+      const nearestHaz = mgr.findNearestInteractable(
+        ctx.playerWorldPos,
+        ctx.playerGridCell,
+        ctx
+      );
+      if (nearestHaz) {
+        prepareHandsIfNeeded();
+        const hazRes = mgr.interactWithHazard(nearestHaz.id, ctx);
+        this._reconcileHazardPlayerTransform(prevX, prevZ, prevYaw);
+        if (hazRes?.handled) {
+          if (hazRes.clearAftermath || hazRes.disableHazard) {
+            this._syncHazardColliders({ allowPushOut: false });
+          }
+          if (Number.isFinite(hazRes.emitSoundRange) && hazRes.emitSoundRange > 0) {
+            this.emitSound(this._playerWorldPos, hazRes.emitSoundRange, 0.45, {
+              hazardId: nearestHaz.id,
+              hazardType: nearestHaz.type,
+            });
+          }
+          this._enforceWeaponRestrictions(FLARE_FEEDBACK_TYPES.BLOCKED_HAZARD);
+          this.syncPlayerVisibility();
+          this._publishSpecialCameraState(true);
+          return {
+            handled: true,
+            action: hazRes.action || 'hazard_interact',
+            result: hazRes,
+          };
+        }
+        if (hazRes?.reason) {
+          this._publishSpecialCameraState(true);
+          return {
+            handled: false,
+            action: hazRes.action || 'hazard_interact',
+            reason: hazRes.reason,
+            result: hazRes,
+          };
+        }
+      }
+    }
+
+    // 5. Fallback to nearest hiding spot
+    const nearestSpot = this.findNearestInteractableHidingSpot();
+    if (nearestSpot) {
+      prepareHandsIfNeeded();
+      return this.startHidingEntry(nearestSpot, options);
+    }
+
+    return { handled: false, action: null, reason: 'no_target' };
+  }
+
+  handleSecondaryAction(options = {}) {
+    if (
+      this.isDisposed ||
+      !this._initialized ||
+      this._paused ||
+      this._isGameOver ||
+      this._hasWon ||
+      this.isSequenceProtected() ||
+      this.isLevelTransitionActive() ||
+      this._hazardInteraction?.active ||
+      this._arrivalActive
+    ) {
+      return { handled: false, action: null, reason: 'blocked' };
+    }
+
+    if (this.isHidingBlockingHazardInteraction()) {
+      return this.exitHidingSpot(options);
+    }
+
+    this._syncHazardEngineState();
+    const prevX = this._playerWorldPos.x;
+    const prevZ = this._playerWorldPos.z;
+    const prevYaw = this.playerController?.yaw ?? 0;
+
+    if (this.furnitureController?.isHandling?.()) {
+      const furnRes = this.furnitureController.tryRelease();
+      this._reconcileHazardPlayerTransform(prevX, prevZ, prevYaw);
+      this._publishSpecialCameraState(true);
+      return {
+        handled: Boolean(furnRes?.handled),
+        action: 'furniture_release',
+        result: furnRes,
+      };
+    }
+
+    if (
+      this.pipesController?.isHandling?.() ||
+      this.pipesController?.isCarrying?.()
+    ) {
+      const pipesRes = this.pipesController.tryRelease();
+      this._reconcileHazardPlayerTransform(prevX, prevZ, prevYaw);
+      this._publishSpecialCameraState(true);
+      return {
+        handled: Boolean(pipesRes?.handled),
+        action: 'pipes_release',
+        result: pipesRes,
+      };
+    }
+
+    if (this.rubbleController?.isCarrying?.()) {
+      const rubbleRes = this.rubbleController.tryPlace();
+      this._reconcileHazardPlayerTransform(prevX, prevZ, prevYaw);
+      this._publishSpecialCameraState(true);
+      return {
+        handled: Boolean(rubbleRes?.handled),
+        action: 'rubble_place',
+        result: rubbleRes,
+      };
+    }
+
+    return { handled: false, action: null, reason: 'nothing_to_release' };
   }
 
   _syncHazardColliders({ allowPushOut = false } = {}) {
@@ -4281,6 +4911,7 @@ export class NativeSceneSession {
     this.cameraShakeIntensity = !this._renderConfig.reducedMotion ? 0.28 : 0;
 
     const isGameOver = nextHealth <= 0;
+    this._interruptP05Controllers('damage', { activeDamageMeta: meta });
     if (this._hidingCoordinator?.isActive?.()) {
       this._hidingCoordinator.handleDamage({ lethal: isGameOver });
     }
@@ -4599,7 +5230,8 @@ export class NativeSceneSession {
       (this._hazardInteraction?.active &&
         this._hazardInteraction.disallowWeapon) ||
       (this._arrivalInteraction?.active &&
-        this._arrivalInteraction.disallowWeapon)
+        this._arrivalInteraction.disallowWeapon) ||
+      this.isAnyHazardInteractionActive()
     ) {
       return FLARE_FEEDBACK_TYPES.BLOCKED_HAZARD;
     }
@@ -5608,6 +6240,12 @@ export class NativeSceneSession {
       (Number.isFinite(this._hidingInteraction.fpEyeHeight) ||
         Number.isFinite(this._hidingInteraction.eyeHeight));
 
+    const furnitureEyeOffset =
+      this.furnitureController?.getFirstPersonEyeOffsetY?.() || 0;
+    const pipesEyeOffset =
+      this.pipesController?.getFirstPersonEyeOffsetY?.() || 0;
+    const p05EyeOffset = furnitureEyeOffset + pipesEyeOffset;
+
     if (headWorld && crouchWeight > 0.01 && !hasSpotEyeOverride) {
       const crouchFollowOffsetY = clamp(
         headWorld.y + FP_HAZARD_HEAD_TO_EYE_Y - uncompEyeY,
@@ -5618,6 +6256,8 @@ export class NativeSceneSession {
         guardOffsetY,
         crouchFollowOffsetY * crouchWeight
       );
+    } else if (Math.abs(p05EyeOffset) > 1e-4) {
+      targetEyeOffsetY = guardOffsetY + p05EyeOffset;
     } else {
       targetEyeOffsetY = guardOffsetY;
     }
@@ -6035,6 +6675,14 @@ export class NativeSceneSession {
     animMotion.skipArms = Boolean(
       !flags.effectiveTp && !flags.useInteractionArms && preliminaryShowFpRig
     );
+    animMotion.rubble = this.rubbleController?.getAnimatorPayload?.() || null;
+    animMotion.furniture =
+      this.furnitureController?.getAnimatorPayload?.() || null;
+    animMotion.pipes = this.pipesController?.getAnimatorPayload?.() || null;
+    animMotion.steamRepair =
+      this.steamRepairController?.getAnimatorPayload?.() || null;
+    animMotion.electricalNeutralize =
+      this.electricalWiringController?.getAnimatorPayload?.() || null;
     this._hidingCoordinator?.populateAnimatorMotion?.(animMotion);
 
     this.mazeController.updatePlayerAnimation(dt, animMotion);
@@ -6047,6 +6695,9 @@ export class NativeSceneSession {
         this.mazeController.playerGroup
       );
     }
+    this.mazeController.playerGroup?.updateMatrixWorld?.(true);
+    this.rubbleController?.syncCarriedMeshToHands?.();
+    this.pipesController?.syncCarriedMeshToHands?.();
     this._stepFirstPersonHazardClearance(dt, flags);
     this._applyPlayerPresentationState(flags);
     const vis = this._syncWeaponPresentationVisibility(flags);
@@ -6736,6 +7387,10 @@ export class NativeSceneSession {
         this._emitElevatorAudioEvent({ action: 'clear_pending' });
       }
       this._emitEnemyAudioEvent({ action: 'stop', immediate: true });
+      this._interruptP05Controllers(
+        this._isGameOver ? 'game_over' : 'won',
+        { reset: true }
+      );
       if (this._hazardInteraction?.active) {
         this.clearHazardInteractionState();
       }
@@ -7731,19 +8386,113 @@ export class NativeSceneSession {
         };
         this._syncPlayerAnchorToCameraRig();
       } else {
+        this._syncHazardEngineState();
         const input = this._readEffectiveMovementInput();
+        const hasMoveInput =
+          Math.abs(input.forward) > 1e-4 || Math.abs(input.strafe) > 1e-4;
+        if (hasMoveInput) {
+          this.rubbleController?.onMovementInput?.(true);
+          this.pipesController?.onMovementInput?.(true);
+          this.steamRepairController?.onMovementInput?.(true);
+          this.electricalWiringController?.onMovementInput?.(true);
+        }
+
         const basis = this.cameraRig.getMovementBasis(this._movementBasisScratch);
         const movementLocked = this._isMovementLocked();
-        this.playerController?.setMovementLocked?.(movementLocked);
-        this._playerUpdateOptionsScratch.movementLocked = movementLocked;
-        this.playerController?.setIgnorePropColliders?.(false);
-        moveResult = this.playerController.update(
-          dt,
-          input,
-          basis,
-          this._playerUpdateOptionsScratch
-        );
-        this._syncPlayerAnchorToCameraRig();
+        const furnHandling = Boolean(this.furnitureController?.isHandling?.());
+        const pipesHandling = Boolean(this.pipesController?.isHandling?.());
+
+        if ((furnHandling || pipesHandling) && !movementLocked) {
+          input.sprint = false;
+          this.playerController?.setMovementLocked?.(false);
+          const prevX = this._playerWorldPos.x;
+          const prevZ = this._playerWorldPos.z;
+          const prevYaw = this.playerController?.yaw ?? 0;
+
+          if (!hasMoveInput) {
+            if (furnHandling) {
+              this.furnitureController.stepCoupledMovement(0, 0, dt);
+            } else if (pipesHandling) {
+              this.pipesController.stepCoupledMovement(0, 0, dt);
+            }
+            this._reconcileHazardPlayerTransform(prevX, prevZ, prevYaw, {
+              syncCameraRig: true,
+            });
+            moveResult = this.playerController.syncCoupledDisplacement(dt, 0, 0);
+          } else {
+            const rawX =
+              basis.fwdX * input.forward + basis.rightX * input.strafe;
+            const rawZ =
+              basis.fwdZ * input.forward + basis.rightZ * input.strafe;
+            const rawMag = Math.hypot(rawX, rawZ);
+            if (rawMag > 1e-4) {
+              const dirX = rawX / rawMag;
+              const dirZ = rawZ / rawMag;
+              const analogScale = Math.min(1, Math.hypot(input.forward, input.strafe));
+              const rubbleScale = this.rubbleController?.isCarrying?.()
+                ? (this.rubbleController.getMovementSpeedScale?.() ??
+                    RUBBLE_HANDLING_CONSTANTS.carrySpeedMultiplier)
+                : 1.0;
+              const furnScale = furnHandling
+                ? (this.furnitureController.getMovementSpeedScale?.() ?? 0.5)
+                : 1.0;
+              const pipesScale = pipesHandling
+                ? (this.pipesController.getMovementSpeedScale?.() ?? 0.5)
+                : 1.0;
+              const walkSpeed =
+                this.playerController?.config?.walkSpeed ??
+                DEFAULT_PLAYER_MOVEMENT_CONFIG.walkSpeed;
+              const speed =
+                walkSpeed *
+                analogScale *
+                (this.playerController?.getMovementSpeedMultiplier?.() ?? 1) *
+                rubbleScale *
+                furnScale *
+                pipesScale;
+              const deltaX = dirX * speed * dt;
+              const deltaZ = dirZ * speed * dt;
+
+              const coupledOut = furnHandling
+                ? this.furnitureController.stepCoupledMovement(deltaX, deltaZ, dt)
+                : this.pipesController.stepCoupledMovement(deltaX, deltaZ, dt);
+
+              const nextYaw = Number.isFinite(this._playerGroup?.rotation?.y)
+                ? this._playerGroup.rotation.y
+                : undefined;
+              this._reconcileHazardPlayerTransform(prevX, prevZ, prevYaw, {
+                syncCameraRig: true,
+              });
+              moveResult = this.playerController.syncCoupledDisplacement(
+                dt,
+                coupledOut?.worldDx || 0,
+                coupledOut?.worldDz || 0,
+                nextYaw
+              );
+            } else {
+              moveResult = this.playerController.syncCoupledDisplacement(dt, 0, 0);
+            }
+          }
+          this._syncPlayerAnchorToCameraRig();
+        } else {
+          if (this.rubbleController?.isCarrying?.()) {
+            input.sprint = false;
+            this._playerUpdateOptionsScratch.extraSpeedScale =
+              this.rubbleController.getMovementSpeedScale?.() ??
+              RUBBLE_HANDLING_CONSTANTS.carrySpeedMultiplier;
+          } else {
+            this._playerUpdateOptionsScratch.extraSpeedScale = 1;
+          }
+          this.playerController?.setMovementLocked?.(movementLocked);
+          this._playerUpdateOptionsScratch.movementLocked = movementLocked;
+          this.playerController?.setIgnorePropColliders?.(false);
+          moveResult = this.playerController.update(
+            dt,
+            input,
+            basis,
+            this._playerUpdateOptionsScratch
+          );
+          this._syncPlayerAnchorToCameraRig();
+        }
       }
     }
 
@@ -7966,6 +8715,51 @@ export class NativeSceneSession {
     ) {
       hazardManager.update(dt, null);
       this._syncHazardColliders({ allowPushOut: false });
+    }
+
+    if (
+      hazardManager &&
+      !hazardManager.isDisposed &&
+      !this._isGameOver &&
+      !this._hasWon &&
+      !sequenceProtected &&
+      !this.isLevelTransitionActive()
+    ) {
+      this._syncHazardEngineState();
+      const preCtrlX = this._playerWorldPos.x;
+      const preCtrlZ = this._playerWorldPos.z;
+      const preCtrlYaw = this.playerController?.yaw ?? 0;
+
+      this.rubbleController?.update?.(dt);
+      this.furnitureController?.update?.(dt);
+      this.pipesController?.update?.(dt);
+      this.steamRepairController?.update?.(dt);
+      this.electricalWiringController?.update?.(dt);
+
+      this._reconcileHazardPlayerTransform(preCtrlX, preCtrlZ, preCtrlYaw, {
+        syncCameraRig: true,
+      });
+
+      if (this.mazeController?.playerGroup) {
+        this.mazeController.playerGroup.updateMatrixWorld(true);
+      }
+      this.rubbleController?.syncCarriedMeshToHands?.();
+      this.pipesController?.syncCarriedMeshToHands?.();
+
+      if (!this.isHidingBlockingHazardInteraction() && !this.isAnyHazardInteractionActive()) {
+        const ctx = this._hazardInteractContextScratch;
+        ctx.playerWorldPos = this._playerWorldPos;
+        ctx.playerGridCell = this.getPlayerGridCell();
+        ctx.propColliders = this._propCollisionIndex;
+        ctx.engine = this;
+        hazardManager.findNearestInteractable(
+          ctx.playerWorldPos,
+          ctx.playerGridCell,
+          ctx
+        );
+      } else {
+        hazardManager.nearbyInteractable = null;
+      }
     }
 
     let enemyResult = null;
@@ -8265,6 +9059,7 @@ export class NativeSceneSession {
     this._soundTimer = 0;
     this.cameraShakeIntensity = 0;
     this._hadDamageShake = false;
+    this._interruptP05Controllers('pause');
     if (this._hazardInteraction?.active) {
       this.clearHazardInteractionState();
     }
@@ -8495,6 +9290,8 @@ export class NativeSceneSession {
       this.playerController = null;
 
       try {
+        this._unregisterP05Controllers(oldMazeController?.hazardManager);
+        this._resetP05Controllers();
         oldMazeController?.dispose?.();
       } catch {
         // Ignore teardown errors during swap.
@@ -8524,6 +9321,8 @@ export class NativeSceneSession {
         })
       );
       this.playerController = nextPlayerController;
+      this._syncHazardEngineState();
+      this._registerP05Controllers(nextController.hazardManager);
       this._syncHazardColliders({ allowPushOut: false });
 
       try {
@@ -9309,6 +10108,8 @@ export class NativeSceneSession {
     }
     this.horrorDirector = null;
 
+    this._disposeP05Controllers();
+
     try {
       this.mazeController?.dispose?.();
     } catch {
@@ -9382,6 +10183,19 @@ export class NativeSceneSession {
     this._hazardVelocityScratch = null;
     this._hazardMoveDirScratch = null;
     this._hazardTraversalScratch = null;
+    this._playerWorldPos = null;
+    if (this._moveCollisionOptions) {
+      this._moveCollisionOptions.propColliders = null;
+      this._moveCollisionOptions = null;
+    }
+    this._movementConfigScratch = null;
+    if (this._hazardInteractContextScratch) {
+      this._hazardInteractContextScratch.playerWorldPos = null;
+      this._hazardInteractContextScratch.playerGridCell = null;
+      this._hazardInteractContextScratch.propColliders = null;
+      this._hazardInteractContextScratch.engine = null;
+      this._hazardInteractContextScratch = null;
+    }
     this._arrivalInteraction = null;
     this._stealthState = null;
     this._queuedCameraMode = null;

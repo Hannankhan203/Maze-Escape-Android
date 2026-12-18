@@ -91,6 +91,13 @@ function CenterCrosshair({
               : styles.pipNormal;
 
   const hintLabel = feedback.hintText || feedback.hintKey || null;
+  const hasProgress =
+    typeof feedback.progress === 'number' &&
+    Number.isFinite(feedback.progress) &&
+    feedback.progress > 0;
+  const progressPct = hasProgress
+    ? `${Math.round(Math.max(0, Math.min(1, feedback.progress)) * 100)}%`
+    : null;
 
   return (
     <View
@@ -190,6 +197,13 @@ function CenterCrosshair({
             >
               {hintLabel}
             </Text>
+            {progressPct ? (
+              <View style={styles.hintProgressTrack}>
+                <View
+                  style={[styles.hintProgressFill, { width: progressPct }]}
+                />
+              </View>
+            ) : null}
           </View>
         ) : null}
       </View>
@@ -332,5 +346,19 @@ const styles = StyleSheet.create({
   },
   hintTextDanger: {
     color: COLORS.dangerText,
+  },
+  hintProgressTrack: {
+    width: '100%',
+    minWidth: 74,
+    height: 3,
+    borderRadius: 2,
+    marginTop: 3,
+    backgroundColor: 'rgba(15, 23, 42, 0.85)',
+    overflow: 'hidden',
+  },
+  hintProgressFill: {
+    height: '100%',
+    borderRadius: 2,
+    backgroundColor: COLORS.exitGlow,
   },
 });

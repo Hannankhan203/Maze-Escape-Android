@@ -15,7 +15,6 @@ import {
 import { getElevatorFloorHeightAtWorld } from '../../buildElevatorScenery';
 import { CAMERA_MODES } from '../../CameraRig';
 import { RUBBLE_ANIM_MODES } from '../../PlayerAnimator';
-import { HAZARD_STATES } from '../HazardAgent';
 import { computeMinGroundedCenterY } from '../hazardGeometryHelpers';
 
 export { RUBBLE_ANIM_MODES };
