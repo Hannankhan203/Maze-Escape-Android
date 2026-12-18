@@ -2555,8 +2555,8 @@ export default function GameplayScreen({
     viewportBridgeRef.current?.cancelSpawnSequence?.();
     viewportBridgeRef.current?.cancelExtractionSequence?.();
     stopElevatorCues?.({ immediate: true });
-    stopEnemyAudio?.({ immediate: true });
-    stopHorrorDirectorAudio?.({ immediate: true });
+    resetEnemyAudio?.();
+    resetHorrorDirectorAudio?.();
     resetAdaptiveMusic?.();
     resetPlayerVocals?.();
     clearAudioSubtitles?.('gameplay_exit');
@@ -2583,10 +2583,10 @@ export default function GameplayScreen({
     clearWeaponFeedback,
     resetAdaptiveMusic,
     resetAllControlInputs,
+    resetEnemyAudio,
+    resetHorrorDirectorAudio,
     resetPlayerVocals,
     stopElevatorCues,
-    stopEnemyAudio,
-    stopHorrorDirectorAudio,
     stopPauseAmbience,
     touchRouter,
   ]);
@@ -3628,8 +3628,8 @@ export default function GameplayScreen({
       }
       clearLevelTransitionTimers();
       stopElevatorCues?.({ immediate: true });
-      stopEnemyAudio?.({ immediate: true });
-      stopHorrorDirectorAudio?.({ immediate: true });
+      resetEnemyAudio?.();
+      resetHorrorDirectorAudio?.();
       resetAdaptiveMusic?.();
       resetPlayerVocals?.();
       clearAudioSubtitles?.('unmount');
@@ -3646,10 +3646,10 @@ export default function GameplayScreen({
       clearNotifications,
       resetAdaptiveMusic,
       resetAllControlInputs,
+      resetEnemyAudio,
+      resetHorrorDirectorAudio,
       resetPlayerVocals,
       stopElevatorCues,
-      stopEnemyAudio,
-      stopHorrorDirectorAudio,
       touchRouter,
     ]
   );

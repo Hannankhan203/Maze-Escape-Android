@@ -344,6 +344,15 @@ export class HorrorDirector {
     this._contextSnapshotCache = null;
   }
 
+  _clearContextSnapshotStorage() {
+    const storage = this._contextSnapshotCacheStorage;
+    if (!storage) return;
+    storage.maze = null;
+    storage.snapshot = null;
+    storage.enemyRecords.length = 0;
+    storage.enemyRecordCount = 0;
+  }
+
   _reseedRng() {
     const seedKey =
       this._baseSeed ??
@@ -357,6 +366,7 @@ export class HorrorDirector {
     if (this.isDisposed) return;
     this._stopActiveEvent(true);
     this._invalidateDecisionCaches();
+    this._clearContextSnapshotStorage();
     this.isGameOver = false;
     this.maze = maze || null;
     this._walkableCells = [];
@@ -540,6 +550,7 @@ export class HorrorDirector {
     if (this.isDisposed) return;
     this.isGameOver = true;
     this._invalidateDecisionCaches();
+    this._clearContextSnapshotStorage();
     this._stopActiveEvent(true);
   }
 
@@ -547,6 +558,7 @@ export class HorrorDirector {
     if (this.isDisposed) return;
     this._stopActiveEvent(true);
     this._invalidateDecisionCaches();
+    this._clearContextSnapshotStorage();
     this.isGameOver = false;
     this._elapsedSec = 0;
     this._eventSequence = 0;
@@ -1689,10 +1701,7 @@ export class HorrorDirector {
     this._stopActiveEvent(true);
     this._disposeSilhouette();
     this._invalidateDecisionCaches();
-    this._contextSnapshotCacheStorage.maze = null;
-    this._contextSnapshotCacheStorage.snapshot = null;
-    this._contextSnapshotCacheStorage.enemyRecords.length = 0;
-    this._contextSnapshotCacheStorage.enemyRecordCount = 0;
+    this._clearContextSnapshotStorage();
     this._typeCooldowns.clear();
     this._walkableCells = [];
     this._onEvent = null;

@@ -628,7 +628,7 @@ export class EnemyManager {
       this._resolveEnemySeparation(dt);
     }
 
-    this._updateResultScratch.enemyCount = this._peerList.length || activeCount;
+    this._updateResultScratch.enemyCount = this._peerList.length;
     this._updateResultScratch.chasingCount = chasingCount;
     this._updateResultScratch.incapacitatedCount = incapacitatedCount;
     this._syncDynamicSensorLights(playerContext?.playerWorldPos || null);

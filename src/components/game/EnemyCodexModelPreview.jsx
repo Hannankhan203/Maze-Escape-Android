@@ -25,6 +25,10 @@ import { createExpoWebGLRenderer } from '../../game/three/glRendererAdapter';
 import { syncEnemyHighContrast } from '../../game/three/highContrastOutlines';
 import { resolveRenderConfig } from '../../game/three/renderConfig';
 import {
+  acquireSharedPools,
+  releaseSharedPools,
+} from '../../game/three/sharedResources';
+import {
   COLORS,
   FONT_FAMILIES,
   FONT_WEIGHTS,
@@ -102,9 +106,10 @@ function buildPedestalGroup(accentHex) {
  * Interactive native 3D showcase for the Enemy Codex using the real procedural
  * Android enemy builders (`buildEnemy` / `disposeEnemy`) over `expo-gl`.
  *
- * Strictly owns only its isolated scene, pedestal, lights, and per-instance
- * enemy rig — NEVER clears shared gameplay resource pools so Pause-menu usage
- * leaves the mounted gameplay viewport completely untouched.
+ * Participates in reference-counted shared pool ownership (`acquireSharedPools`
+ * / `releaseSharedPools`) so Pause-menu usage leaves the mounted gameplay
+ * viewport's shared pools intact while Start-screen Codex teardown cleanly
+ * disposes pooled enemy geometries, materials, textures, and outlines.
  */
 function EnemyCodexModelPreview({
   enemyType = 'wraith',
@@ -350,17 +355,17 @@ function EnemyCodexModelPreview({
                 : isIncapacitated
                   ? 0
                   : 0.16;
-          if (rig.particlesInner?.geometry) {
+          if (rig.particleInner?.geometry) {
             updateRevenantVortexGeometry(
-              rig.particlesInner.geometry,
+              rig.particleInner.geometry,
               t,
               alertBoost,
               isIncapacitated ? 0.15 : 1.0
             );
           }
-          if (rig.particlesOuter?.geometry) {
+          if (rig.particleOuter?.geometry) {
             updateRevenantVortexGeometry(
-              rig.particlesOuter.geometry,
+              rig.particleOuter.geometry,
               t * 0.85,
               alertBoost,
               isIncapacitated ? 0.15 : 1.0
@@ -378,6 +383,9 @@ function EnemyCodexModelPreview({
 
   useEffect(() => {
     mountedRef.current = true;
+    const poolOwnerToken = Symbol('enemy-codex-preview');
+    acquireSharedPools(poolOwnerToken);
+
     const sub = AppState.addEventListener('change', (nextAppState) => {
       const active = nextAppState === 'active';
       appActiveRef.current = active;
@@ -419,6 +427,7 @@ function EnemyCodexModelPreview({
       state.camera = null;
       state.turntable = null;
       state.rimLight = null;
+      releaseSharedPools(poolOwnerToken);
     };
   }, [renderSingleFrame, startLoop, stopLoop]);
 
