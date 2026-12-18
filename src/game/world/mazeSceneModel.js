@@ -74,6 +74,15 @@ export function createMazeSceneData(options = {}) {
           ...(safeOptions.hazardDecoysConfig !== undefined
             ? { hazardDecoysConfig: safeOptions.hazardDecoysConfig }
             : {}),
+          ...(safeOptions.hazardsEnabled !== undefined
+            ? { hazardsEnabled: safeOptions.hazardsEnabled }
+            : {}),
+          ...(safeOptions.hazardConfig !== undefined
+            ? { hazardConfig: safeOptions.hazardConfig }
+            : {}),
+          ...(safeOptions.hazardOptions !== undefined
+            ? { hazardOptions: safeOptions.hazardOptions }
+            : {}),
           ...(safeOptions.hazards !== undefined
             ? { hazards: safeOptions.hazards }
             : {}),
@@ -149,6 +158,15 @@ export function createMazeSceneData(options = {}) {
         : 0,
       environmentalPropCount: Array.isArray(maze.environmentalProps)
         ? maze.environmentalProps.length
+        : 0,
+      hazardCount: Array.isArray(maze.hazards) ? maze.hazards.length : 0,
+      hazardSelectedTypes: Object.freeze(
+        Array.isArray(maze.hazardSelection?.selectedTypes)
+          ? [...maze.hazardSelection.selectedTypes]
+          : []
+      ),
+      floorGrateCutoutCount: Array.isArray(maze.floorGrateCutouts)
+        ? maze.floorGrateCutouts.length
         : 0,
       hazardDecoyCount: Number(maze.hazardDecoyReport?.totalPlaced) || 0,
       hidingSpotCount: Array.isArray(maze.hidingSpots)

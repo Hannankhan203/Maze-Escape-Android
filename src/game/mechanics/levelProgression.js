@@ -17,6 +17,7 @@ import {
   normalizeBraidFactor,
   normalizeDimension,
 } from '../generation/mazeConfig';
+import { STANDARD_HAZARD_TYPES } from '../generation/hazardTypes';
 import {
   COLLECTIBLE_TYPES,
   KEYCARD_COLLECTIBLE_TYPE,
@@ -45,6 +46,68 @@ export const DEFAULT_MAZE_PROGRESSION_CONFIG = Object.freeze({
   maxBraidFactor: 0.34,
   braidHalfSaturationLevels: 18,
   braidPrecision: 10000,
+});
+
+/**
+ * Independent Level-based distinct hazard type budget schedule out of all 10 hazard types:
+ * - Levels 1–3: 2 of 10
+ * - Levels 4–6: 3 of 10
+ * - Levels 7–10: 4 of 10
+ * - Levels 11–14: 5 of 10
+ * - Levels 15–18: 6 of 10
+ * - Levels 19–22: 7 of 10
+ * - Levels 23–26: 8 of 10
+ * - Levels 27–30: 9 of 10
+ * - Levels 31+: All 10
+ */
+export const HAZARD_TYPE_BUDGET_SCHEDULE = Object.freeze([
+  Object.freeze({ minLevel: 1, maxLevel: 3, distinctTypes: 2 }),
+  Object.freeze({ minLevel: 4, maxLevel: 6, distinctTypes: 3 }),
+  Object.freeze({ minLevel: 7, maxLevel: 10, distinctTypes: 4 }),
+  Object.freeze({ minLevel: 11, maxLevel: 14, distinctTypes: 5 }),
+  Object.freeze({ minLevel: 15, maxLevel: 18, distinctTypes: 6 }),
+  Object.freeze({ minLevel: 19, maxLevel: 22, distinctTypes: 7 }),
+  Object.freeze({ minLevel: 23, maxLevel: 26, distinctTypes: 8 }),
+  Object.freeze({ minLevel: 27, maxLevel: 30, distinctTypes: 9 }),
+  Object.freeze({ minLevel: 31, maxLevel: Infinity, distinctTypes: 10 }),
+]);
+
+/**
+ * Independent Level-based per-type hazard instance count schedule:
+ * - Levels 1–9: 2 instances per type
+ * - Levels 10–14: 3 instances per type
+ * - Levels 15–19: 3 instances per type
+ * - Levels 20–24: 4 instances per type
+ * - Levels 25–29: 4 instances per type
+ * - Levels 30–39: 5 instances per type
+ * - Levels 40+: 6 instances per type (capped by maxInstancesPerType / maxTotalHazards)
+ */
+export const HAZARD_INSTANCE_BUDGET_SCHEDULE = Object.freeze([
+  Object.freeze({ minLevel: 1, maxLevel: 9, instancesPerType: 2 }),
+  Object.freeze({ minLevel: 10, maxLevel: 14, instancesPerType: 3 }),
+  Object.freeze({ minLevel: 15, maxLevel: 19, instancesPerType: 3 }),
+  Object.freeze({ minLevel: 20, maxLevel: 24, instancesPerType: 4 }),
+  Object.freeze({ minLevel: 25, maxLevel: 29, instancesPerType: 4 }),
+  Object.freeze({ minLevel: 30, maxLevel: 39, instancesPerType: 5 }),
+  Object.freeze({ minLevel: 40, maxLevel: Infinity, instancesPerType: 6 }),
+]);
+
+/**
+ * Centralized, configurable hazard progression settings.
+ */
+export const DEFAULT_HAZARD_PROGRESSION_CONFIG = Object.freeze({
+  minInstancesPerType: 2,
+  baseInstancesPerType: 2,
+  maxInstancesPerType: 6,
+  extraInstanceLevelInterval: 10,
+  maxTotalHazards: 60,
+  maxWalkableOccupancyRatio: 0.35,
+  minDistinctTypes: 2,
+  levelsPerTypeTier: 3,
+  budgetSchedule: HAZARD_TYPE_BUDGET_SCHEDULE,
+  instanceSchedule: HAZARD_INSTANCE_BUDGET_SCHEDULE,
+  availableTypes: STANDARD_HAZARD_TYPES,
+  perTypeQuantities: null,
 });
 
 /**
@@ -406,6 +469,384 @@ function estimateMazeWalkableCells(rows, cols, explicitWalkableCount = null) {
   const safeCols =
     Number.isFinite(cols) && cols >= 3 ? cols : DEFAULT_BASE_MAZE_DIMENSION;
   return Math.max(1, Math.floor(((safeRows - 1) * (safeCols - 1)) / 2));
+}
+
+/**
+ * Sanitizes hazard progression overrides against `DEFAULT_HAZARD_PROGRESSION_CONFIG`.
+ * Enforces `minInstancesPerType >= 2` unless `allowEmpty` is set.
+ *
+ * @param {object} [overrides]
+ * @returns {object}
+ */
+export function resolveHazardProgressionConfig(overrides = {}) {
+  const src = overrides && typeof overrides === 'object' ? overrides : {};
+  const allowEmpty = Boolean(src.allowEmpty);
+
+  const hasTypesArray = Array.isArray(src.availableTypes);
+  const rawTypes =
+    hasTypesArray && (allowEmpty || src.availableTypes.length > 0)
+      ? src.availableTypes
+      : DEFAULT_HAZARD_PROGRESSION_CONFIG.availableTypes;
+  const availableTypes = Array.from(
+    new Set(rawTypes.filter((t) => typeof t === 'string' && t.trim().length > 0))
+  );
+  const resolvedTypes =
+    allowEmpty && hasTypesArray
+      ? availableTypes
+      : availableTypes.length > 0
+        ? availableTypes
+        : [...DEFAULT_HAZARD_PROGRESSION_CONFIG.availableTypes];
+
+  const minAllowedInstances = allowEmpty ? 0 : 2;
+  const minInstancesPerType =
+    Number.isFinite(src.minInstancesPerType) &&
+    src.minInstancesPerType >= minAllowedInstances
+      ? Math.floor(src.minInstancesPerType)
+      : DEFAULT_HAZARD_PROGRESSION_CONFIG.minInstancesPerType;
+
+  const baseInstancesPerType =
+    Number.isFinite(src.baseInstancesPerType) &&
+    src.baseInstancesPerType >= minInstancesPerType
+      ? Math.floor(src.baseInstancesPerType)
+      : Math.max(
+          minInstancesPerType,
+          DEFAULT_HAZARD_PROGRESSION_CONFIG.baseInstancesPerType
+        );
+
+  const maxInstancesPerType =
+    Number.isFinite(src.maxInstancesPerType) &&
+    src.maxInstancesPerType >= baseInstancesPerType
+      ? Math.floor(src.maxInstancesPerType)
+      : Math.max(
+          baseInstancesPerType,
+          DEFAULT_HAZARD_PROGRESSION_CONFIG.maxInstancesPerType
+        );
+
+  const extraInstanceLevelInterval =
+    Number.isFinite(src.extraInstanceLevelInterval) &&
+    src.extraInstanceLevelInterval >= 1
+      ? Math.floor(src.extraInstanceLevelInterval)
+      : DEFAULT_HAZARD_PROGRESSION_CONFIG.extraInstanceLevelInterval;
+
+  const maxTotalHazards =
+    Number.isFinite(src.maxTotalHazards) && src.maxTotalHazards >= 1
+      ? Math.floor(src.maxTotalHazards)
+      : DEFAULT_HAZARD_PROGRESSION_CONFIG.maxTotalHazards;
+
+  const maxWalkableOccupancyRatio =
+    typeof src.maxWalkableOccupancyRatio === 'number' &&
+    Number.isFinite(src.maxWalkableOccupancyRatio) &&
+    src.maxWalkableOccupancyRatio > 0 &&
+    src.maxWalkableOccupancyRatio <= 1
+      ? src.maxWalkableOccupancyRatio
+      : DEFAULT_HAZARD_PROGRESSION_CONFIG.maxWalkableOccupancyRatio;
+
+  const minDistinctTypes =
+    Number.isFinite(src.minDistinctTypes) && src.minDistinctTypes >= 1
+      ? Math.min(resolvedTypes.length, Math.floor(src.minDistinctTypes))
+      : Math.min(
+          resolvedTypes.length,
+          DEFAULT_HAZARD_PROGRESSION_CONFIG.minDistinctTypes
+        );
+
+  const levelsPerTypeTier =
+    Number.isFinite(src.levelsPerTypeTier) && src.levelsPerTypeTier >= 1
+      ? Math.floor(src.levelsPerTypeTier)
+      : DEFAULT_HAZARD_PROGRESSION_CONFIG.levelsPerTypeTier;
+
+  const budgetSchedule =
+    Array.isArray(src.budgetSchedule) && src.budgetSchedule.length > 0
+      ? src.budgetSchedule
+      : DEFAULT_HAZARD_PROGRESSION_CONFIG.budgetSchedule;
+
+  const rawInstanceSchedule = src.instanceSchedule ?? src.instancesSchedule;
+  const instanceSchedule =
+    Array.isArray(rawInstanceSchedule) && rawInstanceSchedule.length > 0
+      ? rawInstanceSchedule
+      : DEFAULT_HAZARD_PROGRESSION_CONFIG.instanceSchedule;
+
+  const perTypeQuantities =
+    src.perTypeQuantities &&
+    (typeof src.perTypeQuantities === 'object' ||
+      typeof src.perTypeQuantities === 'function')
+      ? src.perTypeQuantities
+      : null;
+
+  return {
+    allowEmpty,
+    minInstancesPerType,
+    baseInstancesPerType,
+    maxInstancesPerType,
+    extraInstanceLevelInterval,
+    maxTotalHazards,
+    maxWalkableOccupancyRatio,
+    minDistinctTypes,
+    levelsPerTypeTier,
+    budgetSchedule,
+    instanceSchedule,
+    availableTypes: resolvedTypes,
+    perTypeQuantities,
+    hasCustomSchedule: Boolean(
+      src.budgetSchedule !== undefined ||
+        src.minDistinctTypes !== undefined ||
+        src.levelsPerTypeTier !== undefined
+    ),
+    hasCustomInstanceSchedule: Boolean(
+      src.instanceSchedule !== undefined ||
+        src.instancesSchedule !== undefined ||
+        src.baseInstancesPerType !== undefined ||
+        src.extraInstanceLevelInterval !== undefined
+    ),
+  };
+}
+
+/**
+ * Resolves the distinct hazard-type budget and instance quantity parameters for `level`.
+ *
+ * @param {number|unknown} level
+ * @param {object} [hazardConfig]
+ * @returns {object}
+ */
+export function getHazardBudgetForLevel(
+  level = DEFAULT_INITIAL_LEVEL,
+  hazardConfig = DEFAULT_HAZARD_PROGRESSION_CONFIG
+) {
+  const normLevel = normalizeLevel(level);
+  const cfg = resolveHazardProgressionConfig(hazardConfig);
+  const totalAvailableTypes = cfg.availableTypes.length;
+
+  let scheduledDistinct = null;
+  if (!cfg.hasCustomSchedule || Array.isArray(hazardConfig?.budgetSchedule)) {
+    for (let i = 0; i < cfg.budgetSchedule.length; i += 1) {
+      const tier = cfg.budgetSchedule[i];
+      if (!tier) continue;
+      const minL = Number.isFinite(tier.minLevel) ? tier.minLevel : 1;
+      const maxL =
+        tier.maxLevel === Infinity || Number.isFinite(tier.maxLevel)
+          ? tier.maxLevel
+          : Infinity;
+      if (
+        normLevel >= minL &&
+        normLevel <= maxL &&
+        Number.isFinite(tier.distinctTypes)
+      ) {
+        scheduledDistinct = Math.floor(tier.distinctTypes);
+        break;
+      }
+    }
+  }
+
+  if (scheduledDistinct === null) {
+    const tierOffset = Math.floor((normLevel - 1) / cfg.levelsPerTypeTier);
+    scheduledDistinct = cfg.minDistinctTypes + tierOffset;
+  }
+
+  const distinctTypeCount =
+    cfg.allowEmpty && totalAvailableTypes === 0
+      ? 0
+      : Math.max(1, Math.min(totalAvailableTypes, scheduledDistinct));
+
+  let scheduledInstances = null;
+  const hasExplicitInstanceScheduleOverride = Array.isArray(
+    hazardConfig?.instanceSchedule ?? hazardConfig?.instancesSchedule
+  );
+  if (
+    (!cfg.hasCustomInstanceSchedule || hasExplicitInstanceScheduleOverride) &&
+    Array.isArray(cfg.instanceSchedule)
+  ) {
+    for (let i = 0; i < cfg.instanceSchedule.length; i += 1) {
+      const tier = cfg.instanceSchedule[i];
+      if (!tier) continue;
+      const minL = Number.isFinite(tier.minLevel) ? tier.minLevel : 1;
+      const maxL =
+        tier.maxLevel === Infinity || Number.isFinite(tier.maxLevel)
+          ? tier.maxLevel
+          : Infinity;
+      const tierInstances =
+        tier.instancesPerType ?? tier.instances ?? tier.count;
+      if (
+        normLevel >= minL &&
+        normLevel <= maxL &&
+        Number.isFinite(tierInstances)
+      ) {
+        scheduledInstances = Math.floor(tierInstances);
+        break;
+      }
+    }
+  }
+
+  if (scheduledInstances === null) {
+    const extraInstances = Math.floor(
+      (normLevel - 1) / cfg.extraInstanceLevelInterval
+    );
+    scheduledInstances = cfg.baseInstancesPerType + extraInstances;
+  }
+
+  const targetInstancesPerType = Math.max(
+    cfg.minInstancesPerType,
+    Math.min(cfg.maxInstancesPerType, scheduledInstances)
+  );
+
+  return {
+    level: normLevel,
+    distinctTypeCount,
+    totalAvailableTypes,
+    minInstancesPerType: cfg.minInstancesPerType,
+    targetInstancesPerType,
+    maxInstancesPerType: cfg.maxInstancesPerType,
+    maxTotalHazards: cfg.maxTotalHazards,
+  };
+}
+
+/**
+ * Deterministically and randomly selects distinct hazard types and target per-type
+ * quantities for a level using an isolated hazard-selection PRNG stream.
+ * Never consumes or mutates maze terrain, collectible, or enemy PRNG state.
+ *
+ * @param {object} [params]
+ * @returns {object}
+ */
+export function selectHazardsForLevel(params = {}) {
+  const safeParams = params && typeof params === 'object' ? params : {};
+  const normLevel = normalizeLevel(safeParams.level ?? DEFAULT_INITIAL_LEVEL);
+  const normBaseSeed =
+    safeParams.baseSeed !== undefined &&
+    safeParams.baseSeed !== null &&
+    safeParams.baseSeed !== ''
+      ? normalizeBaseSeed(safeParams.baseSeed)
+      : INITIAL_BASE_SEED;
+  const hasExplicitSeed =
+    safeParams.seed !== undefined &&
+    safeParams.seed !== null &&
+    safeParams.seed !== '';
+  const resolvedSeed = hasExplicitSeed
+    ? safeParams.seed
+    : getLevelSeed(normLevel, normBaseSeed);
+
+  const cfg = resolveHazardProgressionConfig(safeParams.hazardConfig);
+  const budget = getHazardBudgetForLevel(normLevel, safeParams.hazardConfig);
+
+  const selectionSeed = `hazard-selection:level:${normLevel}:seed:${resolvedSeed}`;
+  const selectionRng = createRng(selectionSeed);
+  const shuffledTypes = shuffleWithRng(cfg.availableTypes, selectionRng);
+
+  const selectedTypes = shuffledTypes.slice(0, budget.distinctTypeCount);
+  const unselectedTypes = shuffledTypes.slice(budget.distinctTypeCount);
+
+  const estimatedWalkable = estimateMazeWalkableCells(
+    safeParams.rows,
+    safeParams.cols,
+    safeParams.walkableCount
+  );
+  const minimumRequiredTotal = selectedTypes.length * cfg.minInstancesPerType;
+  const occupancyCap = Math.floor(
+    estimatedWalkable * cfg.maxWalkableOccupancyRatio
+  );
+  const reservedCoexistenceCells =
+    Number.isFinite(safeParams.reservedCoexistenceCells) &&
+    safeParams.reservedCoexistenceCells > 0
+      ? Math.floor(safeParams.reservedCoexistenceCells)
+      : 0;
+  const sharedHeadroomCap =
+    reservedCoexistenceCells > 0
+      ? Math.max(0, estimatedWalkable - reservedCoexistenceCells)
+      : occupancyCap;
+  const effectiveOccupancyCap = Math.min(occupancyCap, sharedHeadroomCap);
+  const totalBudgetCap = Math.max(
+    minimumRequiredTotal,
+    Math.min(
+      cfg.maxTotalHazards,
+      Math.max(minimumRequiredTotal, effectiveOccupancyCap)
+    )
+  );
+
+  const typeQuantities = {};
+  let plannedTotal = 0;
+  for (let i = 0; i < selectedTypes.length; i += 1) {
+    const type = selectedTypes[i];
+    let desired = budget.targetInstancesPerType;
+    let hasExplicitOverride = false;
+
+    if (cfg.perTypeQuantities) {
+      const rawOverride =
+        typeof cfg.perTypeQuantities === 'function'
+          ? cfg.perTypeQuantities(type, {
+              level: normLevel,
+              seed: resolvedSeed,
+              rows: safeParams.rows,
+              cols: safeParams.cols,
+              budget,
+            })
+          : cfg.perTypeQuantities[type];
+      if (Number.isFinite(rawOverride)) {
+        desired = Math.floor(rawOverride);
+        hasExplicitOverride = true;
+      }
+    }
+
+    const upperBound = hasExplicitOverride
+      ? Math.max(cfg.maxInstancesPerType, desired)
+      : cfg.maxInstancesPerType;
+    const clamped = Math.max(
+      cfg.minInstancesPerType,
+      Math.min(upperBound, desired)
+    );
+    typeQuantities[type] = clamped;
+    plannedTotal += clamped;
+  }
+
+  // Trim only optional excess instances above minInstancesPerType to honor maze capacity & performance caps
+  if (plannedTotal > totalBudgetCap) {
+    let safetyCounter = plannedTotal;
+    while (plannedTotal > totalBudgetCap && safetyCounter > 0) {
+      let trimmedAny = false;
+      for (
+        let i = selectedTypes.length - 1;
+        i >= 0 && plannedTotal > totalBudgetCap;
+        i -= 1
+      ) {
+        const type = selectedTypes[i];
+        if (typeQuantities[type] > cfg.minInstancesPerType) {
+          typeQuantities[type] -= 1;
+          plannedTotal -= 1;
+          trimmedAny = true;
+        }
+      }
+      if (!trimmedAny) break;
+      safetyCounter -= 1;
+    }
+  }
+
+  // Order slots by wave so every selected type gets its guaranteed minimum instances
+  // before any optional bonus (3rd+) instances are slotted.
+  const requestedHazardTypes = [];
+  const maxQty = selectedTypes.reduce(
+    (max, type) => Math.max(max, typeQuantities[type] || 0),
+    0
+  );
+  for (let wave = 0; wave < maxQty; wave += 1) {
+    for (let i = 0; i < selectedTypes.length; i += 1) {
+      const type = selectedTypes[i];
+      if (wave < typeQuantities[type]) {
+        requestedHazardTypes.push(type);
+      }
+    }
+  }
+
+  return {
+    level: normLevel,
+    seed: resolvedSeed,
+    selectionSeed,
+    distinctTypeCount: selectedTypes.length,
+    totalAvailableTypes: budget.totalAvailableTypes,
+    minInstancesPerType: cfg.minInstancesPerType,
+    targetInstancesPerType: budget.targetInstancesPerType,
+    selectedTypes,
+    unselectedTypes,
+    typeQuantities,
+    requestedHazardTypes,
+    totalTargetCount: requestedHazardTypes.length,
+  };
 }
 
 function resolveSeedAndLevel(params = {}) {
@@ -794,6 +1235,20 @@ export function getLevelConfig(
     resolvedConfig
   );
 
+  const hazardConfig =
+    progressionConfig?.hazards ??
+    progressionConfig?.hazardConfig ??
+    progressionConfig?.hazardProgression;
+  const hazardBudget = getHazardBudgetForLevel(normalizedLevel, hazardConfig);
+  const hazardSelection = selectHazardsForLevel({
+    level: normalizedLevel,
+    seed,
+    baseSeed: normalizedBase,
+    rows: dimensions.rows,
+    cols: dimensions.cols,
+    hazardConfig,
+  });
+
   const collectibleConfigOverrides =
     progressionConfig?.collectibles ??
     progressionConfig?.collectibleConfig ??
@@ -861,7 +1316,7 @@ export function getLevelConfig(
     rows: dimensions.rows,
     cols: dimensions.cols,
     reservedOtherCount: collectibleAllocation.totalTargetItems || 0,
-    hazardSelection: null,
+    hazardSelection,
     hidingSpotAllocation,
   });
 
@@ -875,6 +1330,8 @@ export function getLevelConfig(
     dimensions,
     braidFactor,
     maxDimension: resolvedConfig.maxDimension,
+    hazardBudget,
+    hazardSelection,
     collectibleSelection,
     collectibleAllocation,
     collectibles: collectibleAllocation,

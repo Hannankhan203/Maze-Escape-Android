@@ -35,6 +35,8 @@ import {
 import { COLLECTIBLE_TYPES, ALL_COLLECTIBLE_CATEGORIES, PERMANENT_COLLECTIBLE_CATEGORIES, OPTIONAL_COLLECTIBLE_CATEGORIES, KEYCARD_COLLECTIBLE_TYPE } from '../mechanics/collectiblesConfig';
 import {
   ALL_HIDING_SPOT_TYPES,
+  HIDING_SPOT_SELECTION_COUNT,
+  MIN_HIDING_SPOT_INSTANCES_PER_TYPE,
   isValidHidingSpotType,
 } from '../mechanics/hidingConfig';
 import { createHidingSpotSpawnRecord } from '../mechanics/hidingSpotModel';
@@ -48,6 +50,10 @@ import {
   placeEnvironmentalPropsWithReport,
 } from './environmentalPropPlacement';
 import {
+  placeHazardsWithReport,
+  resolveFloorGrateCutouts,
+} from './hazardPlacement';
+import {
   placeAllHazardDecoysWithReport,
   placeSandboxHazardDecoysWithReport,
 } from './hazardDecoyPlacement';
@@ -55,12 +61,14 @@ import {
   placeHidingSpotsWithReport,
   resolveFloorHatchCutouts,
 } from './hidingSpotPlacement';
+import { auditHazardHidingCoexistence } from './placementCoexistence';
 import { ALL_ENEMY_TYPES, placeEnemiesWithReport } from './enemyPlacement';
 import { buildSandboxGenerationValidationReport } from './placementPreferences';
 import {
   ENVIRONMENTAL_OBJECT_TYPES,
   SANDBOX_CATEGORY_IDS,
   SANDBOX_GLOBAL_LIMITS,
+  isSandboxCategorySupportedOnAndroid,
   isSandboxItemEnabled,
 } from '../sandbox/sandboxConfig';
 import { buildSandboxRuntimePayload } from '../sandbox/sandboxSession';
@@ -300,6 +308,13 @@ export function generateMaze(options = {}) {
     : null;
   const sandboxConfig = sandboxPayload?.config || null;
 
+  let hazardConfig =
+    safeOptions.hazardConfig ??
+    safeOptions.progressionConfig?.hazards ??
+    safeOptions.progressionConfig?.hazardConfig ??
+    safeOptions.progressionConfig?.hazardProgression ??
+    undefined;
+
   let collectibleConfig =
     safeOptions.collectibleConfig ??
     safeOptions.progressionConfig?.collectibles ??
@@ -523,10 +538,12 @@ export function generateMaze(options = {}) {
     collectibleConfig,
   });
 
-  const hazards =
-    !sandboxConfig && Array.isArray(safeOptions.hazards)
-      ? safeOptions.hazards
-      : [];
+  const hasExplicitHazardsArray =
+    !sandboxConfig && Array.isArray(safeOptions.hazards);
+  const hazardsEnabled =
+    !sandboxConfig
+      ? safeOptions.hazardsEnabled !== false && hazardConfig?.enabled !== false
+      : isSandboxCategorySupportedOnAndroid(SANDBOX_CATEGORY_IDS.HAZARDS);
   const hasExplicitHidingSpots = Array.isArray(safeOptions.hidingSpots);
   const hasExplicitEnemies = Array.isArray(safeOptions.enemies);
   const enemiesPlaceholder = hasExplicitEnemies ? safeOptions.enemies : [];
@@ -548,6 +565,7 @@ export function generateMaze(options = {}) {
     pathCount: validation.totalPathCells,
     isValid: validation.valid,
     parMoves: validation.distance,
+    ...(hazardConfig ? { hazardProgressionConfig: hazardConfig } : {}),
     ...(collectibleConfig
       ? { collectibleProgressionConfig: collectibleConfig }
       : {}),
@@ -560,6 +578,114 @@ export function generateMaze(options = {}) {
       issues: validation.issues,
     },
   };
+
+  const hasExplicitHazardOverride = Boolean(
+    safeOptions.hazardOptions?.placements ||
+      safeOptions.hazardOptions?.specs ||
+      safeOptions.hazardOptions?.hazardTypes ||
+      safeOptions.hazardOptions?.types ||
+      hazardConfig?.perTypeQuantities
+  );
+  // Constant cross-system reserve (start/exit buffer + mandatory hiding minimum floor +
+  // baseline collectible/keycard/clearance reserve), matching Web mazeGenerator.js.
+  const defaultReservedCoexistenceCells =
+    6 + HIDING_SPOT_SELECTION_COUNT * MIN_HIDING_SPOT_INSTANCES_PER_TYPE + 22;
+
+  let hazardResult;
+  if (hasExplicitHazardsArray) {
+    const explicitHazards = safeOptions.hazards;
+    const placedByType = {};
+    for (let i = 0; i < explicitHazards.length; i += 1) {
+      const t = explicitHazards[i]?.type;
+      if (t) placedByType[t] = (placedByType[t] || 0) + 1;
+    }
+    const explicitSelectedTypes = Object.keys(placedByType);
+    hazardResult = {
+      hazards: explicitHazards,
+      selection: {
+        level,
+        seed,
+        selectionSeed: 'explicit-hazards',
+        distinctTypeCount: explicitSelectedTypes.length,
+        totalAvailableTypes: explicitSelectedTypes.length,
+        minInstancesPerType: 0,
+        targetInstancesPerType: 0,
+        selectedTypes: explicitSelectedTypes,
+        unselectedTypes: [],
+        typeQuantities: { ...placedByType },
+        requestedHazardTypes: explicitHazards.map((h) => h?.type).filter(Boolean),
+        totalTargetCount: explicitHazards.length,
+      },
+      report: {
+        level,
+        seed,
+        placementSeed: 'explicit-hazards',
+        candidateCellCount: validation.reachableCount,
+        requestedTotal: explicitHazards.length,
+        placedTotal: explicitHazards.length,
+        missingTotal: 0,
+        requestedByType: { ...placedByType },
+        placedByType: { ...placedByType },
+        missingByType: {},
+        preferencesByType: {},
+        selectedTypes: explicitSelectedTypes,
+        unselectedTypes: [],
+        unselectedSpawnCount: 0,
+        missingSelectedTypes: [],
+        fullySatisfied: true,
+        failures: [],
+      },
+    };
+  } else if (!hazardsEnabled) {
+    hazardResult = {
+      hazards: [],
+      selection: {
+        level,
+        seed,
+        selectionSeed: sandboxConfig ? 'sandbox-hazards-unsupported' : 'hazards-disabled',
+        distinctTypeCount: 0,
+        totalAvailableTypes: 0,
+        minInstancesPerType: 0,
+        targetInstancesPerType: 0,
+        selectedTypes: [],
+        unselectedTypes: [],
+        typeQuantities: {},
+        requestedHazardTypes: [],
+        totalTargetCount: 0,
+      },
+      report: {
+        ...(sandboxConfig ? { supportedOnAndroid: false } : {}),
+        level,
+        seed,
+        placementSeed: sandboxConfig ? 'sandbox-hazards-unsupported' : 'hazards-disabled',
+        candidateCellCount: validation.reachableCount,
+        requestedTotal: 0,
+        placedTotal: 0,
+        missingTotal: 0,
+        requestedByType: {},
+        placedByType: {},
+        missingByType: {},
+        preferencesByType: {},
+        selectedTypes: [],
+        unselectedTypes: [],
+        unselectedSpawnCount: 0,
+        missingSelectedTypes: [],
+        fullySatisfied: true,
+        failures: [],
+      },
+    };
+  } else {
+    hazardResult = placeHazardsWithReport(baseMaze, {
+      ...(safeOptions.hazardOptions || {}),
+      ...(hazardConfig ? { hazardConfig } : {}),
+      ...(!hasExplicitHazardOverride &&
+      !sandboxConfig &&
+      safeOptions.hazardOptions?.reservedCoexistenceCells === undefined
+        ? { reservedCoexistenceCells: defaultReservedCoexistenceCells }
+        : {}),
+    });
+  }
+  const hazards = hazardResult.hazards;
 
   const keycardEnabledInSandbox =
     !sandboxConfig ||
@@ -644,7 +770,7 @@ export function generateMaze(options = {}) {
     cols,
     walkableCount: validation.reachableCount,
     reservedOtherCount: keycards.length + collectibles.items.length,
-    hazardSelection: null,
+    hazardSelection: hazardResult.selection,
     hidingSpotAllocation: baseHidingSpotAllocation,
   });
 
@@ -1182,6 +1308,32 @@ export function generateMaze(options = {}) {
       )
     : requiredKeys > 0;
 
+  const floorGrateCutouts = resolveFloorGrateCutouts(baseMaze, {
+    hazards,
+    decoys: hazardDecoysResult.decoys?.floorGrateDecoys || [],
+  });
+
+  const placementCoexistenceReport = auditHazardHidingCoexistence(
+    {
+      ...baseMaze,
+      hazards,
+      hidingSpots,
+      keycards,
+      collectibles,
+      enemies,
+      hazardSelection: hazardResult.selection,
+      hazardPlacementReport: hazardResult.report,
+      hidingSpotSelection: hidingResult.selection || hidingSpotSelection,
+      hidingSpotAllocation: hidingResult.allocation || hidingSpotAllocation,
+      hidingSpotPlacementReport: hidingResult.report,
+    },
+    {
+      capacityPlan: hazardHidingCapacityPlan,
+      hazardReport: hazardResult.report,
+      hidingReport: hidingResult.report,
+    }
+  );
+
   const sandboxValidationReport = sandboxConfig
     ? buildSandboxGenerationValidationReport({
         sandboxConfig,
@@ -1224,6 +1376,11 @@ export function generateMaze(options = {}) {
       hadShortfall: keycardResult.report.hadShortfall,
       isExitLockedByDefault,
     },
+    hazardsEnabled,
+    hazardBudget: levelConfig.hazardBudget,
+    hazardSelection: hazardResult.selection,
+    hazardPlacementReport: hazardResult.report,
+    floorGrateCutouts,
     collectiblePlacementReport,
     flareAmmoAllocation: flareAmmoResult.report.spawnPlan,
     flareAmmoPlacementReport: flareAmmoResult.report,
@@ -1238,6 +1395,7 @@ export function generateMaze(options = {}) {
     hidingSpotAllocation: hidingResult.allocation || hidingSpotAllocation,
     hidingSpotPlacementReport: hidingResult.report,
     hazardHidingCapacityPlan,
+    placementCoexistenceReport,
     floorHatchCutouts,
     hidingSpotMetadata: {
       category: 'hiding_spot',

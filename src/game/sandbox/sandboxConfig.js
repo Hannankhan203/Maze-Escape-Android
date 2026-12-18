@@ -23,37 +23,12 @@ import {
   HIDING_SPOT_TYPES,
 } from '../mechanics/hidingConfig';
 
-/**
- * Canonical Web facility hazard IDs preserved in the Android Sandbox catalog
- * so presets, JSON export/import schema v1, and capability-gated UI entries
- * remain 1:1 compatible with the Web Sandbox reference even though lethal
- * hazard runtime spawning is not yet implemented on Android.
- */
-export const HAZARD_TYPES = Object.freeze({
-  CEILING_COLLAPSE: 'ceiling_collapse',
-  ROTTEN_FURNITURE_COLLAPSE: 'rotten_furniture_collapse',
-  FALLING_PIPES_FIXTURES: 'falling_pipes_fixtures',
-  STEAM_PIPE_BURST: 'steam_pipe_burst',
-  EXPOSED_ELECTRICAL_WIRING: 'exposed_electrical_wiring',
-  COLLAPSING_FLOOR_GRATE: 'collapsing_floor_grate',
-  WALL_COLLAPSE: 'wall_collapse',
-  FALLING_WATER_TANK: 'falling_water_tank',
-  FALLING_SUSPENDED_MACHINERY: 'falling_suspended_machinery',
-  VENTILATION_DUCT_COLLAPSE: 'ventilation_duct_collapse',
-});
+import {
+  HAZARD_TYPES,
+  STANDARD_HAZARD_TYPES,
+} from '../generation/hazardTypes';
 
-export const STANDARD_HAZARD_TYPES = Object.freeze([
-  HAZARD_TYPES.CEILING_COLLAPSE,
-  HAZARD_TYPES.ROTTEN_FURNITURE_COLLAPSE,
-  HAZARD_TYPES.FALLING_PIPES_FIXTURES,
-  HAZARD_TYPES.STEAM_PIPE_BURST,
-  HAZARD_TYPES.EXPOSED_ELECTRICAL_WIRING,
-  HAZARD_TYPES.COLLAPSING_FLOOR_GRATE,
-  HAZARD_TYPES.WALL_COLLAPSE,
-  HAZARD_TYPES.FALLING_WATER_TANK,
-  HAZARD_TYPES.FALLING_SUSPENDED_MACHINERY,
-  HAZARD_TYPES.VENTILATION_DUCT_COLLAPSE,
-]);
+export { HAZARD_TYPES, STANDARD_HAZARD_TYPES };
 
 export const SANDBOX_CONFIG_VERSION = 1;
 export const SANDBOX_STORAGE_KEY = 'the-abyss:dev-sandbox:v1';

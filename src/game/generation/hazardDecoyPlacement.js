@@ -31,6 +31,7 @@
 
 import { createRng, shuffleWithRng } from '../../utils/rng';
 import { CELL_SIZE } from '../world/worldCoords';
+import { HAZARD_TYPES } from './hazardTypes';
 import { CELL_TYPES } from './mazeConfig';
 import { exploreReachableCells } from './pathfinder';
 import { sortCandidatesByPreference } from './placementPreferences';
@@ -249,20 +250,32 @@ export function collectDecoyExclusions(
     : Array.isArray(maze?.hazards)
       ? maze.hazards
       : [];
+  const activeFloorGrateCells = [];
   for (let i = 0; i < resolvedHazards.length; i += 1) {
     const h = resolvedHazards[i];
     if (!h || !Number.isInteger(h.row) || !Number.isInteger(h.col)) continue;
     blockedCells.add(`${h.row},${h.col}`);
+    for (let d = 0; d < WALL_MOUNT_DIRECTIONS.length; d += 1) {
+      blockedWallFaces.add(`${h.row},${h.col}:${WALL_MOUNT_DIRECTIONS[d].side}`);
+    }
     if (h.wallSide) {
       blockedWallFaces.add(`${h.row},${h.col}:${h.wallSide}`);
+    }
+    if (h.oppositeWallSide) {
+      blockedWallFaces.add(`${h.row},${h.col}:${h.oppositeWallSide}`);
+    }
+    if (h.type === HAZARD_TYPES.COLLAPSING_FLOOR_GRATE) {
+      activeFloorGrateCells.push({ row: h.row, col: h.col });
     }
   }
 
   const resolvedCollectibles = Array.isArray(collectibles)
     ? collectibles
-    : Array.isArray(maze?.collectibles?.items)
-      ? maze.collectibles.items
-      : [];
+    : Array.isArray(collectibles?.items)
+      ? collectibles.items
+      : Array.isArray(maze?.collectibles?.items)
+        ? maze.collectibles.items
+        : [];
   for (let i = 0; i < resolvedCollectibles.length; i += 1) {
     const item = resolvedCollectibles[i];
     if (item && Number.isInteger(item.row) && Number.isInteger(item.col)) {
@@ -345,7 +358,7 @@ export function collectDecoyExclusions(
     }
   }
 
-  return { blockedCells, blockedWallFaces };
+  return { blockedCells, blockedWallFaces, activeFloorGrateCells };
 }
 
 function collectWalkableCandidates(
@@ -480,7 +493,7 @@ export function placeFloorGrateDecoys(maze, options = {}) {
     return [];
   }
 
-  const { blockedCells } = collectDecoyExclusions(maze, {
+  const { blockedCells, activeFloorGrateCells } = collectDecoyExclusions(maze, {
     ...options,
     excludePropCells: true,
   });
@@ -499,7 +512,7 @@ export function placeFloorGrateDecoys(maze, options = {}) {
     divisor: 32,
   });
 
-  const placedCells = [];
+  const placedCells = [...activeFloorGrateCells];
   const decoys = [];
   for (let i = 0; i < shuffled.length && decoys.length < targetCount; i += 1) {
     const cand = shuffled[i];
