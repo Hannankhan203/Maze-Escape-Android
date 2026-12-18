@@ -1,6 +1,10 @@
 import * as THREE from 'three';
 import {
   FALLING_PIPES_CONSTANTS,
+  FLOOR_GRATE_CONSTANTS,
+  SUSPENDED_MACHINERY_CONSTANTS,
+  VENTILATION_DUCT_CONSTANTS,
+  WATER_TANK_CONSTANTS,
   resolveCeilingCollapseMount,
   resolveElectricalMount,
   resolveFallingPipesMount,
@@ -12,8 +16,12 @@ import {
   resolveWallCollapseMount,
   resolveWaterTankMount,
 } from '../../generation/hazardPlacement';
-import { HAZARD_TYPES, isValidHazardType } from '../../generation/hazardTypes';
-import { gridToWorld } from '../../world/worldCoords';
+import {
+  HAZARD_TYPES,
+  WALL_COLLAPSE_CONSTANTS,
+  isValidHazardType,
+} from '../../generation/hazardTypes';
+import { CELL_SIZE, gridToWorld } from '../../world/worldCoords';
 import { MAZE_CEILING_CONFIG } from '../buildMazeCeiling';
 import { DEFAULT_RENDER_QUALITY_PRESET, normalizeQualityPreset } from '../renderConfig';
 import { disposeMaterialWithTierPeer, isSharedResource } from '../sharedResources';
@@ -30,6 +38,7 @@ import {
 import {
   FALLING_PIPES_HANDLING_LIMITS,
   ROTTEN_FURNITURE_HANDLING_LIMITS,
+  computeBoxOrientedExtents,
   computeFallingPipesPose,
   computeMinGroundedCenterY,
   computeRottenFurniturePose,
@@ -310,6 +319,14 @@ function isParticleBufferAllowed(group, rootData) {
 }
 
 const _furnitureShelfPtScratch = { x: 0, y: 0, z: 0 };
+const _slabEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+const _slabRotMat = new THREE.Matrix4();
+const _ductTargetEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+const _ductTargetQuat = new THREE.Quaternion();
+const _ductPivotInvEuler = new THREE.Euler(0, 0, 0, 'XYZ');
+const _ductPivotInvQuat = new THREE.Quaternion();
+const _ductLocalQuat = new THREE.Quaternion();
+const _ductLocalEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
 /**
  * Updates the runtime visual state (`dormant`, `warning`, `active`, `disabled`/`collapsed`)
@@ -1589,9 +1606,2584 @@ export function updateHazardVisualState(hazardRoot, state = 'dormant', progress 
       break;
     }
 
+    case HAZARD_TYPES.COLLAPSING_FLOOR_GRATE: {
+      const {
+        grateRestY = FLOOR_GRATE_CONSTANTS.grateRestY ?? 0.009,
+        leftLeafGroup,
+        rightLeafGroup,
+        bolts,
+        boltRestPositions,
+        brokenStubsGroup,
+        warningFragGroup,
+        warningFragments,
+        warningFragConfigs,
+        debrisGroup,
+        debrisMeshes,
+        debrisConfigs,
+        dustGroup,
+        dustMeshes,
+        dustConfigs,
+        dustMat,
+        securedCoverGroup,
+      } = data;
+      if (!leftLeafGroup || !rightLeafGroup) return;
+
+      const warnFragsAllowed = isParticleBufferAllowed(warningFragGroup, data);
+      const dustAllowed = isParticleBufferAllowed(dustGroup, data);
+
+      if (data.isAftermathCleared) {
+        if (data._visualStateKey === 'secured') break;
+        leftLeafGroup.rotation.z = -1.28;
+        rightLeafGroup.rotation.z = 1.24;
+        leftLeafGroup.position.y = grateRestY - 0.139;
+        rightLeafGroup.position.y = grateRestY - 0.131;
+
+        if (securedCoverGroup) {
+          securedCoverGroup.visible = true;
+          securedCoverGroup.position.set(0, 0, 0);
+          securedCoverGroup.rotation.set(0, 0, 0);
+          for (let i = 1; i < securedCoverGroup.children.length; i += 1) {
+            const bChild = securedCoverGroup.children[i];
+            if (bChild?.position) bChild.position.y = 0.025;
+          }
+        }
+        if (brokenStubsGroup) brokenStubsGroup.visible = false;
+        if (warningFragGroup) warningFragGroup.visible = false;
+        if (dustGroup) dustGroup.visible = false;
+        if (dustMat) dustMat.opacity = 0;
+        if (debrisGroup) debrisGroup.visible = false;
+        if (bolts && boltRestPositions) {
+          for (let i = 0; i < bolts.length; i += 1) {
+            const bp = boltRestPositions[i];
+            bolts[i].visible = !bp.inPit;
+          }
+        }
+        data._visualStateKey = 'secured';
+        break;
+      }
+
+      if (securedCoverGroup && !(data.grateSecureProgress > 0)) {
+        securedCoverGroup.visible = false;
+      }
+
+      if (state === 'disabled' || state === 'collapsed' || data.isPermanentlyCollapsed) {
+        if (data._visualStateKey === 'disabled') break;
+        leftLeafGroup.rotation.z = -1.28;
+        rightLeafGroup.rotation.z = 1.24;
+        leftLeafGroup.position.y = grateRestY - 0.139;
+        rightLeafGroup.position.y = grateRestY - 0.131;
+
+        if (brokenStubsGroup) brokenStubsGroup.visible = true;
+        if (warningFragGroup) warningFragGroup.visible = false;
+        if (dustGroup) dustGroup.visible = false;
+        if (dustMat) dustMat.opacity = 0;
+
+        if (debrisGroup && debrisMeshes && debrisConfigs) {
+          debrisGroup.visible = true;
+          for (let i = 0; i < debrisMeshes.length; i += 1) {
+            const cfg = debrisConfigs[i];
+            const shard = debrisMeshes[i];
+            shard.position.set(cfg.endX, cfg.endY, cfg.endZ);
+            shard.rotation.set(0.12, cfg.rotY, 0.08);
+          }
+        }
+        if (bolts && boltRestPositions) {
+          for (let i = 0; i < bolts.length; i += 1) {
+            const bp = boltRestPositions[i];
+            const bolt = bolts[i];
+            bolt.visible = true;
+            bolt.position.set(bp.sx, bp.sy, bp.sz);
+            bolt.rotation.z = i % 2 === 0 ? 1.35 : -1.25;
+          }
+        }
+        data._visualStateKey = 'disabled';
+        break;
+      }
+
+      if (state === 'active') {
+        const gravL = Math.min(1, clamped / 0.74);
+        const gravR = Math.min(1, clamped / 0.78);
+        const settleT = clamped > 0.74 ? (clamped - 0.74) / 0.26 : 0;
+        const bounce = settleT > 0 ? Math.sin(settleT * Math.PI) * (1 - settleT) * 0.05 : 0;
+        const easeL = gravL * gravL - bounce;
+        const easeR = gravR * gravR - bounce * 0.85;
+
+        leftLeafGroup.rotation.z = -0.156 - easeL * 1.124;
+        rightLeafGroup.rotation.z = 0.156 + easeR * 1.084;
+        leftLeafGroup.position.y = grateRestY - 0.012 - Math.min(1, gravL * gravL) * 0.127;
+        rightLeafGroup.position.y = grateRestY - 0.012 - Math.min(1, gravR * gravR) * 0.119;
+
+        if (brokenStubsGroup) brokenStubsGroup.visible = true;
+        if (warningFragGroup) warningFragGroup.visible = false;
+
+        if (bolts && boltRestPositions) {
+          for (let i = 0; i < bolts.length; i += 1) {
+            const bp = boltRestPositions[i];
+            const bolt = bolts[i];
+            bolt.visible = true;
+            const warnTopY = bp.y + 0.018;
+            const fallY = warnTopY + (bp.sy - warnTopY) * (clamped * clamped);
+            const jump = bp.inPit ? 0 : Math.sin(clamped * Math.PI) * 0.09;
+            bolt.position.set(
+              bp.x + (bp.sx - bp.x) * clamped,
+              fallY + jump,
+              bp.z + (bp.sz - bp.z) * clamped
+            );
+            bolt.rotation.z = (i % 2 === 0 ? 1.35 : -1.25) * clamped;
+          }
+        }
+
+        if (debrisGroup && debrisMeshes && debrisConfigs) {
+          debrisGroup.visible = true;
+          for (let i = 0; i < debrisMeshes.length; i += 1) {
+            const cfg = debrisConfigs[i];
+            const shard = debrisMeshes[i];
+            const gravShard = clamped * clamped;
+            const py = cfg.inPit
+              ? 0.012 + (cfg.endY - 0.012) * gravShard
+              : 0.014 + Math.sin(clamped * Math.PI) * cfg.arcH;
+            shard.position.set(
+              cfg.startX + (cfg.endX - cfg.startX) * clamped,
+              py,
+              cfg.startZ + (cfg.endZ - cfg.startZ) * clamped
+            );
+            shard.rotation.set(clamped * 2.4, cfg.rotY, clamped * 1.8);
+          }
+        }
+
+        if (dustGroup && dustMeshes && dustConfigs && dustMat) {
+          dustGroup.visible = dustAllowed;
+          dustMat.opacity = dustAllowed ? Math.max(0, Math.sin(clamped * Math.PI) * 0.36) : 0;
+          if (dustGroup.visible) {
+            for (let i = 0; i < dustMeshes.length; i += 1) {
+              const cfg = dustConfigs[i];
+              const puff = dustMeshes[i];
+              puff.position.set(
+                cfg.dx * (0.2 + clamped * 0.8),
+                0.04 + cfg.riseY * clamped,
+                cfg.dz * (0.2 + clamped * 0.8)
+              );
+              puff.scale.setScalar(cfg.baseScale * (0.55 + clamped * 1.05));
+            }
+          }
+        }
+
+        data._visualStateKey = 'active';
+        break;
+      }
+
+      if (state === 'warning') {
+        const vib = Math.sin(clamped * Math.PI * 26) * (0.004 + clamped * 0.01) * clamped;
+        const bend = clamped * clamped * 0.156;
+
+        leftLeafGroup.rotation.z = -bend + vib;
+        rightLeafGroup.rotation.z = bend - vib;
+        leftLeafGroup.position.y = grateRestY - clamped * 0.012;
+        rightLeafGroup.position.y = grateRestY - clamped * 0.012;
+
+        if (brokenStubsGroup) brokenStubsGroup.visible = false;
+        if (debrisGroup) debrisGroup.visible = false;
+        if (dustGroup) dustGroup.visible = false;
+        if (dustMat) dustMat.opacity = 0;
+
+        if (bolts && boltRestPositions) {
+          for (let i = 0; i < bolts.length; i += 1) {
+            const bp = boltRestPositions[i];
+            const bolt = bolts[i];
+            bolt.visible = true;
+            const rattle = Math.abs(Math.sin(clamped * Math.PI * (20 + i * 5))) * 0.009 * clamped;
+            bolt.position.set(bp.x, bp.y + clamped * 0.018 + rattle, bp.z);
+            bolt.rotation.z =
+              Math.sin(clamped * Math.PI * 18 + i) * 0.16 * Math.sin(clamped * Math.PI);
+          }
+        }
+
+        if (warningFragGroup && warningFragments && warningFragConfigs) {
+          warningFragGroup.visible = warnFragsAllowed;
+          if (warningFragGroup.visible) {
+            for (let i = 0; i < warningFragments.length; i += 1) {
+              const cfg = warningFragConfigs[i];
+              const chip = warningFragments[i];
+              const t = (clamped * cfg.speed + cfg.phase) % 1;
+              chip.visible = t < 0.96;
+              chip.position.set(
+                cfg.x + Math.sin(t * Math.PI * 2 + i) * 0.025,
+                0.012 - t * t * 0.63,
+                cfg.z
+              );
+              chip.rotation.set(t * 3.1, i * 0.8, t * 2.4);
+            }
+          }
+        }
+
+        data._visualStateKey = 'warning';
+        break;
+      }
+
+      if (data._visualStateKey === 'dormant') break;
+
+      leftLeafGroup.rotation.z = 0;
+      rightLeafGroup.rotation.z = 0;
+      leftLeafGroup.position.y = grateRestY;
+      rightLeafGroup.position.y = grateRestY;
+
+      if (brokenStubsGroup) brokenStubsGroup.visible = false;
+      if (warningFragGroup) warningFragGroup.visible = false;
+      if (debrisGroup) debrisGroup.visible = false;
+      if (dustGroup) dustGroup.visible = false;
+      if (dustMat) dustMat.opacity = 0;
+
+      if (bolts && boltRestPositions) {
+        for (let i = 0; i < bolts.length; i += 1) {
+          const bp = boltRestPositions[i];
+          const bolt = bolts[i];
+          bolt.visible = true;
+          bolt.position.set(bp.x, bp.y, bp.z);
+          bolt.rotation.set(0, 0, 0);
+        }
+      }
+
+      data._visualStateKey = 'dormant';
+      break;
+    }
+
+    case HAZARD_TYPES.WALL_COLLAPSE: {
+      const {
+        wallZ = -CELL_SIZE * 0.5,
+        slabHalfX = 0.47,
+        slabHalfY = 0.52,
+        slabHalfZ = 0.022,
+        crackBaseZ = -CELL_SIZE * 0.5 + 0.044,
+        cavityMesh,
+        rebarGroup,
+        slabMeshes,
+        slabConfigs,
+        crackGroup,
+        warningGroup,
+        warningChunks,
+        warningChunkConfigs,
+        wallRubbleGroup,
+        wallRubbleMeshes,
+        wallRubbleConfigs,
+        wallDustGroup,
+        wallDustMeshes,
+        wallDustConfigs,
+        dustMat,
+      } = data;
+      if (!slabMeshes || !slabConfigs) return;
+
+      const warnChipsAllowed = isParticleBufferAllowed(warningGroup, data);
+      const wallDustAllowed = isParticleBufferAllowed(wallDustGroup, data);
+
+      if (state === 'disabled' || state === 'collapsed' || data.isPermanentlyCollapsed) {
+        const cleared = Boolean(data.isAftermathCleared);
+        const partialClear =
+          !cleared && Number.isFinite(data.wallClearProgress)
+            ? Math.max(0, Math.min(1, data.wallClearProgress))
+            : 0;
+        if (partialClear > 1e-4) {
+          updateWallCollapseClearVisuals(hazardRoot, partialClear);
+          break;
+        }
+        const targetKey = cleared ? 'cleared' : 'disabled';
+        if (data._visualStateKey === targetKey) break;
+
+        if (cavityMesh) cavityMesh.visible = true;
+        if (rebarGroup) rebarGroup.visible = true;
+
+        for (let i = 0; i < slabMeshes.length; i += 1) {
+          const sc = slabConfigs[i];
+          const slab = slabMeshes[i];
+          if (cleared) {
+            slab.position.set(sc.clearedX, sc.clearedY, sc.clearedZ);
+            slab.rotation.set(sc.clearedRx, sc.clearedRy, sc.clearedRz);
+          } else {
+            slab.position.set(sc.endX, sc.endY, sc.endZ);
+            slab.rotation.set(sc.endRx, sc.endRy, sc.endRz);
+          }
+        }
+        if (crackGroup) crackGroup.visible = false;
+        if (warningGroup) warningGroup.visible = false;
+        if (wallDustGroup) wallDustGroup.visible = false;
+        if (dustMat) dustMat.opacity = 0;
+
+        if (wallRubbleGroup && wallRubbleMeshes && wallRubbleConfigs) {
+          wallRubbleGroup.visible = true;
+          for (let i = 0; i < wallRubbleMeshes.length; i += 1) {
+            const rc = wallRubbleConfigs[i];
+            const block = wallRubbleMeshes[i];
+            block.scale.set(rc.scaleX, rc.scaleY, rc.scaleZ);
+            if (cleared) {
+              block.position.set(rc.clearedX, rc.clearedY, rc.clearedZ);
+              block.rotation.set(rc.clearedRx, rc.clearedRy, rc.clearedRz);
+            } else {
+              block.position.set(rc.endX, rc.endY, rc.endZ);
+              block.rotation.set(rc.endRx, rc.endRy, rc.endRz);
+            }
+          }
+        }
+        data._visualStateKey = targetKey;
+        break;
+      }
+
+      if (state === 'active') {
+        if (cavityMesh) cavityMesh.visible = true;
+        if (rebarGroup) rebarGroup.visible = true;
+
+        for (let i = 0; i < slabMeshes.length; i += 1) {
+          const sc = slabConfigs[i];
+          const slab = slabMeshes[i];
+          const u =
+            clamped <= sc.detachDelay
+              ? 0
+              : Math.min(1, (clamped - sc.detachDelay) / Math.max(1e-4, 1 - sc.detachDelay));
+
+          let rawX;
+          let rawY;
+          let rawZ;
+          let rx;
+          let ry;
+          let rz;
+
+          if (u <= sc.tImpact) {
+            const tau = u / Math.max(1e-4, sc.tImpact);
+            const tauSq = tau * tau;
+            const gravEase = 0.18 * tau + 0.82 * tauSq;
+            rawX = sc.restX + (sc.impactX - sc.restX) * tau;
+            rawY = sc.warnEndY - (sc.warnEndY - sc.endY) * gravEase;
+            rawZ = sc.warnEndZ + (sc.impactZ - sc.warnEndZ) * tau;
+            rx = sc.warnRx + (sc.endRx - sc.warnRx) * tau;
+            ry = sc.endRy * tau;
+            rz = sc.endRz * tau;
+          } else if (u <= sc.tSettle) {
+            const bt = (u - sc.tImpact) / Math.max(1e-4, sc.tSettle - sc.tImpact);
+            const bounce = Math.sin(bt * Math.PI) * sc.bounceH;
+            rawX = sc.impactX + (sc.endX - sc.impactX) * bt;
+            rawY = sc.endY + bounce;
+            rawZ = sc.impactZ + (sc.endZ - sc.impactZ) * bt;
+            rx = sc.endRx - Math.sin(bt * Math.PI) * 0.05;
+            ry = sc.endRy;
+            rz = sc.endRz;
+          } else {
+            rawX = sc.endX;
+            rawY = sc.endY;
+            rawZ = sc.endZ;
+            rx = sc.endRx;
+            ry = sc.endRy;
+            rz = sc.endRz;
+          }
+
+          const ext = computeBoxOrientedExtents(slabHalfX, slabHalfY, slabHalfZ, rx, ry, rz);
+          slab.position.set(
+            rawX,
+            Math.max(ext.extentY + 0.002, rawY),
+            Math.max(wallZ + ext.extentZ, rawZ)
+          );
+          slab.rotation.set(rx, ry, rz);
+        }
+
+        if (crackGroup) crackGroup.visible = false;
+
+        if (warningGroup && warningChunks && warningChunkConfigs) {
+          const chipFade = Math.max(0, 1 - clamped / 0.35);
+          if (warnChipsAllowed && chipFade > 0.01) {
+            warningGroup.visible = true;
+            for (let i = 0; i < warningChunks.length; i += 1) {
+              const wc = warningChunkConfigs[i];
+              const chip = warningChunks[i];
+              const sx = wc.sx * chipFade;
+              const sy = wc.sy * chipFade;
+              const sz = wc.sz * chipFade;
+              const chipExt = computeBoxOrientedExtents(
+                sx * 0.5,
+                sy * 0.5,
+                sz * 0.5,
+                3.1,
+                i * 0.7,
+                2.4
+              );
+              chip.scale.set(sx, sy, sz);
+              chip.position.set(
+                wc.endX + Math.sin(Math.PI) * 0.025,
+                chipExt.extentY + 0.002,
+                Math.max(wallZ + chipExt.extentZ + 0.002, wc.endZ)
+              );
+              chip.rotation.set(3.1, i * 0.7, 2.4);
+            }
+          } else {
+            warningGroup.visible = false;
+          }
+        }
+
+        if (wallRubbleGroup && wallRubbleMeshes && wallRubbleConfigs) {
+          wallRubbleGroup.visible = true;
+          const emergeScale = Math.min(1, 0.25 + (clamped / 0.14) * 0.75);
+          for (let i = 0; i < wallRubbleMeshes.length; i += 1) {
+            const rc = wallRubbleConfigs[i];
+            const block = wallRubbleMeshes[i];
+            const sMul = emergeScale;
+            block.scale.set(rc.scaleX * sMul, rc.scaleY * sMul, rc.scaleZ * sMul);
+            const arcY = Math.sin(clamped * Math.PI) * rc.arcH;
+            const ease = clamped * clamped;
+            const rx = rc.endRx * (0.2 + 0.8 * clamped) + Math.sin(clamped * Math.PI) * 1.4;
+            const ry = rc.endRy * clamped;
+            const rz = rc.endRz * clamped + Math.sin(clamped * Math.PI) * 0.85;
+            const rubExt = computeBoxOrientedExtents(
+              rc.scaleX * sMul * 0.5,
+              rc.scaleY * sMul * 0.5,
+              rc.scaleZ * sMul * 0.5,
+              rx,
+              ry,
+              rz
+            );
+            const rawY = rc.startY + (rc.endY - rc.startY) * ease + arcY;
+            const rawZ = rc.startZ + (rc.endZ - rc.startZ) * clamped;
+            block.position.set(
+              rc.startX + (rc.endX - rc.startX) * clamped,
+              Math.max(rubExt.extentY + 0.002, rawY),
+              Math.max(wallZ + rubExt.extentZ + 0.004, rawZ)
+            );
+            block.rotation.set(rx, ry, rz);
+          }
+        }
+
+        if (wallDustGroup && wallDustMeshes && wallDustConfigs && dustMat) {
+          wallDustGroup.visible = wallDustAllowed;
+          dustMat.opacity = wallDustAllowed
+            ? Math.max(0, (0.22 + Math.sin(clamped * Math.PI) * 0.36) * (1 - clamped * clamped))
+            : 0;
+          if (wallDustGroup.visible) {
+            for (let i = 0; i < wallDustMeshes.length; i += 1) {
+              const dc = wallDustConfigs[i];
+              const puff = wallDustMeshes[i];
+              puff.position.set(
+                dc.x * (0.82 + clamped * 0.38),
+                dc.warnEndY + dc.riseY * clamped,
+                wallZ + 0.22 + dc.reachZ * clamped
+              );
+              puff.scale.setScalar(dc.baseScale * (0.65 + clamped * 1.15));
+            }
+          }
+        }
+
+        data._visualStateKey = 'active';
+        break;
+      }
+
+      if (state === 'warning') {
+        const tremor = Math.sin(Math.PI * clamped);
+        const lean = Math.pow(clamped, 1.35);
+        const vibAmp = 0.018 * tremor;
+
+        if (cavityMesh) cavityMesh.visible = clamped > 0.16;
+        if (rebarGroup) rebarGroup.visible = clamped > 0.4;
+
+        let bulgeSum = 0;
+        for (let i = 0; i < slabMeshes.length; i += 1) {
+          const sc = slabConfigs[i];
+          const slab = slabMeshes[i];
+          const vibX = Math.sin(clamped * Math.PI * (26 + i * 5)) * vibAmp;
+          const vibY = Math.cos(clamped * Math.PI * (22 + i * 4)) * (vibAmp * 0.65);
+          const rx = sc.warnRx * lean;
+          const ry = 0;
+          const rz = vibX * 0.85;
+          const bulge = sc.bulgeZ * lean;
+          bulgeSum += bulge;
+          const ext = computeBoxOrientedExtents(slabHalfX, slabHalfY, slabHalfZ, rx, ry, rz);
+          const rawY = sc.restY - sc.warnDropY * lean + vibY;
+          const rawZ = sc.restZ + bulge;
+          slab.position.set(
+            sc.restX + vibX,
+            Math.max(ext.extentY + 0.002, rawY),
+            Math.max(wallZ + ext.extentZ, rawZ)
+          );
+          slab.rotation.set(rx, ry, rz);
+        }
+
+        if (crackGroup) {
+          crackGroup.visible = true;
+          const crackScale = 0.95 + clamped * 0.27;
+          crackGroup.scale.set(crackScale, crackScale, 1);
+          crackGroup.position.y = 1.22 - clamped * 0.014;
+          crackGroup.position.z = crackBaseZ + bulgeSum / slabMeshes.length;
+        }
+
+        if (warningGroup && warningChunks && warningChunkConfigs) {
+          warningGroup.visible = warnChipsAllowed;
+          if (warningGroup.visible) {
+            for (let i = 0; i < warningChunks.length; i += 1) {
+              const wc = warningChunkConfigs[i];
+              const chip = warningChunks[i];
+              chip.scale.set(wc.sx, wc.sy, wc.sz);
+              const localT =
+                clamped <= wc.startFrac
+                  ? 0
+                  : Math.min(1, (clamped - wc.startFrac) / Math.max(1e-4, wc.endFrac - wc.startFrac));
+              const fallEase = localT * localT;
+              const chipRx = localT * 3.1;
+              const chipRy = i * 0.7;
+              const chipRz = localT * 2.4;
+              const chipExt = computeBoxOrientedExtents(
+                wc.sx * 0.5,
+                wc.sy * 0.5,
+                wc.sz * 0.5,
+                chipRx,
+                chipRy,
+                chipRz
+              );
+              const floorRestY = chipExt.extentY + 0.002;
+              const chipY = Math.max(
+                floorRestY,
+                wc.startY * (1 - fallEase) + floorRestY * fallEase
+              );
+              const chipZ = Math.max(
+                wallZ + chipExt.extentZ + 0.002,
+                wc.z + (wc.endZ - wc.z) * localT
+              );
+              chip.position.set(
+                wc.x + (wc.endX - wc.x) * localT + Math.sin(localT * Math.PI) * 0.025,
+                chipY,
+                chipZ
+              );
+              chip.rotation.set(chipRx, chipRy, chipRz);
+            }
+          }
+        }
+
+        if (wallRubbleGroup) wallRubbleGroup.visible = false;
+
+        if (wallDustGroup && wallDustMeshes && wallDustConfigs && dustMat) {
+          wallDustGroup.visible = wallDustAllowed;
+          dustMat.opacity = wallDustAllowed
+            ? Math.min(0.22, Math.sin(clamped * Math.PI * 0.5) * 0.22)
+            : 0;
+          if (wallDustGroup.visible) {
+            for (let i = 0; i < wallDustMeshes.length; i += 1) {
+              const dc = wallDustConfigs[i];
+              const puff = wallDustMeshes[i];
+              puff.position.set(
+                dc.x * (0.72 + 0.1 * clamped),
+                dc.startY + (dc.warnEndY - dc.startY) * clamped,
+                wallZ + 0.08 + clamped * 0.14
+              );
+              puff.scale.setScalar(dc.baseScale * (0.35 + clamped * 0.3));
+            }
+          }
+        }
+
+        data._visualStateKey = 'warning';
+        break;
+      }
+
+      if (data._visualStateKey === 'dormant') break;
+      if (cavityMesh) cavityMesh.visible = false;
+      if (rebarGroup) rebarGroup.visible = false;
+      for (let i = 0; i < slabMeshes.length; i += 1) {
+        const sc = slabConfigs[i];
+        const slab = slabMeshes[i];
+        slab.position.set(sc.restX, sc.restY, sc.restZ);
+        slab.rotation.set(0, 0, 0);
+      }
+      if (crackGroup) {
+        crackGroup.visible = true;
+        crackGroup.scale.set(0.95, 0.95, 1);
+        crackGroup.position.set(0, 1.22, crackBaseZ);
+      }
+      if (warningGroup) warningGroup.visible = false;
+      if (wallRubbleGroup) wallRubbleGroup.visible = false;
+      if (wallDustGroup) wallDustGroup.visible = false;
+      if (dustMat) dustMat.opacity = 0;
+
+      data._visualStateKey = 'dormant';
+      break;
+    }
+
+    case HAZARD_TYPES.FALLING_WATER_TANK: {
+      const {
+        tankRestY = WATER_TANK_CONSTANTS.tankRestY,
+        tankFallenY = WATER_TANK_CONSTANTS.tankFallenY,
+        strapRestY = 2.74,
+        sideSign = 1,
+        surgeLength = 2.55,
+        surgeHalfWidth = 1.05,
+        brokenStraps,
+        pipeStubMesh,
+        tankGroup,
+        seamMesh,
+        leakGroup,
+        leakDrops,
+        leakDropConfigs,
+        leakStreams,
+        tankDebrisGroup,
+        tankDebrisMeshes,
+        tankDebrisConfigs,
+        tankDustGroup,
+        tankDustMeshes,
+        tankDustConfigs,
+        tankDustMat,
+        surgeGroup,
+        surgeSheetMesh,
+        crestMesh,
+        sprayMeshes,
+        sprayConfigs,
+        puddleMesh,
+        leakMat,
+        surgeMat,
+        puddleMat,
+      } = data;
+      if (!tankGroup) return;
+
+      const leakAllowed = isParticleBufferAllowed(leakGroup, data);
+      const surgeAllowed = isParticleBufferAllowed(surgeGroup, data);
+      const dustAllowed = isParticleBufferAllowed(tankDustGroup, data);
+
+      const sSign = sideSign >= 0 ? 1 : -1;
+      const impactProg = WATER_TANK_CONSTANTS.impactProgress;
+      const settleEndProg = 0.48;
+      const impactX = sSign * 0.52;
+      const impactZ = -0.24;
+      const impactRy = sSign * 1.18;
+      const fallenX = sSign * WATER_TANK_CONSTANTS.fallenLocalX;
+      const fallenZ = WATER_TANK_CONSTANTS.fallenLocalZ;
+      const fallenRy = sSign * 1.48;
+
+      const warnEndY = tankRestY - 0.055;
+      const warnEndZ = 0.02;
+      const warnEndRotX = 0.045;
+      const warnEndRotZ = -sSign * 0.06;
+      const warnEndStrapY = strapRestY - 0.035;
+
+      const puddleCenterZ = Math.min(0.95, (surgeLength - 0.65) * 0.5);
+      const puddleScaleX = Math.min(0.96, surgeHalfWidth * 0.9);
+      const puddleScaleY = (surgeLength + 0.62) * 0.48;
+      const puddleCenterX = Math.max(-0.55, Math.min(0.55, fallenX * 0.26));
+
+      if (state === 'disabled' || state === 'collapsed' || data.isPermanentlyCollapsed) {
+        const isCleared = Boolean(data.isAftermathCleared);
+        const clearP = isCleared
+          ? 1
+          : Math.max(0, Math.min(1, Number(data.waterTankClearProgress) || 0));
+        updateWaterTankClearVisuals(hazardRoot, clearP, data.waterTankApproachDir);
+        break;
+      }
+
+      if (state === 'active') {
+        if (clamped <= impactProg) {
+          const dropT = clamped / impactProg;
+          const grav = dropT * dropT;
+          const smooth = dropT * dropT * (3 - 2 * dropT);
+          const wobble = Math.sin(dropT * Math.PI) * (1 - 0.35 * dropT);
+          tankGroup.position.set(
+            impactX * smooth,
+            warnEndY + (tankFallenY - warnEndY) * grav,
+            warnEndZ + (impactZ - warnEndZ) * smooth
+          );
+          tankGroup.rotation.set(
+            warnEndRotX * (1 - smooth) + wobble * 0.14,
+            impactRy * smooth,
+            warnEndRotZ * (1 - smooth) - sSign * wobble * 0.12
+          );
+        } else if (clamped <= settleEndProg) {
+          const settleT = (clamped - impactProg) / (settleEndProg - impactProg);
+          const settleEase = settleT * settleT * (3 - 2 * settleT);
+          const bounce = Math.sin(settleT * Math.PI) * (1 - settleT) * 0.048;
+          tankGroup.position.set(
+            impactX + (fallenX - impactX) * settleEase,
+            tankFallenY + bounce,
+            impactZ + (fallenZ - impactZ) * settleEase
+          );
+          tankGroup.rotation.set(0, impactRy + (fallenRy - impactRy) * settleEase, 0);
+        } else {
+          tankGroup.position.set(fallenX, tankFallenY, fallenZ);
+          tankGroup.rotation.set(0, fallenRy, 0);
+        }
+
+        const crackT = Math.min(1, clamped / impactProg);
+        if (seamMesh) {
+          seamMesh.scale.set(1 + 0.24 * crackT, 1 + 1.0 * crackT, 1 + 0.24 * crackT);
+        }
+
+        if (pipeStubMesh) {
+          const pipeT = Math.min(1, clamped / 0.22);
+          const pipeEase = pipeT * pipeT * (3 - 2 * pipeT);
+          pipeStubMesh.position.set(0.34, 2.88 - 0.075 * pipeEase, -0.06);
+          pipeStubMesh.rotation.set(0.24 * pipeEase, 0, -sSign * 0.32 * pipeEase);
+        }
+
+        if (brokenStraps) {
+          const rightSideIndex = sSign > 0 ? 1 : 0;
+          for (let i = 0; i < brokenStraps.length; i += 1) {
+            const strap = brokenStraps[i];
+            const delay = i === rightSideIndex ? 0 : 0.08;
+            const snapT = Math.max(0, Math.min(1, (clamped - delay) / 0.2));
+            const strapBaseRotZ = -sSign * 0.045;
+            const targetRotZ = i === 0 ? -0.58 : 0.64;
+            strap.position.y = warnEndStrapY + (strapRestY + 0.14 - warnEndStrapY) * snapT;
+            strap.rotation.z = strapBaseRotZ + (targetRotZ - strapBaseRotZ) * snapT;
+            strap.rotation.x = 0.3 * snapT;
+          }
+        }
+
+        if (tankDebrisGroup && tankDebrisMeshes && tankDebrisConfigs) {
+          tankDebrisGroup.visible = true;
+          const debT = Math.min(1, clamped / 0.42);
+          const debEase = debT * debT;
+          for (let i = 0; i < tankDebrisMeshes.length; i += 1) {
+            const dc = tankDebrisConfigs[i];
+            const frag = tankDebrisMeshes[i];
+            const arcY = Math.sin(debT * Math.PI) * dc.arcH;
+            frag.position.set(
+              dc.startX + (dc.endX - dc.startX) * debEase,
+              dc.startY + (0.025 - dc.startY) * debEase + arcY,
+              dc.startZ + (dc.endZ - dc.startZ) * debEase
+            );
+            frag.rotation.set(debT * 2.8, dc.rotY, debT * 2.1);
+          }
+        }
+
+        if (tankDustGroup && tankDustMeshes && tankDustConfigs && tankDustMat) {
+          const dustWinStart = 0.26;
+          const dustWinEnd = 0.68;
+          if (dustAllowed && clamped > dustWinStart && clamped < dustWinEnd) {
+            const dustT = (clamped - dustWinStart) / (dustWinEnd - dustWinStart);
+            const dustEase = 1 - Math.pow(1 - dustT, 2);
+            tankDustGroup.visible = true;
+            tankDustMat.opacity = Math.sin(dustT * Math.PI) * 0.55;
+            for (let i = 0; i < tankDustMeshes.length; i += 1) {
+              const dc = tankDustConfigs[i];
+              const flake = tankDustMeshes[i];
+              const rad = dc.impactRadius * dustEase;
+              flake.position.set(
+                Math.max(-1.65, Math.min(1.65, impactX + dc.impactDirX * rad)),
+                0.05 + Math.sin(dustT * Math.PI) * dc.impactLift,
+                Math.max(-1.75, Math.min(1.75, impactZ + dc.impactDirZ * rad))
+              );
+              flake.rotation.set(dustT * 1.6, i * 0.7 + dustT, dustT * 1.2);
+              const sc = dc.baseScale * (1.2 + dustEase * 1.5);
+              flake.scale.set(sc, sc * 0.72, sc);
+            }
+          } else {
+            tankDustGroup.visible = false;
+            tankDustMat.opacity = 0;
+          }
+        }
+
+        const dropFrac = Math.min(1, clamped / impactProg);
+        if (leakGroup) leakGroup.visible = leakAllowed && dropFrac < 0.72;
+        if (leakStreams) {
+          for (let i = 0; i < leakStreams.length; i += 1) leakStreams[i].visible = false;
+        }
+
+        const surgeStart = WATER_TANK_CONSTANTS.surgeStartProgress;
+        const surgeT =
+          clamped <= surgeStart
+            ? 0
+            : Math.min(1, (clamped - surgeStart) / (1 - surgeStart));
+        const reachEase = 1 - Math.pow(1 - surgeT, 2.4);
+        const currentFrontZ = 0.45 + reachEase * (surgeLength - 0.45);
+        const backZ = -0.62;
+        const spanZ = Math.max(0.28, currentFrontZ - backZ);
+        const spanX = Math.min(1.86, surgeHalfWidth * (1.28 + reachEase * 0.48));
+
+        if (surgeGroup && surgeSheetMesh && crestMesh && surgeMat) {
+          const isSurgeActive = surgeAllowed && surgeT > 0.005;
+          surgeGroup.visible = isSurgeActive;
+          const surgeOpacity = isSurgeActive ? Math.sin(surgeT * Math.PI) * 0.78 : 0;
+          surgeMat.opacity = Math.max(0, surgeOpacity);
+          surgeSheetMesh.position.set(
+            puddleCenterX * reachEase,
+            0.024,
+            (backZ + currentFrontZ) * 0.5
+          );
+          surgeSheetMesh.scale.set(spanX, spanZ, 1);
+
+          crestMesh.position.set(
+            puddleCenterX * reachEase,
+            0.08 + Math.sin(surgeT * Math.PI) * 0.085,
+            currentFrontZ - 0.08
+          );
+          crestMesh.scale.set(1, spanX * 0.9, 0.85 + Math.sin(surgeT * Math.PI) * 0.42);
+        }
+
+        if (sprayMeshes && sprayConfigs && leakMat) {
+          leakMat.opacity = !surgeAllowed
+            ? 0
+            : surgeT > 0.005
+              ? Math.sin(surgeT * Math.PI) * 0.72
+              : Math.max(0, 0.72 * (1 - dropFrac));
+          for (let i = 0; i < sprayMeshes.length; i += 1) {
+            const sc = sprayConfigs[i];
+            const sp = sprayMeshes[i];
+            const arcY = Math.sin(surgeT * Math.PI) * sc.arcH;
+            sp.position.set(
+              sc.startX + (sc.endX - sc.startX) * reachEase,
+              0.06 + arcY,
+              0.1 + sc.reachZ * reachEase
+            );
+            sp.scale.setScalar(sc.baseScale * (0.55 + Math.sin(surgeT * Math.PI) * 0.65));
+          }
+        }
+
+        if (puddleMesh && puddleMat) {
+          puddleMesh.visible = true;
+          const preT = Math.min(1, clamped / surgeStart);
+          const postT = surgeT > 0 ? reachEase : 0;
+          const preCenterZ = 0.12;
+          const postTargetZ = puddleCenterZ;
+          puddleMesh.position.set(
+            puddleCenterX * postT,
+            0.012,
+            preCenterZ + (postTargetZ - preCenterZ) * postT
+          );
+          const curSX = 0.58 + preT * 0.06 + (puddleScaleX - 0.64) * postT;
+          const curSY = 0.66 + preT * 0.08 + (puddleScaleY - 0.74) * postT;
+          puddleMesh.scale.set(curSX, curSY, 1);
+          puddleMat.opacity = 0.34 + preT * 0.06 + postT * 0.16;
+        }
+
+        data._visualStateKey = 'active';
+        break;
+      }
+
+      if (state === 'warning') {
+        const env = Math.sin(Math.PI * clamped);
+        const sagT = clamped * clamped * (3 - 2 * clamped);
+        const vibAmp = (0.008 + clamped * 0.022) * env;
+        const swayZ = Math.sin(clamped * Math.PI * 20) * (0.035 + clamped * 0.065) * env;
+        const swayX = Math.cos(clamped * Math.PI * 16) * (0.02 + clamped * 0.035) * env;
+
+        tankGroup.position.set(
+          Math.sin(clamped * Math.PI * 26) * vibAmp,
+          tankRestY + (warnEndY - tankRestY) * sagT + Math.cos(clamped * Math.PI * 22) * (vibAmp * 0.4),
+          warnEndZ * sagT + Math.cos(clamped * Math.PI * 18) * (vibAmp * 0.45)
+        );
+        tankGroup.rotation.set(
+          warnEndRotX * sagT + swayX,
+          0,
+          warnEndRotZ * sagT + swayZ
+        );
+        if (seamMesh) {
+          const strainPulse = 1 + 0.08 * env;
+          seamMesh.scale.set(strainPulse, strainPulse, 1);
+        }
+
+        if (pipeStubMesh) {
+          pipeStubMesh.position.set(
+            0.34 + Math.sin(clamped * Math.PI * 24) * 0.004 * env,
+            2.88,
+            -0.06
+          );
+          pipeStubMesh.rotation.set(0, 0, swayZ * 0.25);
+        }
+
+        if (brokenStraps) {
+          const rightSideIndex = sSign > 0 ? 1 : 0;
+          for (let i = 0; i < brokenStraps.length; i += 1) {
+            const strap = brokenStraps[i];
+            const extraJitter =
+              i === rightSideIndex ? Math.sin(clamped * Math.PI * 28) * 0.04 * env : 0;
+            strap.position.y = strapRestY + (warnEndStrapY - strapRestY) * sagT;
+            strap.rotation.z = -sSign * 0.045 * sagT + swayZ * 0.35 + extraJitter;
+            strap.rotation.x = 0;
+          }
+        }
+
+        if (tankDebrisGroup) tankDebrisGroup.visible = false;
+        if (surgeGroup) surgeGroup.visible = false;
+        if (surgeMat) surgeMat.opacity = 0;
+
+        if (tankDustGroup && tankDustMeshes && tankDustConfigs && tankDustMat) {
+          const showWarnDust = dustAllowed && env > 0.04;
+          tankDustGroup.visible = showWarnDust;
+          tankDustMat.opacity = showWarnDust ? env * 0.58 : 0;
+          if (showWarnDust) {
+            for (let i = 0; i < tankDustMeshes.length; i += 1) {
+              const dc = tankDustConfigs[i];
+              const flake = tankDustMeshes[i];
+              const t = (clamped * 2.1 + dc.phase) % 1;
+              const fallY = Math.max(0.03, dc.warnStartY * (1 - t * t));
+              flake.position.set(
+                dc.warnStartX + dc.warnDriftX * t,
+                fallY,
+                dc.warnStartZ + dc.warnDriftZ * t
+              );
+              flake.rotation.set(t * 4.2, i * 0.8 + t * 2.4, t * 3.1);
+              const sc = dc.baseScale * (0.45 + 0.55 * env);
+              flake.scale.set(sc, sc * 0.65, sc);
+            }
+          }
+        }
+
+        const baseDripOp = WATER_TANK_CONSTANTS.dormantDripOpacity;
+        if (leakGroup && leakDrops && leakDropConfigs && leakMat) {
+          leakGroup.visible = leakAllowed;
+          leakMat.opacity = leakAllowed ? baseDripOp + clamped * (0.86 - baseDripOp) : 0;
+          if (leakGroup.visible) {
+            for (let i = 0; i < leakDrops.length; i += 1) {
+              const cfg = leakDropConfigs[i];
+              const drop = leakDrops[i];
+              drop.visible = true;
+              const t = (clamped * (cfg.speed + clamped * 0.9) + cfg.phase) % 1;
+              const gravY = Math.max(0.025, cfg.startY * (1 - t * t));
+              const dropScale = Math.min(1, t * 5) * (0.85 + clamped * 0.25);
+              drop.position.set(cfg.x, gravY, cfg.z + t * 0.1);
+              drop.scale.set(dropScale, dropScale * (1.55 + clamped * 0.35), dropScale);
+            }
+          }
+        }
+        if (leakStreams) {
+          for (let i = 0; i < leakStreams.length; i += 1) {
+            const stream = leakStreams[i];
+            stream.visible = leakAllowed && clamped > 0.22;
+            const pulse = 0.75 + Math.abs(Math.sin(clamped * Math.PI * (14 + i * 5))) * 0.55;
+            stream.scale.set(pulse * (0.7 + clamped * 0.5), 2.04, pulse * (0.7 + clamped * 0.5));
+          }
+        }
+
+        if (puddleMesh && puddleMat) {
+          puddleMesh.visible = clamped > 0.005;
+          puddleMesh.position.set(0, 0.012, 0.12);
+          const sx = 0.14 + sagT * 0.44;
+          const sy = 0.16 + sagT * 0.5;
+          puddleMesh.scale.set(sx, sy, 1);
+          puddleMat.opacity = clamped * 0.34;
+        }
+
+        data._visualStateKey = 'warning';
+        break;
+      }
+
+      tankGroup.position.set(0, tankRestY, 0);
+      tankGroup.rotation.set(0, 0, 0);
+      if (seamMesh) seamMesh.scale.set(1, 1, 1);
+      if (pipeStubMesh) {
+        pipeStubMesh.position.set(0.34, 2.88, -0.06);
+        pipeStubMesh.rotation.set(0, 0, 0);
+      }
+
+      if (brokenStraps) {
+        for (let i = 0; i < brokenStraps.length; i += 1) {
+          const strap = brokenStraps[i];
+          strap.position.y = strapRestY;
+          strap.rotation.set(0, 0, 0);
+        }
+      }
+
+      if (tankDebrisGroup) tankDebrisGroup.visible = false;
+      if (tankDustGroup) tankDustGroup.visible = false;
+      if (tankDustMat) tankDustMat.opacity = 0;
+      if (surgeGroup) surgeGroup.visible = false;
+      if (surgeMat) surgeMat.opacity = 0;
+      if (puddleMesh) puddleMesh.visible = false;
+      if (puddleMat) puddleMat.opacity = 0;
+
+      if (leakGroup && leakDrops && leakDropConfigs && leakMat) {
+        leakGroup.visible = leakAllowed;
+        leakMat.opacity = leakAllowed ? WATER_TANK_CONSTANTS.dormantDripOpacity : 0;
+        if (leakGroup.visible) {
+          const p = Number.isFinite(progress) ? progress : 0;
+          const rawCycle = p % 1;
+          const cycle = rawCycle < 0 ? rawCycle + 1 : rawCycle;
+          const duty = WATER_TANK_CONSTANTS.dormantDripDuty || 0.58;
+          for (let i = 0; i < leakDrops.length; i += 1) {
+            const drop = leakDrops[i];
+            const cfg = leakDropConfigs[i];
+            if (i === 0 && cycle < duty) {
+              const u = cycle / duty;
+              const dropY = Math.max(0.025, cfg.startY * (1 - u * u));
+              const detachScale = Math.min(1, u * 4.5) * (1 - Math.max(0, u - 0.9) * 5);
+              drop.visible = detachScale > 1e-4;
+              drop.position.set(cfg.x, dropY, cfg.z);
+              drop.scale.set(
+                0.56 * detachScale,
+                1.12 * detachScale,
+                0.56 * detachScale
+              );
+            } else {
+              drop.visible = false;
+            }
+          }
+        }
+      }
+      if (leakStreams) {
+        for (let i = 0; i < leakStreams.length; i += 1) leakStreams[i].visible = false;
+      }
+
+      data._visualStateKey = 'dormant';
+      break;
+    }
+
+    case HAZARD_TYPES.FALLING_SUSPENDED_MACHINERY: {
+      const {
+        pivotY = SUSPENDED_MACHINERY_CONSTANTS.pivotY,
+        restDropY = SUSPENDED_MACHINERY_CONSTANTS.machineryRestY -
+          SUSPENDED_MACHINERY_CONSTANTS.pivotY,
+        fallenY = SUSPENDED_MACHINERY_CONSTANTS.fallenY,
+        impactLocalZ = SUSPENDED_MACHINERY_CONSTANTS.impactLocalZ,
+        sideSign = 1,
+        fallenLocalX = SUSPENDED_MACHINERY_CONSTANTS.fallenLocalX,
+        fallenLocalZ = SUSPENDED_MACHINERY_CONSTANTS.fallenLocalZ,
+        fallenRy = SUSPENDED_MACHINERY_CONSTANTS.fallenRy,
+        clearedLocalX = SUSPENDED_MACHINERY_CONSTANTS.clearedLocalX,
+        clearedLocalZ = SUSPENDED_MACHINERY_CONSTANTS.clearedLocalZ,
+        clearedRy = SUSPENDED_MACHINERY_CONSTANTS.clearedRy,
+        trolleyGroup,
+        rearCable,
+        frontCable,
+        rearCableStub,
+        frontCableStub,
+        machinePivotGroup,
+        machineBodyGroup,
+        warnBoltGroup,
+        warnBoltMeshes,
+        warnBoltConfigs,
+        machWarnDustGroup,
+        machWarnDustMeshes,
+        machWarnDustConfigs,
+        machWarnDustMat,
+        impactDebrisGroup,
+        impactDebrisMeshes,
+        impactDebrisConfigs,
+        impactDustGroup,
+        impactDustMeshes,
+        impactDustConfigs,
+        dustMat,
+      } = data;
+      if (!machinePivotGroup || !machineBodyGroup) return;
+
+      const warnBoltsAllowed = isParticleBufferAllowed(warnBoltGroup, data);
+      const warnDustAllowed = isParticleBufferAllowed(machWarnDustGroup, data);
+      const impactDustAllowed = isParticleBufferAllowed(impactDustGroup, data);
+
+      const sSign = sideSign >= 0 ? 1 : -1;
+      const fallenLocalY = fallenY - pivotY;
+      const halfAx = 0.46;
+      const halfAy = 0.3;
+      const halfAz = 0.33;
+      const bodyCenterOffsetY = 0.035;
+
+      const warnEndX = sSign * 0.04;
+      const warnEndY = restDropY - 0.09;
+      const warnEndZ = 0.08;
+      const warnEndRx = 0.14;
+      const warnEndRz = -sSign * 0.06;
+      const warnEndTrolleyZ = 0.07;
+      const warnEndTrolleyRx = 0.04;
+
+      const impactX = sSign * 0.68;
+      const impactZ = impactLocalZ;
+      const impactRx = Math.PI * 0.5;
+      const impactRy = sSign * 1.18;
+      const settledTrolleyZ = 0.14;
+      const settledTrolleyRx = 0.08;
+      const settledTrolleyRz = -sSign * 0.06;
+
+      const aimTopCableToShackle = (
+        cableMesh,
+        shackleLocalZ,
+        trolleyZ,
+        trolleyRx,
+        trolleyRz,
+        radiusScale = 1
+      ) => {
+        if (!cableMesh || !trolleyGroup) return;
+        const syOff = -0.12;
+        const szOff = shackleLocalZ;
+        const cosTrX = Math.cos(trolleyRx);
+        const sinTrX = Math.sin(trolleyRx);
+        const ty1 = syOff * cosTrX - szOff * sinTrX;
+        const tz1 = syOff * sinTrX + szOff * cosTrX;
+        const cosTrZ = Math.cos(trolleyRz);
+        const sinTrZ = Math.sin(trolleyRz);
+        const topX = trolleyGroup.position.x - ty1 * sinTrZ;
+        const topY = trolleyGroup.position.y + ty1 * cosTrZ;
+        const topZ = trolleyZ + tz1;
+
+        const shX = 0;
+        const shY = 0.265;
+        const shZ = shackleLocalZ;
+        _slabEuler.set(
+          machineBodyGroup.rotation.x,
+          machineBodyGroup.rotation.y,
+          machineBodyGroup.rotation.z,
+          machineBodyGroup.rotation.order || 'YXZ'
+        );
+        _slabRotMat.makeRotationFromEuler(_slabEuler);
+        const b = _slabRotMat.elements;
+        const bx = machineBodyGroup.position.x + b[0] * shX + b[4] * shY + b[8] * shZ;
+        const by = machineBodyGroup.position.y + b[1] * shX + b[5] * shY + b[9] * shZ;
+        const bz = machineBodyGroup.position.z + b[2] * shX + b[6] * shY + b[10] * shZ;
+
+        _slabEuler.set(
+          machinePivotGroup.rotation.x,
+          machinePivotGroup.rotation.y,
+          machinePivotGroup.rotation.z,
+          'XYZ'
+        );
+        _slabRotMat.makeRotationFromEuler(_slabEuler);
+        const pM = _slabRotMat.elements;
+        const botX = machinePivotGroup.position.x + pM[0] * bx + pM[4] * by + pM[8] * bz;
+        const botY = machinePivotGroup.position.y + pM[1] * bx + pM[5] * by + pM[9] * bz;
+        const botZ = machinePivotGroup.position.z + pM[2] * bx + pM[6] * by + pM[10] * bz;
+
+        const dx = botX - topX;
+        const dy = botY - topY;
+        const dz = botZ - topZ;
+        const len = Math.max(0.05, Math.hypot(dx, dy, dz));
+        const ux = dx / len;
+        const uy = dy / len;
+        const uz = dz / len;
+        const rz = Math.asin(Math.max(-0.999, Math.min(0.999, ux)));
+        const rx = Math.atan2(-uz, -uy);
+
+        cableMesh.position.set(topX, topY, topZ);
+        cableMesh.rotation.set(rx, 0, rz);
+        cableMesh.scale.set(radiusScale, len, radiusScale);
+      };
+
+      if (state === 'disabled' || state === 'collapsed' || data.isPermanentlyCollapsed) {
+        const isCleared = Boolean(data.isAftermathCleared);
+        if (
+          !isCleared &&
+          Number.isFinite(data.machineryClearProgress) &&
+          data.machineryClearProgress > 1e-4
+        ) {
+          updateSuspendedMachineryClearVisuals(
+            hazardRoot,
+            data.machineryClearProgress,
+            data.machineryApproachDir || null
+          );
+          break;
+        }
+        machinePivotGroup.position.set(0, pivotY, 0);
+        machinePivotGroup.rotation.set(0, 0, 0);
+        machineBodyGroup.position.set(
+          isCleared ? clearedLocalX : fallenLocalX,
+          fallenLocalY,
+          isCleared ? clearedLocalZ : fallenLocalZ
+        );
+        machineBodyGroup.rotation.set(
+          Math.PI * 0.5,
+          isCleared ? clearedRy : fallenRy,
+          0
+        );
+
+        if (trolleyGroup) {
+          trolleyGroup.position.set(0, pivotY, settledTrolleyZ);
+          trolleyGroup.rotation.set(settledTrolleyRx, 0, settledTrolleyRz);
+        }
+        if (rearCable) {
+          rearCable.position.set(0, pivotY - 0.12, settledTrolleyZ - 0.22);
+          rearCable.rotation.set(-0.22, 0, 0.14);
+          rearCable.scale.set(1, 0.22, 1);
+        }
+        if (frontCable) {
+          frontCable.position.set(0, pivotY - 0.12, settledTrolleyZ + 0.22);
+          frontCable.rotation.set(0.18, 0, -0.1);
+          frontCable.scale.set(1, 0.2, 1);
+        }
+        if (rearCableStub) {
+          rearCableStub.visible = true;
+          rearCableStub.rotation.set(0.55, 0, -sSign * 0.25);
+          rearCableStub.scale.set(1, 0.11, 1);
+        }
+        if (frontCableStub) {
+          frontCableStub.visible = true;
+          frontCableStub.rotation.set(-0.48, 0, sSign * 0.22);
+          frontCableStub.scale.set(1, 0.12, 1);
+        }
+
+        if (warnBoltGroup) warnBoltGroup.visible = false;
+        if (machWarnDustGroup) machWarnDustGroup.visible = false;
+        if (machWarnDustMat) machWarnDustMat.opacity = 0;
+        if (impactDustGroup) impactDustGroup.visible = false;
+        if (dustMat) dustMat.opacity = 0;
+
+        if (impactDebrisGroup && impactDebrisMeshes && impactDebrisConfigs) {
+          impactDebrisGroup.visible = true;
+          for (let i = 0; i < impactDebrisMeshes.length; i += 1) {
+            const dc = impactDebrisConfigs[i];
+            const frag = impactDebrisMeshes[i];
+            frag.position.set(
+              isCleared ? dc.clearX : dc.endX,
+              0.028,
+              isCleared ? dc.clearZ : dc.endZ
+            );
+            frag.rotation.set(0.18, dc.rotY, 0.12);
+          }
+        }
+        data._visualStateKey = isCleared ? 'disabled:cleared' : 'disabled';
+        break;
+      }
+
+      if (state === 'active') {
+        const impactProg = SUSPENDED_MACHINERY_CONSTANTS.impactProgress;
+        const settleEndProg = 0.78;
+        const rearSnapP = 0.04;
+        const frontSnapP = 0.16;
+
+        machinePivotGroup.position.set(0, pivotY, 0);
+        machinePivotGroup.rotation.set(0, 0, 0);
+
+        const trolleyT = Math.min(1, clamped / 0.35);
+        const trolleyKick = Math.sin(trolleyT * Math.PI) * 0.04;
+        const curTrolleyZ =
+          warnEndTrolleyZ + (settledTrolleyZ - warnEndTrolleyZ) * trolleyT + trolleyKick;
+        const curTrolleyRx =
+          warnEndTrolleyRx + (settledTrolleyRx - warnEndTrolleyRx) * trolleyT + trolleyKick * 1.1;
+        const curTrolleyRz = settledTrolleyRz * trolleyT;
+        if (trolleyGroup) {
+          trolleyGroup.position.set(0, pivotY, curTrolleyZ);
+          trolleyGroup.rotation.set(curTrolleyRx, 0, curTrolleyRz);
+        }
+
+        const computeBodyMinCenterY = (rx, ry, rz) => {
+          _slabEuler.set(rx, ry, rz, 'YXZ');
+          _slabRotMat.makeRotationFromEuler(_slabEuler);
+          const m = _slabRotMat.elements;
+          return (
+            Math.abs(m[1]) * halfAx +
+            Math.abs(m[5]) * halfAy +
+            Math.abs(m[9]) * halfAz -
+            m[5] * bodyCenterOffsetY +
+            0.008
+          );
+        };
+
+        if (clamped <= impactProg) {
+          const dropT = clamped / impactProg;
+          const smooth = dropT * dropT * (3 - 2 * dropT);
+          const torqueEase = smooth * 0.42 + Math.pow(dropT, 1.48) * 0.58;
+          const grav = dropT * dropT;
+          const rx = warnEndRx + (impactRx - warnEndRx) * torqueEase;
+          const ry = impactRy * smooth;
+          const rz = warnEndRz * (1 - smooth);
+          const bx = warnEndX + (impactX - warnEndX) * torqueEase;
+          const bz = warnEndZ + (impactZ - warnEndZ) * Math.sin(dropT * Math.PI * 0.5);
+          const rawY = warnEndY + (fallenLocalY - warnEndY) * grav;
+          const by = Math.max(computeBodyMinCenterY(rx, ry, rz) - pivotY, rawY);
+
+          machineBodyGroup.position.set(bx, by, bz);
+          machineBodyGroup.rotation.set(rx, ry, rz);
+        } else if (clamped <= settleEndProg) {
+          const settleT = (clamped - impactProg) / (settleEndProg - impactProg);
+          const sEase = settleT * settleT * (3 - 2 * settleT);
+          const damp = 1 - settleT;
+          const bounce = Math.sin(settleT * Math.PI) * damp * 0.055;
+          const skidBounceRx = Math.sin(settleT * Math.PI) * damp * 0.042;
+          const skidBounceRz = -sSign * Math.sin(settleT * Math.PI * 1.5) * damp * 0.085;
+          const rx = impactRx + skidBounceRx;
+          const ry = impactRy + (fallenRy - impactRy) * sEase;
+          const by = Math.max(
+            computeBodyMinCenterY(rx, ry, skidBounceRz) - pivotY,
+            fallenLocalY + bounce
+          );
+          machineBodyGroup.position.set(
+            impactX + (fallenLocalX - impactX) * sEase,
+            by,
+            impactZ + (fallenLocalZ - impactZ) * sEase
+          );
+          machineBodyGroup.rotation.set(rx, ry, skidBounceRz);
+        } else {
+          machineBodyGroup.position.set(fallenLocalX, fallenLocalY, fallenLocalZ);
+          machineBodyGroup.rotation.set(Math.PI * 0.5, fallenRy, 0);
+        }
+
+        if (clamped <= rearSnapP) {
+          aimTopCableToShackle(rearCable, -0.22, curTrolleyZ, curTrolleyRx, curTrolleyRz, 0.78);
+          if (rearCableStub) rearCableStub.visible = false;
+        } else {
+          const whipT = Math.min(1, (clamped - rearSnapP) / (1 - rearSnapP));
+          const splitT = Math.min(1, (clamped - rearSnapP) / 0.06);
+          const kickWave = Math.sin(whipT * Math.PI * 1.35) * Math.exp(-whipT * 1.15);
+          const curRx = -0.22 * whipT - 0.85 * kickWave;
+          const curRz = 0.14 * whipT + 0.24 * kickWave;
+          if (rearCable) {
+            rearCable.position.set(0, pivotY - 0.12, curTrolleyZ - 0.22);
+            rearCable.rotation.set(curRx, 0, curRz);
+            rearCable.scale.set(0.88 + 0.12 * splitT, 0.34 - 0.12 * splitT, 0.88 + 0.12 * splitT);
+          }
+          if (rearCableStub) {
+            rearCableStub.visible = true;
+            rearCableStub.rotation.set(0.55 * splitT, 0, -sSign * 0.25 * splitT);
+            rearCableStub.scale.set(1, 0.11, 1);
+          }
+        }
+
+        if (clamped <= frontSnapP) {
+          aimTopCableToShackle(frontCable, 0.22, curTrolleyZ, curTrolleyRx, curTrolleyRz, 0.85);
+          if (frontCableStub) frontCableStub.visible = false;
+        } else {
+          const whipT = Math.min(1, (clamped - frontSnapP) / (1 - frontSnapP));
+          const splitT = Math.min(1, (clamped - frontSnapP) / 0.06);
+          const kickWave = Math.sin(whipT * Math.PI * 1.25) * Math.exp(-whipT * 1.25);
+          const curRx = 0.18 * whipT + 0.62 * kickWave;
+          const curRz = -0.1 * whipT - 0.18 * kickWave;
+          if (frontCable) {
+            frontCable.position.set(0, pivotY - 0.12, curTrolleyZ + 0.22);
+            frontCable.rotation.set(curRx, 0, curRz);
+            frontCable.scale.set(0.9 + 0.1 * splitT, 0.32 - 0.12 * splitT, 0.9 + 0.1 * splitT);
+          }
+          if (frontCableStub) {
+            frontCableStub.visible = true;
+            frontCableStub.rotation.set(-0.48 * splitT, 0, sSign * 0.22 * splitT);
+            frontCableStub.scale.set(1, 0.12, 1);
+          }
+        }
+
+        if (warnBoltGroup) warnBoltGroup.visible = false;
+        if (machWarnDustGroup) machWarnDustGroup.visible = false;
+        if (machWarnDustMat) machWarnDustMat.opacity = 0;
+
+        const impactT = clamped <= 0.36 ? 0 : Math.min(1, (clamped - 0.36) / 0.64);
+        if (impactDebrisGroup && impactDebrisMeshes && impactDebrisConfigs) {
+          impactDebrisGroup.visible = impactT > 0.01;
+          for (let i = 0; i < impactDebrisMeshes.length; i += 1) {
+            const dc = impactDebrisConfigs[i];
+            const frag = impactDebrisMeshes[i];
+            const arcY = Math.sin(impactT * Math.PI) * dc.arcH;
+            frag.position.set(
+              dc.startX + (dc.endX - dc.startX) * impactT,
+              0.028 + (dc.startY - 0.028) * (1 - impactT) * (1 - impactT) + arcY,
+              dc.startZ + (dc.endZ - dc.startZ) * impactT
+            );
+            frag.rotation.set(impactT * 3.0, dc.rotY, impactT * 2.2);
+          }
+        }
+
+        if (impactDustGroup && impactDustMeshes && impactDustConfigs && dustMat) {
+          const showImpactDust = impactDustAllowed && impactT > 0.01;
+          impactDustGroup.visible = showImpactDust;
+          dustMat.opacity = showImpactDust ? Math.max(0, Math.sin(impactT * Math.PI) * 0.5) : 0;
+          if (showImpactDust) {
+            for (let i = 0; i < impactDustMeshes.length; i += 1) {
+              const dc = impactDustConfigs[i];
+              const puff = impactDustMeshes[i];
+              puff.position.set(
+                fallenLocalX * 0.25 + dc.dx * (0.25 + impactT * 0.75),
+                0.12 + dc.riseY * impactT,
+                dc.dz * (0.4 + impactT * 0.6)
+              );
+              puff.scale.setScalar(dc.baseScale * (0.5 + impactT * 1.25));
+            }
+          }
+        }
+
+        data._visualStateKey = 'active';
+        break;
+      }
+
+      if (state === 'warning') {
+        const env = Math.sin(Math.PI * clamped);
+        const strain = clamped * clamped * (3 - 2 * clamped);
+        const swayAmp = 0.045 + clamped * 0.095;
+        const swayPitch = Math.sin(clamped * Math.PI * 10) * swayAmp * env;
+        const swayRoll = Math.cos(clamped * Math.PI * 8) * (0.025 + clamped * 0.05) * env;
+        const vibX = Math.sin(clamped * Math.PI * 28) * (0.005 + clamped * 0.012) * env;
+        const vibY = Math.cos(clamped * Math.PI * 22) * 0.004 * env;
+
+        machinePivotGroup.position.set(vibX, pivotY + vibY, 0);
+        machinePivotGroup.rotation.set(-swayPitch, 0, swayRoll);
+
+        machineBodyGroup.position.set(
+          warnEndX * strain,
+          restDropY + (warnEndY - restDropY) * strain,
+          warnEndZ * strain
+        );
+        machineBodyGroup.rotation.set(warnEndRx * strain, 0, warnEndRz * strain);
+
+        const curTrolleyZ = warnEndTrolleyZ * strain;
+        const curTrolleyRx = warnEndTrolleyRx * strain;
+        if (trolleyGroup) {
+          trolleyGroup.position.set(vibX * 0.5, pivotY, curTrolleyZ);
+          trolleyGroup.rotation.set(curTrolleyRx, 0, swayRoll * 0.25);
+        }
+
+        aimTopCableToShackle(
+          rearCable,
+          -0.22,
+          curTrolleyZ,
+          curTrolleyRx,
+          swayRoll * 0.25,
+          1 - 0.22 * strain
+        );
+        aimTopCableToShackle(
+          frontCable,
+          0.22,
+          curTrolleyZ,
+          curTrolleyRx,
+          swayRoll * 0.25,
+          1 - 0.15 * strain
+        );
+        if (rearCableStub) rearCableStub.visible = false;
+        if (frontCableStub) frontCableStub.visible = false;
+
+        if (impactDebrisGroup) impactDebrisGroup.visible = false;
+        if (impactDustGroup) impactDustGroup.visible = false;
+        if (dustMat) dustMat.opacity = 0;
+
+        if (machWarnDustGroup && machWarnDustMeshes && machWarnDustConfigs && machWarnDustMat) {
+          const showWarnDust = warnDustAllowed && clamped > 0.04 && clamped < 0.96;
+          machWarnDustGroup.visible = showWarnDust;
+          machWarnDustMat.opacity = showWarnDust ? 0.24 * env : 0;
+          if (showWarnDust) {
+            for (let i = 0; i < machWarnDustMeshes.length; i += 1) {
+              const dc = machWarnDustConfigs[i];
+              const puff = machWarnDustMeshes[i];
+              const t = (clamped * (1.25 + (i % 3) * 0.28) + i * 0.17) % 1;
+              puff.position.set(
+                dc.dx + Math.sin(t * Math.PI * 2 + i) * 0.06,
+                Math.max(0.22, pivotY - 0.14 - t * 2.15),
+                dc.dz + t * 0.14
+              );
+              puff.scale.setScalar(dc.baseScale * (0.42 + t * 0.52));
+            }
+          }
+        }
+
+        if (warnBoltGroup && warnBoltMeshes && warnBoltConfigs) {
+          warnBoltGroup.visible = warnBoltsAllowed && clamped > 0.02;
+          if (warnBoltGroup.visible) {
+            for (let i = 0; i < warnBoltMeshes.length; i += 1) {
+              const wc = warnBoltConfigs[i];
+              const bolt = warnBoltMeshes[i];
+              const t = (clamped * wc.speed + wc.phase) % 1;
+              bolt.position.set(
+                wc.x + Math.sin(t * Math.PI * 4 + i) * 0.04,
+                Math.max(0.04, wc.startY * (1 - t * t)),
+                wc.z + t * 0.22
+              );
+              bolt.rotation.set(t * 4.2, i * 0.9, t * 3.1);
+            }
+          }
+        }
+
+        data._visualStateKey = 'warning';
+        break;
+      }
+
+      machinePivotGroup.position.set(0, pivotY, 0);
+      machinePivotGroup.rotation.set(0, 0, 0);
+      machineBodyGroup.position.set(0, restDropY, 0);
+      machineBodyGroup.rotation.set(0, 0, 0);
+
+      if (trolleyGroup) {
+        trolleyGroup.position.set(0, pivotY, 0);
+        trolleyGroup.rotation.set(0, 0, 0);
+      }
+      aimTopCableToShackle(rearCable, -0.22, 0, 0, 0, 1);
+      aimTopCableToShackle(frontCable, 0.22, 0, 0, 0, 1);
+      if (rearCableStub) rearCableStub.visible = false;
+      if (frontCableStub) frontCableStub.visible = false;
+
+      if (warnBoltGroup) warnBoltGroup.visible = false;
+      if (machWarnDustGroup) machWarnDustGroup.visible = false;
+      if (machWarnDustMat) machWarnDustMat.opacity = 0;
+      if (impactDebrisGroup) impactDebrisGroup.visible = false;
+      if (impactDustGroup) impactDustGroup.visible = false;
+      if (dustMat) dustMat.opacity = 0;
+
+      data._visualStateKey = 'dormant';
+      break;
+    }
+
+    case HAZARD_TYPES.VENTILATION_DUCT_COLLAPSE: {
+      const {
+        ductRestY = VENTILATION_DUCT_CONSTANTS.ductRestY,
+        ceilingAnchorY = VENTILATION_DUCT_CONSTANTS.ceilingAnchorY,
+        hangerPivotY = ceilingAnchorY,
+        sideSign = 1,
+        hangerZ = VENTILATION_DUCT_CONSTANTS.hangerZ,
+        pivotZ = VENTILATION_DUCT_CONSTANTS.pivotZ,
+        bodyOffsetZ = VENTILATION_DUCT_CONSTANTS.bodyOffsetZ,
+        fallenY = VENTILATION_DUCT_CONSTANTS.fallenY,
+        impactLocalZ = VENTILATION_DUCT_CONSTANTS.impactLocalZ,
+        fallenLocalX = sideSign * VENTILATION_DUCT_CONSTANTS.fallenLocalX,
+        fallenLocalZ = VENTILATION_DUCT_CONSTANTS.fallenLocalZ,
+        fallenRy = sideSign * VENTILATION_DUCT_CONSTANTS.fallenRy,
+        clearedLocalX = sideSign * VENTILATION_DUCT_CONSTANTS.clearedLocalX,
+        clearedLocalZ = VENTILATION_DUCT_CONSTANTS.clearedLocalZ,
+        clearedRy = sideSign * VENTILATION_DUCT_CONSTANTS.clearedRy,
+        ductWidth = VENTILATION_DUCT_CONSTANTS.ductWidth,
+        ductHeight = VENTILATION_DUCT_CONSTANTS.ductHeight,
+        ductLen = VENTILATION_DUCT_CONSTANTS.ductLen,
+        rearHangerGroup,
+        frontHangerGroup,
+        ductPivotGroup,
+        ductBodyGroup,
+        warnScrewGroup,
+        warnScrewMeshes,
+        warnScrewConfigs,
+        warnDustGroup,
+        warnDustMeshes,
+        warnDustConfigs,
+        warnDustMat,
+        ductDebrisGroup,
+        ductDebrisMeshes,
+        ductDebrisConfigs,
+        ductImpactDustGroup,
+        ductImpactDustMeshes,
+        ductImpactDustConfigs,
+        ductImpactDustMat,
+      } = data;
+      if (!ductPivotGroup || !ductBodyGroup) return;
+
+      const warnScrewsAllowed = isParticleBufferAllowed(warnScrewGroup, data);
+      const warnDustAllowed = isParticleBufferAllowed(warnDustGroup, data);
+      const impactDustAllowed = isParticleBufferAllowed(ductImpactDustGroup, data);
+
+      const sSign = sideSign >= 0 ? 1 : -1;
+      const isCleared = Boolean(data.isAftermathCleared);
+      const fallenLocalY = fallenY - ductRestY;
+      const fallenBodyZ = fallenLocalZ - pivotZ;
+      const clearedBodyZ = clearedLocalZ - pivotZ;
+      const impactMountX = sSign * 0.42;
+      const impactMountZ = impactLocalZ;
+      const impactRx = 0.06;
+      const impactRy = sSign * 0.08;
+      const impactRz = -sSign * 0.05;
+
+      const warnEndPivotDrop = 0.05;
+      const warnEndSagPitch = 0.16;
+      const warnEndRearDrop = 0.03;
+      const warnEndRearRx = 0.04;
+      const warnEndFrontDrop = 0.08;
+      const warnEndFrontRx = -0.12;
+      const warnEndFrontRz = sSign * 0.16;
+
+      const halfAx = (ductWidth + 0.06) * 0.5;
+      const halfAy = (ductHeight + 0.06) * 0.5;
+      const halfAz = ductLen * 0.5 + 0.015;
+      const computeDuctMinCenterY = (rx, ry, rz) => {
+        _slabEuler.set(rx, ry, rz, 'YXZ');
+        _slabRotMat.makeRotationFromEuler(_slabEuler);
+        const m = _slabRotMat.elements;
+        return (
+          Math.abs(m[1]) * halfAx +
+          Math.abs(m[5]) * halfAy +
+          Math.abs(m[9]) * halfAz +
+          0.004
+        );
+      };
+
+      if (state === 'disabled' || state === 'collapsed' || data.isPermanentlyCollapsed) {
+        if (
+          !isCleared &&
+          Number.isFinite(data.ductClearProgress) &&
+          data.ductClearProgress > 1e-4
+        ) {
+          updateVentilationDuctClearVisuals(
+            hazardRoot,
+            data.ductClearProgress,
+            data.ductApproachDir || null
+          );
+          break;
+        }
+        ductPivotGroup.position.set(0, ductRestY, pivotZ);
+        ductPivotGroup.rotation.set(0, 0, 0);
+        ductBodyGroup.position.set(
+          isCleared ? clearedLocalX : fallenLocalX,
+          fallenLocalY,
+          isCleared ? clearedBodyZ : fallenBodyZ
+        );
+        ductBodyGroup.rotation.set(0, isCleared ? clearedRy : fallenRy, 0);
+
+        if (rearHangerGroup) {
+          rearHangerGroup.position.set(0, hangerPivotY - 0.05, -hangerZ);
+          rearHangerGroup.rotation.set(0.12, 0, -sSign * 0.08);
+        }
+        if (frontHangerGroup) {
+          frontHangerGroup.position.set(sSign * 0.04, hangerPivotY - 0.24, hangerZ);
+          frontHangerGroup.rotation.set(-0.48, 0, sSign * 0.52);
+        }
+
+        if (warnScrewGroup) warnScrewGroup.visible = false;
+        if (warnDustGroup) warnDustGroup.visible = false;
+        if (warnDustMat) warnDustMat.opacity = 0;
+        if (ductImpactDustGroup) ductImpactDustGroup.visible = false;
+        if (ductImpactDustMat) ductImpactDustMat.opacity = 0;
+
+        if (ductDebrisGroup && ductDebrisMeshes && ductDebrisConfigs) {
+          ductDebrisGroup.visible = true;
+          for (let i = 0; i < ductDebrisMeshes.length; i += 1) {
+            const dc = ductDebrisConfigs[i];
+            const shard = ductDebrisMeshes[i];
+            shard.position.set(
+              isCleared ? dc.clearX : dc.endX,
+              0.018,
+              isCleared ? dc.clearZ : dc.endZ
+            );
+            shard.rotation.set(0.14, dc.rotY, 0.1);
+          }
+        }
+        data._visualStateKey = isCleared ? 'disabled:cleared' : 'disabled';
+        break;
+      }
+
+      if (state === 'active') {
+        const impactProg = VENTILATION_DUCT_CONSTANTS.impactProgress;
+        const settleEndProg = 0.76;
+
+        const warn1Y = ductRestY - warnEndPivotDrop - bodyOffsetZ * Math.sin(warnEndSagPitch);
+        const warn1Z = pivotZ + bodyOffsetZ * Math.cos(warnEndSagPitch);
+
+        let targetMx;
+        let targetMy;
+        let targetMz;
+        let targetRx;
+        let targetRy;
+        let targetRz;
+
+        if (clamped <= impactProg) {
+          const dropT = clamped / impactProg;
+          const smooth = dropT * dropT * (3 - 2 * dropT);
+          const grav = dropT * dropT;
+          const tumbleWave = Math.sin(dropT * Math.PI) * 0.22;
+          targetRx = warnEndSagPitch + (impactRx - warnEndSagPitch) * smooth + tumbleWave;
+          targetRy = impactRy * smooth;
+          targetRz = impactRz * smooth;
+          targetMx = impactMountX * grav;
+          targetMz = warn1Z + (impactMountZ - warn1Z) * Math.sin(dropT * Math.PI * 0.5);
+          const minY = computeDuctMinCenterY(targetRx, targetRy, targetRz);
+          const rawY = warn1Y + (Math.max(fallenY, minY) - warn1Y) * grav;
+          targetMy = Math.max(minY, rawY);
+        } else if (clamped <= settleEndProg) {
+          const settleT = (clamped - impactProg) / (settleEndProg - impactProg);
+          const sEase = settleT * settleT * (3 - 2 * settleT);
+          const damp = 1 - sEase;
+          const bounce = Math.sin(settleT * Math.PI) * (1 - settleT) * 0.045;
+          targetRx = impactRx * damp;
+          targetRy = impactRy + (fallenRy - impactRy) * sEase;
+          targetRz = impactRz * damp;
+          const minY = computeDuctMinCenterY(targetRx, targetRy, targetRz);
+          targetMx = impactMountX + (fallenLocalX - impactMountX) * sEase;
+          targetMz = impactMountZ + (fallenLocalZ - impactMountZ) * sEase;
+          targetMy = Math.max(minY, fallenY + bounce);
+        } else {
+          targetMx = fallenLocalX;
+          targetMy = fallenY;
+          targetMz = fallenLocalZ;
+          targetRx = 0;
+          targetRy = fallenRy;
+          targetRz = 0;
+        }
+
+        const pivotT = Math.min(1, clamped / 0.22);
+        const pivotEase = pivotT * pivotT * (3 - 2 * pivotT);
+        const curPivotY = (ductRestY - warnEndPivotDrop) * (1 - pivotEase) + ductRestY * pivotEase;
+        const curPivotRx = warnEndSagPitch * (1 - pivotEase);
+
+        ductPivotGroup.position.set(0, curPivotY, pivotZ);
+        ductPivotGroup.rotation.set(curPivotRx, 0, 0);
+
+        const dx = targetMx;
+        const dy = targetMy - curPivotY;
+        const dz = targetMz - pivotZ;
+        const cosP = Math.cos(curPivotRx);
+        const sinP = Math.sin(curPivotRx);
+        const localY = dy * cosP + dz * sinP;
+        const localZ = -dy * sinP + dz * cosP;
+
+        _ductTargetEuler.set(targetRx, targetRy, targetRz);
+        _ductTargetQuat.setFromEuler(_ductTargetEuler);
+        _ductPivotInvEuler.set(-curPivotRx, 0, 0);
+        _ductPivotInvQuat.setFromEuler(_ductPivotInvEuler);
+        _ductLocalQuat.multiplyQuaternions(_ductPivotInvQuat, _ductTargetQuat);
+        _ductLocalEuler.setFromQuaternion(_ductLocalQuat, 'YXZ');
+
+        ductBodyGroup.position.set(dx, localY, localZ);
+        ductBodyGroup.rotation.copy(_ductLocalEuler);
+
+        const bendT = Math.min(1, clamped / 0.42);
+        const snapT = Math.min(1, clamped / 0.28);
+        if (rearHangerGroup) {
+          rearHangerGroup.position.set(
+            0,
+            hangerPivotY - warnEndRearDrop - 0.02 * bendT,
+            -hangerZ
+          );
+          rearHangerGroup.rotation.set(
+            warnEndRearRx + 0.08 * bendT,
+            0,
+            -sSign * 0.08 * bendT
+          );
+        }
+        if (frontHangerGroup) {
+          frontHangerGroup.position.set(
+            sSign * 0.04 * snapT,
+            hangerPivotY - warnEndFrontDrop - 0.16 * snapT,
+            hangerZ
+          );
+          frontHangerGroup.rotation.set(
+            warnEndFrontRx - 0.36 * snapT,
+            0,
+            warnEndFrontRz + sSign * 0.36 * snapT
+          );
+        }
+
+        if (warnScrewGroup) warnScrewGroup.visible = false;
+        if (warnDustGroup) warnDustGroup.visible = false;
+        if (warnDustMat) warnDustMat.opacity = 0;
+
+        const impactT = clamped <= 0.38 ? 0 : Math.min(1, (clamped - 0.38) / 0.62);
+        if (ductDebrisGroup && ductDebrisMeshes && ductDebrisConfigs) {
+          ductDebrisGroup.visible = impactT > 0.01;
+          for (let i = 0; i < ductDebrisMeshes.length; i += 1) {
+            const dc = ductDebrisConfigs[i];
+            const shard = ductDebrisMeshes[i];
+            const arcY = Math.sin(impactT * Math.PI) * dc.arcH;
+            shard.position.set(
+              dc.startX + (dc.endX - dc.startX) * impactT,
+              0.018 + (dc.startY - 0.018) * (1 - impactT) * (1 - impactT) + arcY,
+              dc.startZ + (dc.endZ - dc.startZ) * impactT
+            );
+            shard.rotation.set(impactT * 3.1, dc.rotY, impactT * 2.0);
+          }
+        }
+
+        if (
+          ductImpactDustGroup &&
+          ductImpactDustMeshes &&
+          ductImpactDustConfigs &&
+          ductImpactDustMat
+        ) {
+          const showImpactDust = impactDustAllowed && impactT > 0.01;
+          ductImpactDustGroup.visible = showImpactDust;
+          ductImpactDustMat.opacity = showImpactDust
+            ? Math.max(0, Math.sin(impactT * Math.PI) * 0.54)
+            : 0;
+          if (showImpactDust) {
+            for (let i = 0; i < ductImpactDustMeshes.length; i += 1) {
+              const dc = ductImpactDustConfigs[i];
+              const puff = ductImpactDustMeshes[i];
+              puff.position.set(
+                dc.dx * (0.28 + impactT * 0.82),
+                0.12 + dc.riseY * impactT,
+                dc.dz * (0.42 + impactT * 0.58)
+              );
+              puff.scale.setScalar(dc.baseScale * (0.55 + impactT * 1.25));
+            }
+          }
+        }
+
+        data._visualStateKey = 'active';
+        break;
+      }
+
+      if (state === 'warning') {
+        const strain = clamped * clamped * (3 - 2 * clamped);
+        const env = Math.sin(Math.PI * clamped);
+        const rattleX = Math.sin(clamped * Math.PI * 30) * (0.01 + clamped * 0.02) * env;
+        const rattleRoll = Math.cos(clamped * Math.PI * 24) * 0.036 * env;
+        const sagPitch =
+          warnEndSagPitch * strain + Math.sin(clamped * Math.PI * 18) * 0.012 * env;
+
+        ductPivotGroup.position.set(
+          rattleX * 0.5,
+          ductRestY - warnEndPivotDrop * strain,
+          pivotZ
+        );
+        ductPivotGroup.rotation.set(sagPitch, 0, rattleRoll);
+        ductBodyGroup.position.set(rattleX, 0, bodyOffsetZ);
+        ductBodyGroup.rotation.set(0, 0, rattleRoll * 0.5);
+
+        if (rearHangerGroup) {
+          rearHangerGroup.position.set(0, hangerPivotY - warnEndRearDrop * strain, -hangerZ);
+          rearHangerGroup.rotation.set(warnEndRearRx * strain, 0, rattleRoll * 0.3);
+        }
+        if (frontHangerGroup) {
+          frontHangerGroup.position.set(
+            rattleX * 0.35,
+            hangerPivotY - warnEndFrontDrop * strain,
+            hangerZ
+          );
+          frontHangerGroup.rotation.set(
+            warnEndFrontRx * strain,
+            0,
+            warnEndFrontRz * strain + rattleRoll * 0.6
+          );
+        }
+
+        if (ductDebrisGroup) ductDebrisGroup.visible = false;
+        if (ductImpactDustGroup) ductImpactDustGroup.visible = false;
+        if (ductImpactDustMat) ductImpactDustMat.opacity = 0;
+
+        if (warnScrewGroup && warnScrewMeshes && warnScrewConfigs) {
+          warnScrewGroup.visible = warnScrewsAllowed && clamped > 0.02;
+          if (warnScrewGroup.visible) {
+            for (let i = 0; i < warnScrewMeshes.length; i += 1) {
+              const wc = warnScrewConfigs[i];
+              const screw = warnScrewMeshes[i];
+              const t = (clamped * wc.speed + wc.phase) % 1;
+              screw.position.set(
+                wc.x + Math.sin(t * Math.PI * 4 + i) * 0.035,
+                Math.max(0.03, wc.startY * (1 - t * t)),
+                wc.z + t * 0.14
+              );
+              screw.rotation.set(t * 5.0, i * 1.1, t * 3.4);
+            }
+          }
+        }
+
+        if (warnDustGroup && warnDustMeshes && warnDustConfigs && warnDustMat) {
+          warnDustGroup.visible = warnDustAllowed && clamped > 0.02;
+          warnDustMat.opacity = warnDustGroup.visible ? 0.18 + clamped * 0.34 : 0;
+          if (warnDustGroup.visible) {
+            for (let i = 0; i < warnDustMeshes.length; i += 1) {
+              const dc = warnDustConfigs[i];
+              const puff = warnDustMeshes[i];
+              const t = (clamped * dc.speed + dc.phase) % 1;
+              puff.position.set(
+                dc.x + Math.sin(t * Math.PI * 2 + i) * 0.08,
+                Math.max(0.18, dc.startY - t * 2.4),
+                dc.z + t * 0.18
+              );
+              puff.scale.setScalar(dc.baseScale * (0.65 + t * 0.85));
+            }
+          }
+        }
+
+        data._visualStateKey = 'warning';
+        break;
+      }
+
+      ductPivotGroup.position.set(0, ductRestY, pivotZ);
+      ductPivotGroup.rotation.set(0, 0, 0);
+      ductBodyGroup.position.set(0, 0, bodyOffsetZ);
+      ductBodyGroup.rotation.set(0, 0, 0);
+
+      if (rearHangerGroup) {
+        rearHangerGroup.position.set(0, hangerPivotY, -hangerZ);
+        rearHangerGroup.rotation.set(0, 0, 0);
+      }
+      if (frontHangerGroup) {
+        frontHangerGroup.position.set(0, hangerPivotY, hangerZ);
+        frontHangerGroup.rotation.set(0, 0, 0);
+      }
+
+      if (warnScrewGroup) warnScrewGroup.visible = false;
+      if (warnDustGroup) warnDustGroup.visible = false;
+      if (warnDustMat) warnDustMat.opacity = 0;
+      if (ductDebrisGroup) ductDebrisGroup.visible = false;
+      if (ductImpactDustGroup) ductImpactDustGroup.visible = false;
+      if (ductImpactDustMat) ductImpactDustMat.opacity = 0;
+
+      data._visualStateKey = 'dormant';
+      break;
+    }
+
     default:
       break;
   }
+}
+
+const WALL_CLEAR_SLAB_WINDOWS = [
+  { start: 0.42, end: 0.62, liftH: 0.28 },
+  { start: 0.0, end: 0.24, liftH: 0.34 },
+  { start: 0.2, end: 0.44, liftH: 0.32 },
+  { start: 0.56, end: 0.76, liftH: 0.26 },
+];
+
+export function updateWallCollapseClearVisuals(root, clearProgress = 0) {
+  const data = root?.userData;
+  if (!data || data.hazardType !== HAZARD_TYPES.WALL_COLLAPSE) return;
+
+  const {
+    wallZ = -CELL_SIZE * 0.5,
+    slabHalfX = 0.47,
+    slabHalfY = 0.52,
+    slabHalfZ = 0.022,
+    cavityMesh,
+    rebarGroup,
+    slabMeshes,
+    slabConfigs,
+    crackGroup,
+    warningGroup,
+    wallRubbleGroup,
+    wallRubbleMeshes,
+    wallRubbleConfigs,
+    wallDustGroup,
+    dustMat,
+  } = data;
+
+  if (!slabMeshes || !slabConfigs) return;
+
+  const p = Math.max(0, Math.min(1, Number(clearProgress) || 0));
+  data.wallClearProgress = p;
+
+  if (cavityMesh) cavityMesh.visible = true;
+  if (rebarGroup) rebarGroup.visible = true;
+  if (crackGroup) crackGroup.visible = false;
+  if (warningGroup) warningGroup.visible = false;
+  if (wallDustGroup) wallDustGroup.visible = false;
+  if (dustMat) dustMat.opacity = 0;
+
+  for (let i = 0; i < slabMeshes.length; i += 1) {
+    const sc = slabConfigs[i];
+    const slab = slabMeshes[i];
+    const win = WALL_CLEAR_SLAB_WINDOWS[i] || WALL_CLEAR_SLAB_WINDOWS[0];
+    const rawU =
+      p <= win.start
+        ? 0
+        : p >= win.end
+          ? 1
+          : (p - win.start) / Math.max(1e-4, win.end - win.start);
+    const s = rawU * rawU * (3 - 2 * rawU);
+
+    const rx = sc.endRx + (sc.clearedRx - sc.endRx) * s;
+    const ry = sc.endRy + (sc.clearedRy - sc.endRy) * s;
+    const rz = sc.endRz + (sc.clearedRz - sc.endRz) * s;
+    const liftArc = Math.sin(rawU * Math.PI) * win.liftH;
+    const rawX = sc.endX + (sc.clearedX - sc.endX) * s;
+    const rawY = sc.endY + (sc.clearedY - sc.endY) * s + liftArc;
+    const rawZ = sc.endZ + (sc.clearedZ - sc.endZ) * s;
+    const ext = computeBoxOrientedExtents(slabHalfX, slabHalfY, slabHalfZ, rx, ry, rz);
+    slab.position.set(
+      rawX,
+      Math.max(ext.extentY + 0.002, rawY),
+      Math.max(wallZ + ext.extentZ + 0.004, rawZ)
+    );
+    slab.rotation.set(rx, ry, rz);
+  }
+
+  if (wallRubbleGroup && wallRubbleMeshes && wallRubbleConfigs) {
+    wallRubbleGroup.visible = true;
+    const count = wallRubbleMeshes.length;
+    for (let i = 0; i < count; i += 1) {
+      const rc = wallRubbleConfigs[i];
+      const block = wallRubbleMeshes[i];
+      block.scale.set(rc.scaleX, rc.scaleY, rc.scaleZ);
+
+      let winStart;
+      let winEnd;
+      let liftH;
+      if (i < 6) {
+        winStart = 0.44 + (i / 6) * 0.16;
+        winEnd = winStart + 0.2;
+        liftH = 0.22;
+      } else {
+        const idx = i - 6;
+        const span = Math.max(1, count - 6);
+        winStart = 0.72 + (idx / span) * 0.16;
+        winEnd = Math.min(1, winStart + 0.12);
+        liftH = i >= 18 ? 0.12 : 0.09;
+      }
+
+      const rawU =
+        p <= winStart
+          ? 0
+          : p >= winEnd
+            ? 1
+            : (p - winStart) / Math.max(1e-4, winEnd - winStart);
+      const s = rawU * rawU * (3 - 2 * rawU);
+
+      const rx = rc.endRx + (rc.clearedRx - rc.endRx) * s;
+      const ry = rc.endRy + (rc.clearedRy - rc.endRy) * s;
+      const rz = rc.endRz + (rc.clearedRz - rc.endRz) * s;
+      const liftArc = Math.sin(rawU * Math.PI) * liftH;
+      const rawX = rc.endX + (rc.clearedX - rc.endX) * s;
+      const rawY = rc.endY + (rc.clearedY - rc.endY) * s + liftArc;
+      const rawZ = rc.endZ + (rc.clearedZ - rc.endZ) * s;
+      const ext = computeBoxOrientedExtents(
+        rc.scaleX * 0.5,
+        rc.scaleY * 0.5,
+        rc.scaleZ * 0.5,
+        rx,
+        ry,
+        rz
+      );
+      block.position.set(
+        rawX,
+        Math.max(ext.extentY + 0.002, rawY),
+        Math.max(wallZ + ext.extentZ + 0.004, rawZ)
+      );
+      block.rotation.set(rx, ry, rz);
+    }
+  }
+
+  data._visualStateKey = p <= 1e-4 ? 'disabled' : data.isAftermathCleared ? 'cleared' : 'clearing';
+}
+
+export function updateWaterTankClearVisuals(root, clearProgress = 0, approachLocalDir = null) {
+  const data = root?.userData;
+  if (!data || data.hazardType !== HAZARD_TYPES.FALLING_WATER_TANK) return;
+
+  const {
+    tankFallenY = WATER_TANK_CONSTANTS.tankFallenY,
+    strapRestY = 2.74,
+    sideSign = 1,
+    surgeLength = 2.55,
+    surgeHalfWidth = 1.05,
+    brokenStraps,
+    pipeStubMesh,
+    tankGroup,
+    seamMesh,
+    leakGroup,
+    leakStreams,
+    tankDebrisGroup,
+    tankDebrisMeshes,
+    tankDebrisConfigs,
+    tankDustGroup,
+    tankDustMat,
+    surgeGroup,
+    puddleMesh,
+    leakMat,
+    surgeMat,
+    puddleMat,
+  } = data;
+
+  if (!tankGroup) return;
+
+  const p = Math.max(0, Math.min(1, Number(clearProgress) || 0));
+  data.waterTankClearProgress = p;
+  if (approachLocalDir) {
+    data.waterTankApproachDir = approachLocalDir;
+  }
+
+  const sSign = sideSign >= 0 ? 1 : -1;
+  const fallenX = sSign * WATER_TANK_CONSTANTS.fallenLocalX;
+  const fallenZ = WATER_TANK_CONSTANTS.fallenLocalZ;
+  const fallenRy = sSign * 1.48;
+  const clearedX = sSign * WATER_TANK_CONSTANTS.clearedLocalX;
+  const clearedZ = WATER_TANK_CONSTANTS.clearedLocalZ;
+  const clearedRy = sSign * 1.54;
+
+  let slideU = 0;
+  let rollRockX = 0;
+  if (p > 0) {
+    if (p < 0.42) {
+      const u1 = p / 0.42;
+      const s1 = u1 * u1 * (3 - 2 * u1);
+      slideU = s1 * 0.56;
+      rollRockX = -sSign * Math.sin(u1 * Math.PI) * 0.14;
+    } else if (p < 0.56) {
+      slideU = 0.56;
+    } else if (p < 0.84) {
+      const u2 = (p - 0.56) / 0.28;
+      const s2 = u2 * u2 * (3 - 2 * u2);
+      slideU = 0.56 + 0.44 * s2;
+      rollRockX = -sSign * Math.sin(u2 * Math.PI) * 0.11;
+    } else {
+      slideU = 1;
+    }
+  }
+
+  tankGroup.position.set(
+    fallenX + (clearedX - fallenX) * slideU,
+    tankFallenY,
+    fallenZ + (clearedZ - fallenZ) * slideU
+  );
+  tankGroup.rotation.set(rollRockX, fallenRy + (clearedRy - fallenRy) * slideU, 0);
+  if (seamMesh) seamMesh.scale.set(1.24, 2.0, 1.24);
+
+  if (pipeStubMesh) {
+    pipeStubMesh.position.set(0.34, 2.805, -0.06);
+    pipeStubMesh.rotation.set(0.24, 0, -sSign * 0.32);
+  }
+
+  if (brokenStraps) {
+    for (let i = 0; i < brokenStraps.length; i += 1) {
+      const strap = brokenStraps[i];
+      strap.position.y = strapRestY + 0.14;
+      strap.rotation.z = i === 0 ? -0.58 : 0.64;
+      strap.rotation.x = 0.3;
+    }
+  }
+
+  if (leakGroup) leakGroup.visible = false;
+  if (leakStreams) {
+    for (let i = 0; i < leakStreams.length; i += 1) leakStreams[i].visible = false;
+  }
+  if (leakMat) leakMat.opacity = 0;
+  if (surgeGroup) surgeGroup.visible = false;
+  if (surgeMat) surgeMat.opacity = 0;
+  if (tankDustGroup) tankDustGroup.visible = false;
+  if (tankDustMat) tankDustMat.opacity = 0;
+
+  if (tankDebrisGroup && tankDebrisMeshes && tankDebrisConfigs) {
+    tankDebrisGroup.visible = true;
+    for (let i = 0; i < tankDebrisMeshes.length; i += 1) {
+      const dc = tankDebrisConfigs[i];
+      const frag = tankDebrisMeshes[i];
+      const winStart = 0.72 + (i / Math.max(1, tankDebrisMeshes.length)) * 0.12;
+      const winEnd = Math.min(1, winStart + 0.16);
+      const rawU =
+        p <= winStart
+          ? 0
+          : p >= winEnd
+            ? 1
+            : (p - winStart) / Math.max(1e-4, winEnd - winStart);
+      const s = rawU * rawU * (3 - 2 * rawU);
+      const arcY = Math.sin(rawU * Math.PI) * 0.055;
+      frag.position.set(
+        dc.endX + (dc.clearX - dc.endX) * s,
+        0.025 + arcY,
+        dc.endZ + (dc.clearZ - dc.endZ) * s
+      );
+      frag.rotation.set(0.14 + Math.sin(rawU * Math.PI) * 0.2, dc.rotY + s * 0.35, 0.08);
+    }
+  }
+
+  if (puddleMesh && puddleMat) {
+    const puddleCenterZ = Math.min(0.95, (surgeLength - 0.65) * 0.5);
+    const puddleScaleX = Math.min(0.96, surgeHalfWidth * 0.9);
+    const puddleScaleY = (surgeLength + 0.62) * 0.48;
+    const puddleCenterX = Math.max(-0.55, Math.min(0.55, fallenX * 0.26));
+    puddleMesh.visible = true;
+    puddleMesh.position.set(puddleCenterX, 0.012, puddleCenterZ);
+    puddleMesh.scale.set(puddleScaleX, puddleScaleY, 1);
+    puddleMat.opacity = 0.56 + (0.42 - 0.56) * p;
+  }
+
+  data._visualStateKey = p <= 1e-4 ? 'disabled' : data.isAftermathCleared ? 'disabled:cleared' : 'clearing';
+}
+
+export function computeSuspendedMachineryClearSlideU(clearProgress = 0) {
+  const p = Math.max(0, Math.min(1, Number(clearProgress) || 0));
+  const h1End = 0.26 / 0.6;
+  const repoEnd = 0.38 / 0.6;
+  const h2End = 0.5 / 0.6;
+  if (p <= 0) return 0;
+  if (p < h1End) {
+    const u1 = p / h1End;
+    const lag = Math.min(1, u1 / 0.16);
+    const lagSmooth = lag * lag * (3 - 2 * lag);
+    const drive = Math.max(0, Math.min(1, (u1 - 0.12) / 0.88));
+    const driveSmooth = drive * drive * (3 - 2 * drive);
+    return 0.018 * lagSmooth + 0.502 * driveSmooth;
+  }
+  if (p < repoEnd) {
+    return 0.52;
+  }
+  if (p < h2End) {
+    const u2 = (p - repoEnd) / (h2End - repoEnd);
+    const lag2 = Math.min(1, u2 / 0.12);
+    const drive2 = Math.max(0, Math.min(1, (u2 - 0.08) / 0.92));
+    const drive2Smooth = drive2 * drive2 * (3 - 2 * drive2);
+    return 0.52 + 0.014 * lag2 + 0.466 * drive2Smooth;
+  }
+  return 1;
+}
+
+export function updateSuspendedMachineryClearVisuals(
+  root,
+  clearProgress = 0,
+  approachLocalDir = null
+) {
+  const data = root?.userData;
+  if (!data || data.hazardType !== HAZARD_TYPES.FALLING_SUSPENDED_MACHINERY) return;
+
+  const {
+    pivotY = SUSPENDED_MACHINERY_CONSTANTS.pivotY,
+    fallenY = SUSPENDED_MACHINERY_CONSTANTS.fallenY,
+    sideSign = 1,
+    hasSideWall = false,
+    fallenLocalX: rawFallenX,
+    fallenLocalZ = SUSPENDED_MACHINERY_CONSTANTS.fallenLocalZ,
+    fallenRy: rawFallenRy,
+    clearedLocalX: rawClearedX,
+    clearedLocalZ: rawClearedZ,
+    clearedRy: rawClearedRy,
+    trolleyGroup,
+    rearCable,
+    frontCable,
+    rearCableStub,
+    frontCableStub,
+    machinePivotGroup,
+    machineBodyGroup,
+    warnBoltGroup,
+    machWarnDustGroup,
+    machWarnDustMat,
+    impactDebrisGroup,
+    impactDebrisMeshes,
+    impactDebrisConfigs,
+    impactDustGroup,
+    impactDustMeshes,
+    impactDustConfigs,
+    dustMat,
+  } = data;
+
+  if (!machinePivotGroup || !machineBodyGroup) return;
+
+  const p = Math.max(0, Math.min(1, Number(clearProgress) || 0));
+  data.machineryClearProgress = p;
+  if (approachLocalDir) {
+    data.machineryApproachDir = approachLocalDir;
+  }
+
+  const sSign = sideSign >= 0 ? 1 : -1;
+  const fallenLocalY = fallenY - pivotY;
+  const fallenX = Number.isFinite(rawFallenX)
+    ? rawFallenX
+    : sSign * SUSPENDED_MACHINERY_CONSTANTS.fallenLocalX;
+  const fallenZ = fallenLocalZ;
+  const fallenRy = Number.isFinite(rawFallenRy)
+    ? rawFallenRy
+    : sSign * SUSPENDED_MACHINERY_CONSTANTS.fallenRy;
+  const clearedX = Number.isFinite(rawClearedX)
+    ? rawClearedX
+    : sSign *
+      (hasSideWall
+        ? SUSPENDED_MACHINERY_CONSTANTS.clearedLocalX
+        : SUSPENDED_MACHINERY_CONSTANTS.clearedOpenLocalX);
+  const clearedZ = Number.isFinite(rawClearedZ)
+    ? rawClearedZ
+    : hasSideWall
+      ? SUSPENDED_MACHINERY_CONSTANTS.clearedLocalZ
+      : SUSPENDED_MACHINERY_CONSTANTS.clearedOpenLocalZ;
+  const clearedRy = Number.isFinite(rawClearedRy)
+    ? rawClearedRy
+    : sSign * SUSPENDED_MACHINERY_CONSTANTS.clearedRy;
+
+  const h1End = 0.26 / 0.6;
+  const repoEnd = 0.38 / 0.6;
+  const h2End = 0.5 / 0.6;
+  const slideU = computeSuspendedMachineryClearSlideU(p);
+  let skidRockRz = 0;
+  let skidPitchRx = 0;
+  if (p > 0 && p < h1End) {
+    const u1 = p / h1End;
+    const bell1 = Math.sin(u1 * Math.PI);
+    const shudder1 = Math.sin(u1 * Math.PI * 3) * (1 - u1) * 0.015;
+    skidRockRz = -sSign * (bell1 * 0.088 + shudder1);
+    skidPitchRx = bell1 * 0.044;
+  } else if (p >= repoEnd && p < h2End) {
+    const u2 = (p - repoEnd) / (h2End - repoEnd);
+    const bell2 = Math.sin(u2 * Math.PI);
+    skidRockRz = -sSign * bell2 * 0.064;
+    skidPitchRx = bell2 * 0.032;
+  }
+
+  const curRx = Math.PI * 0.5 + skidPitchRx;
+  const curRy = fallenRy + (clearedRy - fallenRy) * slideU;
+  const curRz = skidRockRz;
+
+  _slabEuler.set(curRx, curRy, curRz, 'YXZ');
+  _slabRotMat.makeRotationFromEuler(_slabEuler);
+  const m = _slabRotMat.elements;
+  const minCenterY =
+    Math.abs(m[1]) * 0.46 +
+    Math.abs(m[5]) * 0.3 +
+    Math.abs(m[9]) * 0.33 -
+    m[5] * 0.035 +
+    0.008;
+  const curY = Math.max(minCenterY - pivotY, fallenLocalY);
+
+  machinePivotGroup.position.set(0, pivotY, 0);
+  machinePivotGroup.rotation.set(0, 0, 0);
+  machineBodyGroup.position.set(
+    fallenX + (clearedX - fallenX) * slideU,
+    curY,
+    fallenZ + (clearedZ - fallenZ) * slideU
+  );
+  machineBodyGroup.rotation.set(curRx, curRy, curRz);
+
+  const settledTrolleyZ = 0.14;
+  if (trolleyGroup) {
+    trolleyGroup.position.set(0, pivotY, settledTrolleyZ);
+    trolleyGroup.rotation.set(0.08, 0, -sSign * 0.06);
+  }
+  if (rearCable) {
+    rearCable.position.set(0, pivotY - 0.12, settledTrolleyZ - 0.22);
+    rearCable.rotation.set(-0.22, 0, 0.14);
+    rearCable.scale.set(1, 0.22, 1);
+  }
+  if (frontCable) {
+    frontCable.position.set(0, pivotY - 0.12, settledTrolleyZ + 0.22);
+    frontCable.rotation.set(0.18, 0, -0.1);
+    frontCable.scale.set(1, 0.2, 1);
+  }
+  if (rearCableStub) {
+    rearCableStub.visible = true;
+    rearCableStub.rotation.set(0.55, 0, -sSign * 0.25);
+    rearCableStub.scale.set(1, 0.11, 1);
+  }
+  if (frontCableStub) {
+    frontCableStub.visible = true;
+    frontCableStub.rotation.set(-0.48, 0, sSign * 0.22);
+    frontCableStub.scale.set(1, 0.12, 1);
+  }
+  if (warnBoltGroup) warnBoltGroup.visible = false;
+  if (machWarnDustGroup) machWarnDustGroup.visible = false;
+  if (machWarnDustMat) machWarnDustMat.opacity = 0;
+
+  const impactDustAllowed = isParticleBufferAllowed(impactDustGroup, data);
+  if (impactDustGroup && impactDustMeshes && impactDustConfigs && dustMat) {
+    let dragEnv = 0;
+    if (p > 0.04 && p < h1End) {
+      dragEnv = Math.sin(((p - 0.04) / (h1End - 0.04)) * Math.PI);
+    } else if (p > repoEnd && p < h2End) {
+      dragEnv = Math.sin(((p - repoEnd) / (h2End - repoEnd)) * Math.PI) * 0.85;
+    }
+    const showDragDust = impactDustAllowed && dragEnv > 0.02;
+    impactDustGroup.visible = showDragDust;
+    if (showDragDust) {
+      dustMat.opacity = 0.18 * Math.max(0, dragEnv);
+      const curMachX = machineBodyGroup.position.x;
+      const curMachZ = machineBodyGroup.position.z;
+      for (let i = 0; i < impactDustMeshes.length; i += 1) {
+        const dc = impactDustConfigs[i];
+        const puff = impactDustMeshes[i];
+        const spread = 0.35 + dragEnv * 0.45;
+        puff.position.set(
+          curMachX + (dc.dx - fallenX) * 0.42 * spread,
+          0.08 + dc.riseY * 0.32 * dragEnv,
+          curMachZ + (dc.dz - fallenZ) * 0.42 * spread
+        );
+        puff.scale.setScalar(dc.baseScale * (0.38 + dragEnv * 0.55));
+      }
+    } else {
+      dustMat.opacity = 0;
+    }
+  }
+
+  if (impactDebrisGroup && impactDebrisMeshes && impactDebrisConfigs) {
+    impactDebrisGroup.visible = true;
+    for (let i = 0; i < impactDebrisMeshes.length; i += 1) {
+      const dc = impactDebrisConfigs[i];
+      const frag = impactDebrisMeshes[i];
+      const winStart = h2End - 0.015 + (i / Math.max(1, impactDebrisMeshes.length)) * 0.075;
+      const winEnd = Math.min(1, winStart + 0.11);
+      const rawU =
+        p <= winStart
+          ? 0
+          : p >= winEnd
+            ? 1
+            : (p - winStart) / Math.max(1e-4, winEnd - winStart);
+      const s = rawU * rawU * (3 - 2 * rawU);
+      const arcY = Math.sin(rawU * Math.PI) * 0.05;
+      frag.position.set(
+        dc.endX + (dc.clearX - dc.endX) * s,
+        0.028 + arcY,
+        dc.endZ + (dc.clearZ - dc.endZ) * s
+      );
+      frag.rotation.set(0.18 + Math.sin(rawU * Math.PI) * 0.22, dc.rotY + s * 0.35, 0.12);
+    }
+  }
+
+  data._visualStateKey = p <= 1e-4 ? 'disabled' : data.isAftermathCleared ? 'disabled:cleared' : 'clearing';
+}
+
+export function computeVentilationDuctClearSlideU(clearProgress = 0) {
+  const p = Math.max(0, Math.min(1, Number(clearProgress) || 0));
+  const h1End = 0.26 / 0.6;
+  const repoEnd = 0.38 / 0.6;
+  const h2End = 0.52 / 0.6;
+  if (p <= 0) return 0;
+  if (p < h1End) {
+    const u1 = p / h1End;
+    const lag = Math.min(1, u1 / 0.19);
+    const lagSmooth = lag * lag * (3 - 2 * lag);
+    const drive = Math.max(0, Math.min(1, (u1 - 0.15) / 0.85));
+    const driveSmooth = drive * drive * (3 - 2 * drive);
+    return 0.008 * lagSmooth + 0.452 * driveSmooth;
+  }
+  if (p < repoEnd) {
+    return 0.46;
+  }
+  if (p < h2End) {
+    const u2 = (p - repoEnd) / (h2End - repoEnd);
+    const lag2 = Math.min(1, u2 / 0.11);
+    const lag2Smooth = lag2 * lag2 * (3 - 2 * lag2);
+    const drive2 = Math.max(0, Math.min(1, (u2 - 0.08) / 0.92));
+    const drive2Smooth = drive2 * drive2 * (3 - 2 * drive2);
+    return 0.46 + 0.008 * lag2Smooth + 0.532 * drive2Smooth;
+  }
+  return 1;
+}
+
+export function updateVentilationDuctClearVisuals(
+  root,
+  clearProgress = 0,
+  approachLocalDir = null
+) {
+  const data = root?.userData;
+  if (!data || data.hazardType !== HAZARD_TYPES.VENTILATION_DUCT_COLLAPSE) return;
+
+  const {
+    ductRestY = VENTILATION_DUCT_CONSTANTS.ductRestYRib,
+    hangerPivotY = VENTILATION_DUCT_CONSTANTS.ceilingAnchorY,
+    hangerZ = 0.78,
+    pivotZ = VENTILATION_DUCT_CONSTANTS.pivotZ,
+    fallenY = VENTILATION_DUCT_CONSTANTS.fallenY,
+    sideSign = 1,
+    hasSideWall = false,
+    fallenLocalX: rawFallenX,
+    fallenLocalZ = VENTILATION_DUCT_CONSTANTS.fallenLocalZ,
+    fallenRy: rawFallenRy,
+    clearedLocalX: rawClearedX,
+    clearedLocalZ: rawClearedZ,
+    clearedRy: rawClearedRy,
+    ductWidth = VENTILATION_DUCT_CONSTANTS.ductWidth,
+    ductHeight = VENTILATION_DUCT_CONSTANTS.ductHeight,
+    ductLen = VENTILATION_DUCT_CONSTANTS.ductLen,
+    rearHangerGroup,
+    frontHangerGroup,
+    ductPivotGroup,
+    ductBodyGroup,
+    warnScrewGroup,
+    warnDustGroup,
+    warnDustMat,
+    ductDebrisGroup,
+    ductDebrisMeshes,
+    ductDebrisConfigs,
+    ductImpactDustGroup,
+    ductImpactDustMeshes,
+    ductImpactDustConfigs,
+    ductImpactDustMat,
+  } = data;
+
+  if (!ductPivotGroup || !ductBodyGroup) return;
+
+  const p = Math.max(0, Math.min(1, Number(clearProgress) || 0));
+  data.ductClearProgress = p;
+  if (approachLocalDir) {
+    data.ductApproachDir = approachLocalDir;
+  }
+
+  const sSign = sideSign >= 0 ? 1 : -1;
+  const fallenLocalY = fallenY - ductRestY;
+  const fallenX = Number.isFinite(rawFallenX)
+    ? rawFallenX
+    : sSign * VENTILATION_DUCT_CONSTANTS.fallenLocalX;
+  const fallenZ = fallenLocalZ;
+  const fallenRy = Number.isFinite(rawFallenRy)
+    ? rawFallenRy
+    : sSign * VENTILATION_DUCT_CONSTANTS.fallenRy;
+  const clearedX = Number.isFinite(rawClearedX)
+    ? rawClearedX
+    : sSign *
+      (hasSideWall
+        ? VENTILATION_DUCT_CONSTANTS.clearedLocalX
+        : VENTILATION_DUCT_CONSTANTS.clearedOpenLocalX);
+  const clearedZ = Number.isFinite(rawClearedZ)
+    ? rawClearedZ
+    : hasSideWall
+      ? VENTILATION_DUCT_CONSTANTS.clearedLocalZ
+      : VENTILATION_DUCT_CONSTANTS.clearedOpenLocalZ;
+  const clearedRy = Number.isFinite(rawClearedRy)
+    ? rawClearedRy
+    : sSign * VENTILATION_DUCT_CONSTANTS.clearedRy;
+
+  const h1End = 0.26 / 0.6;
+  const repoEnd = 0.38 / 0.6;
+  const h2End = 0.52 / 0.6;
+  const slideU = computeVentilationDuctClearSlideU(p);
+
+  let ductRockRz = 0;
+  let ductPitchRx = 0;
+  if (p > 0 && p < h1End) {
+    const u1 = p / h1End;
+    const bell1 = Math.sin(u1 * Math.PI);
+    const preBreakShudder =
+      u1 < 0.24 ? Math.sin(u1 * Math.PI * 6) * (1 - u1 / 0.24) * 0.014 : 0;
+    const slideShudder1 = Math.sin(u1 * Math.PI * 3.2) * (1 - u1) * 0.008;
+    ductRockRz = -sSign * (bell1 * 0.044 + preBreakShudder + slideShudder1);
+    ductPitchRx = bell1 * 0.02;
+  } else if (p >= repoEnd && p < h2End) {
+    const u2 = (p - repoEnd) / (h2End - repoEnd);
+    const bell2 = Math.sin(u2 * Math.PI) * (1 - 0.35 * u2);
+    const slideShudder2 = Math.sin(u2 * Math.PI * 2.5) * (1 - u2) * 0.006;
+    ductRockRz = -sSign * (bell2 * 0.032 + slideShudder2);
+    ductPitchRx = bell2 * 0.014;
+  }
+
+  const curRx = ductPitchRx;
+  const curRy = fallenRy + (clearedRy - fallenRy) * slideU;
+  const curRz = ductRockRz;
+
+  const halfAx = (ductWidth + 0.06) * 0.5;
+  const halfAy = (ductHeight + 0.06) * 0.5;
+  const halfAz = ductLen * 0.5 + 0.015;
+  _slabEuler.set(curRx, curRy, curRz, 'YXZ');
+  _slabRotMat.makeRotationFromEuler(_slabEuler);
+  const m = _slabRotMat.elements;
+  const minCenterY =
+    Math.abs(m[1]) * halfAx +
+    Math.abs(m[5]) * halfAy +
+    Math.abs(m[9]) * halfAz +
+    0.004;
+  const curLocalY = Math.max(minCenterY - ductRestY, fallenLocalY);
+  const curLocalX = fallenX + (clearedX - fallenX) * slideU;
+  const curLocalZ = fallenZ + (clearedZ - fallenZ) * slideU;
+
+  ductPivotGroup.position.set(0, ductRestY, pivotZ);
+  ductPivotGroup.rotation.set(0, 0, 0);
+  ductBodyGroup.position.set(curLocalX, curLocalY, curLocalZ - pivotZ);
+  ductBodyGroup.rotation.set(curRx, curRy, curRz);
+
+  if (rearHangerGroup) {
+    rearHangerGroup.position.set(0, hangerPivotY - 0.05, -hangerZ);
+    rearHangerGroup.rotation.set(0.12, 0, -sSign * 0.08);
+  }
+  if (frontHangerGroup) {
+    frontHangerGroup.position.set(sSign * 0.04, hangerPivotY - 0.24, hangerZ);
+    frontHangerGroup.rotation.set(-0.48, 0, sSign * 0.52);
+  }
+  if (warnScrewGroup) warnScrewGroup.visible = false;
+  if (warnDustGroup) warnDustGroup.visible = false;
+  if (warnDustMat) warnDustMat.opacity = 0;
+
+  const impactDustAllowed = isParticleBufferAllowed(ductImpactDustGroup, data);
+  if (
+    ductImpactDustGroup &&
+    ductImpactDustMeshes &&
+    ductImpactDustConfigs &&
+    ductImpactDustMat
+  ) {
+    let dragEnv = 0;
+    const break1 = h1End * 0.14;
+    const break2 = repoEnd + (h2End - repoEnd) * 0.08;
+    if (p > break1 && p < h1End) {
+      dragEnv = Math.sin(((p - break1) / (h1End - break1)) * Math.PI);
+    } else if (p > break2 && p < h2End) {
+      dragEnv = Math.sin(((p - break2) / (h2End - break2)) * Math.PI) * 0.85;
+    }
+    const showDragDust = impactDustAllowed && dragEnv > 0.02;
+    ductImpactDustGroup.visible = showDragDust;
+    if (showDragDust) {
+      ductImpactDustMat.opacity = 0.16 * Math.max(0, dragEnv);
+      for (let i = 0; i < ductImpactDustMeshes.length; i += 1) {
+        const dc = ductImpactDustConfigs[i];
+        const puff = ductImpactDustMeshes[i];
+        const spread = 0.35 + dragEnv * 0.45;
+        puff.position.set(
+          curLocalX + (dc.dx - fallenX * 0.35) * 0.45 * spread,
+          0.07 + dc.riseY * 0.28 * dragEnv,
+          curLocalZ + (dc.dz - fallenZ) * 0.4 * spread
+        );
+        puff.scale.setScalar(dc.baseScale * (0.36 + dragEnv * 0.52));
+      }
+    } else {
+      ductImpactDustMat.opacity = 0;
+    }
+  }
+
+  if (ductDebrisGroup && ductDebrisMeshes && ductDebrisConfigs) {
+    ductDebrisGroup.visible = true;
+    for (let i = 0; i < ductDebrisMeshes.length; i += 1) {
+      const dc = ductDebrisConfigs[i];
+      const shard = ductDebrisMeshes[i];
+      const winStart = h2End - 0.02 + (i / Math.max(1, ductDebrisMeshes.length)) * 0.065;
+      const winEnd = Math.min(1, winStart + 0.095);
+      const rawU =
+        p <= winStart
+          ? 0
+          : p >= winEnd
+            ? 1
+            : (p - winStart) / Math.max(1e-4, winEnd - winStart);
+      const s = rawU * rawU * (3 - 2 * rawU);
+      const arcY = Math.sin(rawU * Math.PI) * 0.042;
+      shard.position.set(
+        dc.endX + (dc.clearX - dc.endX) * s,
+        0.018 + arcY,
+        dc.endZ + (dc.clearZ - dc.endZ) * s
+      );
+      shard.rotation.set(0.14 + Math.sin(rawU * Math.PI) * 0.2, dc.rotY + s * 0.35, 0.1);
+    }
+  }
+
+  data._visualStateKey = p <= 1e-4 ? 'disabled' : data.isAftermathCleared ? 'disabled:cleared' : 'clearing';
 }
 
 /**

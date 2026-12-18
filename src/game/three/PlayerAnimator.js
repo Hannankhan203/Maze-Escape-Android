@@ -53,6 +53,31 @@ export const ELECTRICAL_WIRING_ANIM_MODES = Object.freeze({
   NEUTRALIZE: 'neutralize',
 });
 
+export const FLOOR_GRATE_ANIM_MODES = Object.freeze({
+  NONE: 'none',
+  SECURE: 'secure',
+});
+
+export const WALL_COLLAPSE_ANIM_MODES = Object.freeze({
+  NONE: 'none',
+  CLEAR: 'clear',
+});
+
+export const WATER_TANK_ANIM_MODES = Object.freeze({
+  NONE: 'none',
+  CLEAR: 'clear',
+});
+
+export const SUSPENDED_MACHINERY_ANIM_MODES = Object.freeze({
+  NONE: 'none',
+  CLEAR: 'clear',
+});
+
+export const VENTILATION_DUCT_ANIM_MODES = Object.freeze({
+  NONE: 'none',
+  CLEAR: 'clear',
+});
+
 export const METAL_CUPBOARD_ANIM_MODES = {
   NONE: 'none',
   ENTER_OPEN: 'enter_open',
@@ -404,6 +429,75 @@ export class PlayerAnimator {
     this._elecGazeDown = 0;
     this._elecRelease = 0;
 
+    // Procedural Collapsing Floor Grate Trench-Cover Securing channels (zero per-frame allocations)
+    this._grateMode = FLOOR_GRATE_ANIM_MODES.NONE;
+    this._grateProgress = 0;
+    this._grateBlend = 0;
+    this._grateCrouch = 0;
+    this._grateReach = 0;
+    this._grateSeat = 0;
+    this._grateBolt = 0;
+    this._grateBoltWave = 0;
+    this._grateEffort = 0;
+    this._grateGazeDown = 0;
+    this._grateRelease = 0;
+
+    // Procedural Fallen Wall Masonry Clearing channels (zero per-frame allocations)
+    this._wcMode = WALL_COLLAPSE_ANIM_MODES.NONE;
+    this._wcProgress = 0;
+    this._wcBlend = 0;
+    this._wcCrouch = 0;
+    this._wcReach = 0;
+    this._wcGrip = 0;
+    this._wcLift = 0;
+    this._wcCarryTurn = 0;
+    this._wcSweepWave = 0;
+    this._wcEffort = 0;
+    this._wcGazeDown = 0;
+    this._wcRelease = 0;
+
+    // Procedural Fallen Water Tank Bracing & Clearing channels (zero per-frame allocations)
+    this._wtMode = WATER_TANK_ANIM_MODES.NONE;
+    this._wtProgress = 0;
+    this._wtBlend = 0;
+    this._wtCrouch = 0;
+    this._wtReach = 0;
+    this._wtGrip = 0;
+    this._wtHeave = 0;
+    this._wtShiftTurn = 0;
+    this._wtSweepWave = 0;
+    this._wtEffort = 0;
+    this._wtGazeDown = 0;
+    this._wtRelease = 0;
+
+    // Procedural Fallen Suspended Machinery Clearing channels (zero per-frame allocations)
+    this._smMode = SUSPENDED_MACHINERY_ANIM_MODES.NONE;
+    this._smProgress = 0;
+    this._smBlend = 0;
+    this._smCrouch = 0;
+    this._smReach = 0;
+    this._smGrip = 0;
+    this._smHeave = 0;
+    this._smShiftTurn = 0;
+    this._smSweepWave = 0;
+    this._smEffort = 0;
+    this._smGazeDown = 0;
+    this._smRelease = 0;
+
+    // Procedural Fallen Ventilation Duct Clearing channels (zero per-frame allocations)
+    this._ductMode = VENTILATION_DUCT_ANIM_MODES.NONE;
+    this._ductProgress = 0;
+    this._ductBlend = 0;
+    this._ductCrouch = 0;
+    this._ductReach = 0;
+    this._ductGrip = 0;
+    this._ductHeave = 0;
+    this._ductShiftTurn = 0;
+    this._ductSweepWave = 0;
+    this._ductEffort = 0;
+    this._ductGazeDown = 0;
+    this._ductRelease = 0;
+
     // Procedural Metal Cupboard hiding channels
     this._cupboardMode = METAL_CUPBOARD_ANIM_MODES.NONE;
     this._cupboardProgress = 0;
@@ -548,6 +642,14 @@ export class PlayerAnimator {
     this.clearPipesState();
     this.clearSteamRepairState();
     this.clearElectricalNeutralizeState();
+  }
+
+  clearP06HazardStates() {
+    this.clearFloorGrateState();
+    this.clearWallCollapseState();
+    this.clearWaterTankState();
+    this.clearSuspendedMachineryState();
+    this.clearVentilationDuctState();
   }
 
   initialize(playerGroup, options = {}) {
@@ -1125,6 +1227,169 @@ export class PlayerAnimator {
     this._elecRelease = 0;
   }
 
+  getFloorGrateState() {
+    return {
+      mode: this._grateMode,
+      floorGrateMode: this._grateMode,
+      floorGrateProgress: this._grateProgress,
+      floorGrateBlend: this._grateBlend,
+      floorGrateCrouch: this._grateCrouch,
+      floorGrateReach: this._grateReach,
+      floorGrateSeat: this._grateSeat,
+      floorGrateBolt: this._grateBolt,
+      floorGrateBoltWave: this._grateBoltWave,
+      floorGrateEffort: this._grateEffort,
+      floorGrateGazeDown: this._grateGazeDown,
+      floorGrateRelease: this._grateRelease,
+    };
+  }
+
+  clearFloorGrateState() {
+    this._grateMode = FLOOR_GRATE_ANIM_MODES.NONE;
+    this._grateProgress = 0;
+    this._grateBlend = 0;
+    this._grateCrouch = 0;
+    this._grateReach = 0;
+    this._grateSeat = 0;
+    this._grateBolt = 0;
+    this._grateBoltWave = 0;
+    this._grateEffort = 0;
+    this._grateGazeDown = 0;
+    this._grateRelease = 0;
+  }
+
+  getWallCollapseState() {
+    return {
+      mode: this._wcMode,
+      wallCollapseMode: this._wcMode,
+      wallCollapseProgress: this._wcProgress,
+      wallCollapseBlend: this._wcBlend,
+      wallCollapseCrouch: this._wcCrouch,
+      wallCollapseReach: this._wcReach,
+      wallCollapseGrip: this._wcGrip,
+      wallCollapseLift: this._wcLift,
+      wallCollapseCarryTurn: this._wcCarryTurn,
+      wallCollapseSweepWave: this._wcSweepWave,
+      wallCollapseEffort: this._wcEffort,
+      wallCollapseGazeDown: this._wcGazeDown,
+      wallCollapseRelease: this._wcRelease,
+    };
+  }
+
+  clearWallCollapseState() {
+    this._wcMode = WALL_COLLAPSE_ANIM_MODES.NONE;
+    this._wcProgress = 0;
+    this._wcBlend = 0;
+    this._wcCrouch = 0;
+    this._wcReach = 0;
+    this._wcGrip = 0;
+    this._wcLift = 0;
+    this._wcCarryTurn = 0;
+    this._wcSweepWave = 0;
+    this._wcEffort = 0;
+    this._wcGazeDown = 0;
+    this._wcRelease = 0;
+  }
+
+  getWaterTankState() {
+    return {
+      mode: this._wtMode,
+      waterTankMode: this._wtMode,
+      waterTankProgress: this._wtProgress,
+      waterTankBlend: this._wtBlend,
+      waterTankCrouch: this._wtCrouch,
+      waterTankReach: this._wtReach,
+      waterTankGrip: this._wtGrip,
+      waterTankHeave: this._wtHeave,
+      waterTankShiftTurn: this._wtShiftTurn,
+      waterTankSweepWave: this._wtSweepWave,
+      waterTankEffort: this._wtEffort,
+      waterTankGazeDown: this._wtGazeDown,
+      waterTankRelease: this._wtRelease,
+    };
+  }
+
+  clearWaterTankState() {
+    this._wtMode = WATER_TANK_ANIM_MODES.NONE;
+    this._wtProgress = 0;
+    this._wtBlend = 0;
+    this._wtCrouch = 0;
+    this._wtReach = 0;
+    this._wtGrip = 0;
+    this._wtHeave = 0;
+    this._wtShiftTurn = 0;
+    this._wtSweepWave = 0;
+    this._wtEffort = 0;
+    this._wtGazeDown = 0;
+    this._wtRelease = 0;
+  }
+
+  getSuspendedMachineryState() {
+    return {
+      mode: this._smMode,
+      suspendedMachineryMode: this._smMode,
+      suspendedMachineryProgress: this._smProgress,
+      suspendedMachineryBlend: this._smBlend,
+      suspendedMachineryCrouch: this._smCrouch,
+      suspendedMachineryReach: this._smReach,
+      suspendedMachineryGrip: this._smGrip,
+      suspendedMachineryHeave: this._smHeave,
+      suspendedMachineryShiftTurn: this._smShiftTurn,
+      suspendedMachinerySweepWave: this._smSweepWave,
+      suspendedMachineryEffort: this._smEffort,
+      suspendedMachineryGazeDown: this._smGazeDown,
+      suspendedMachineryRelease: this._smRelease,
+    };
+  }
+
+  clearSuspendedMachineryState() {
+    this._smMode = SUSPENDED_MACHINERY_ANIM_MODES.NONE;
+    this._smProgress = 0;
+    this._smBlend = 0;
+    this._smCrouch = 0;
+    this._smReach = 0;
+    this._smGrip = 0;
+    this._smHeave = 0;
+    this._smShiftTurn = 0;
+    this._smSweepWave = 0;
+    this._smEffort = 0;
+    this._smGazeDown = 0;
+    this._smRelease = 0;
+  }
+
+  getVentilationDuctState() {
+    return {
+      mode: this._ductMode,
+      ventilationDuctMode: this._ductMode,
+      ventilationDuctProgress: this._ductProgress,
+      ventilationDuctBlend: this._ductBlend,
+      ventilationDuctCrouch: this._ductCrouch,
+      ventilationDuctReach: this._ductReach,
+      ventilationDuctGrip: this._ductGrip,
+      ventilationDuctHeave: this._ductHeave,
+      ventilationDuctShiftTurn: this._ductShiftTurn,
+      ventilationDuctSweepWave: this._ductSweepWave,
+      ventilationDuctEffort: this._ductEffort,
+      ventilationDuctGazeDown: this._ductGazeDown,
+      ventilationDuctRelease: this._ductRelease,
+    };
+  }
+
+  clearVentilationDuctState() {
+    this._ductMode = VENTILATION_DUCT_ANIM_MODES.NONE;
+    this._ductProgress = 0;
+    this._ductBlend = 0;
+    this._ductCrouch = 0;
+    this._ductReach = 0;
+    this._ductGrip = 0;
+    this._ductHeave = 0;
+    this._ductShiftTurn = 0;
+    this._ductSweepWave = 0;
+    this._ductEffort = 0;
+    this._ductGazeDown = 0;
+    this._ductRelease = 0;
+  }
+
   _applyNeutralPose() {
     const rig = this.playerGroup?.userData?.isDisposed ? null : this.rig;
     if (!rig) return;
@@ -1224,6 +1489,7 @@ export class PlayerAnimator {
     this.clearFloorHatchState();
     this.clearStorageShelvesState();
     this.clearP05HazardStates();
+    this.clearP06HazardStates();
     this._applyNeutralPose();
     if (this.rig?.flareGun && !this.rig.flareGun.isDisposed) {
       this.rig.flareGun.resetReloadVisuals?.(true);
@@ -2047,6 +2313,735 @@ export class PlayerAnimator {
     const ewGazeDown = this._elecGazeDown;
     const ewRelease = this._elecRelease;
     const ewArmWeight = clamp(Math.max(ewReach, ewBlend * 0.92), 0, 1);
+
+    // --- Collapsing Floor Grate Physical Trench-Cover Securing Kinematics ---
+    const grateInput = motionState?.floorGrate || null;
+    const nextGrateMode =
+      grateInput && typeof grateInput.mode === 'string'
+        ? grateInput.mode
+        : FLOOR_GRATE_ANIM_MODES.NONE;
+    const nextGrateProgress = Number.isFinite(grateInput?.progress)
+      ? clamp(grateInput.progress, 0, 1)
+      : 0;
+
+    let targetFGBlend = 0;
+    let targetFGCrouch = 0;
+    let targetFGReach = 0;
+    let targetFGSeat = 0;
+    let targetFGBolt = 0;
+    let targetFGBoltWave = 0;
+    let targetFGEffort = 0;
+    let targetFGGazeDown = 0;
+    let targetFGRelease = 0;
+
+    if (nextGrateMode === FLOOR_GRATE_ANIM_MODES.SECURE) {
+      targetFGBlend = 1;
+      const p = nextGrateProgress;
+      if (p < 0.2) {
+        const u = smoothstep01(p / 0.2);
+        targetFGCrouch = 0.24 * u;
+        targetFGReach = 0.34 * u;
+        targetFGGazeDown = 0.45 * u;
+        targetFGEffort = 0.12 * u;
+      } else if (p < 0.38) {
+        const u = smoothstep01((p - 0.2) / 0.18);
+        targetFGCrouch = lerp(0.24, 0.92, u);
+        targetFGReach = lerp(0.34, 0.78, u);
+        targetFGGazeDown = lerp(0.45, 0.88, u);
+        targetFGEffort = lerp(0.12, 0.42, u);
+      } else if (p < 0.62) {
+        const u = smoothstep01((p - 0.38) / 0.24);
+        targetFGCrouch = 0.92 + 0.03 * Math.sin(u * Math.PI);
+        targetFGReach = lerp(0.78, 0.96, u);
+        targetFGSeat = u;
+        targetFGGazeDown = 0.9;
+        targetFGEffort = lerp(0.55, 0.86, Math.sin(u * Math.PI * 0.85));
+      } else if (p < 0.8) {
+        const u = clamp((p - 0.62) / 0.18, 0, 1);
+        targetFGCrouch = lerp(0.92, 0.88, u);
+        targetFGReach = lerp(0.96, 0.88, u);
+        targetFGSeat = 1;
+        targetFGBolt = 1;
+        targetFGBoltWave = Math.sin(u * Math.PI * 2);
+        targetFGGazeDown = 0.9;
+        targetFGEffort = 0.88 * (0.75 + 0.25 * Math.abs(targetFGBoltWave));
+      } else if (p < 0.89) {
+        const u = smoothstep01((p - 0.8) / 0.09);
+        targetFGCrouch = lerp(0.88, 0.56, u);
+        targetFGReach = lerp(0.88, 0.38, u);
+        targetFGSeat = lerp(1, 0.3, u);
+        targetFGBolt = lerp(1, 0, u);
+        targetFGRelease = u;
+        targetFGGazeDown = lerp(0.9, 0.5, u);
+        targetFGEffort = lerp(0.5, 0.12, u);
+      } else {
+        const u = smoothstep01((p - 0.89) / 0.11);
+        targetFGBlend = lerp(1, 0.06, u);
+        targetFGCrouch = lerp(0.56, 0, u);
+        targetFGReach = lerp(0.38, 0, u);
+        targetFGSeat = lerp(0.3, 0, u);
+        targetFGRelease = lerp(1, 0, u);
+        targetFGGazeDown = lerp(0.5, 0, u);
+        targetFGEffort = lerp(0.12, 0, u);
+      }
+    }
+
+    const fgRate = nextGrateMode === FLOOR_GRATE_ANIM_MODES.NONE ? 13 : 16;
+    const fgAlpha = dt > 0 ? 1 - Math.exp(-fgRate * dt) : 1;
+    const fgWaveAlpha = dt > 0 ? 1 - Math.exp(-26 * dt) : 1;
+    this._grateMode = nextGrateMode;
+    this._grateProgress = nextGrateProgress;
+    this._grateBlend += (targetFGBlend - this._grateBlend) * fgAlpha;
+    this._grateCrouch += (targetFGCrouch - this._grateCrouch) * fgAlpha;
+    this._grateReach += (targetFGReach - this._grateReach) * fgAlpha;
+    this._grateSeat += (targetFGSeat - this._grateSeat) * fgAlpha;
+    this._grateBolt += (targetFGBolt - this._grateBolt) * fgAlpha;
+    this._grateBoltWave += (targetFGBoltWave - this._grateBoltWave) * fgWaveAlpha;
+    this._grateEffort += (targetFGEffort - this._grateEffort) * fgAlpha;
+    this._grateGazeDown += (targetFGGazeDown - this._grateGazeDown) * fgAlpha;
+    this._grateRelease += (targetFGRelease - this._grateRelease) * fgAlpha;
+
+    if (nextGrateMode === FLOOR_GRATE_ANIM_MODES.NONE && this._grateBlend < 0.002) {
+      this._grateBlend = 0;
+      this._grateCrouch = 0;
+      this._grateReach = 0;
+      this._grateSeat = 0;
+      this._grateBolt = 0;
+      this._grateBoltWave = 0;
+      this._grateEffort = 0;
+      this._grateGazeDown = 0;
+      this._grateRelease = 0;
+    }
+
+    const fgBlend = this._grateBlend;
+    const fgCrouch = this._grateCrouch;
+    const fgReach = this._grateReach;
+    const fgSeat = this._grateSeat;
+    const fgBolt = this._grateBolt;
+    const fgBoltWave = this._grateBoltWave;
+    const fgEffort = this._grateEffort;
+    const fgGazeDown = this._grateGazeDown;
+    const fgRelease = this._grateRelease;
+    const fgArmWeight = clamp(Math.max(fgReach, fgBlend * 0.92), 0, 1);
+
+    // --- Fallen Wall Masonry Two-Handed Lift, Carry-to-Wall, Reposition & Sweep Kinematics ---
+    const wcInput = motionState?.wallCollapse || null;
+    const nextWCMode =
+      wcInput && typeof wcInput.mode === 'string'
+        ? wcInput.mode
+        : WALL_COLLAPSE_ANIM_MODES.NONE;
+    const nextWCProgress = Number.isFinite(wcInput?.progress)
+      ? clamp(wcInput.progress, 0, 1)
+      : 0;
+    const wcTurnSign =
+      Number.isFinite(wcInput?.turnSign) && wcInput.turnSign !== 0
+        ? Math.sign(wcInput.turnSign)
+        : 1;
+
+    let targetWCBlend = 0;
+    let targetWCCrouch = 0;
+    let targetWCReach = 0;
+    let targetWCGrip = 0;
+    let targetWCLift = 0;
+    let targetWCCarryTurn = 0;
+    let targetWCSweepWave = 0;
+    let targetWCEffort = 0;
+    let targetWCGazeDown = 0;
+    let targetWCRelease = 0;
+
+    if (nextWCMode === WALL_COLLAPSE_ANIM_MODES.CLEAR) {
+      targetWCBlend = 1;
+      const p = nextWCProgress;
+      if (p < 0.14) {
+        const u = smoothstep01(p / 0.14);
+        targetWCCrouch = 0.22 * u;
+        targetWCReach = 0.3 * u;
+        targetWCGazeDown = 0.44 * u;
+        targetWCEffort = 0.14 * u;
+      } else if (p < 0.24) {
+        const u = smoothstep01((p - 0.14) / 0.1);
+        targetWCCrouch = lerp(0.22, 0.92, u);
+        targetWCReach = lerp(0.3, 0.95, u);
+        targetWCGrip = smoothstep01((u - 0.35) / 0.65);
+        targetWCGazeDown = lerp(0.44, 0.88, u);
+        targetWCEffort = lerp(0.14, 0.65, u);
+      } else if (p < 0.5) {
+        const u = clamp((p - 0.24) / 0.26, 0, 1);
+        if (u < 0.32) {
+          const t = smoothstep01(u / 0.32);
+          targetWCCrouch = lerp(0.92, 0.4, t);
+          targetWCReach = lerp(0.95, 0.72, t);
+          targetWCGrip = 1;
+          targetWCLift = t;
+          targetWCCarryTurn = 0.16 * wcTurnSign * t;
+          targetWCGazeDown = lerp(0.88, 0.52, t);
+          targetWCEffort = lerp(0.7, 1.0, t);
+        } else if (u < 0.74) {
+          const t = smoothstep01((u - 0.32) / 0.42);
+          targetWCCrouch = lerp(0.4, 0.68, t);
+          targetWCReach = lerp(0.72, 0.88, t);
+          targetWCGrip = 1;
+          targetWCLift = lerp(1, 0.45, t);
+          targetWCCarryTurn =
+            lerp(0.16, 0.52, Math.sin(t * Math.PI * 0.75)) * wcTurnSign;
+          targetWCGazeDown = lerp(0.52, 0.78, t);
+          targetWCEffort = 0.94;
+        } else {
+          const t = smoothstep01((u - 0.74) / 0.26);
+          targetWCCrouch = lerp(0.68, 0.82, t);
+          targetWCReach = lerp(0.88, 0.66, t);
+          targetWCGrip = lerp(1, 0.15, t);
+          targetWCLift = lerp(0.45, 0, t);
+          targetWCCarryTurn = lerp(0.36 * wcTurnSign, 0.08 * wcTurnSign, t);
+          targetWCRelease = Math.sin(t * Math.PI) * 0.65;
+          targetWCGazeDown = 0.82;
+          targetWCEffort = lerp(0.75, 0.38, t);
+        }
+      } else if (p < 0.74) {
+        const u = clamp((p - 0.5) / 0.24, 0, 1);
+        if (u < 0.26) {
+          const t = smoothstep01(u / 0.26);
+          targetWCCrouch = lerp(0.82, 0.94, t);
+          targetWCReach = lerp(0.66, 0.96, t);
+          targetWCGrip = lerp(0.15, 0.95, t);
+          targetWCLift = 0.12 * t;
+          targetWCCarryTurn = lerp(0.08 * wcTurnSign, -0.14 * wcTurnSign, t);
+          targetWCGazeDown = 0.88;
+          targetWCEffort = lerp(0.42, 0.85, t);
+        } else if (u < 0.72) {
+          const t = smoothstep01((u - 0.26) / 0.46);
+          targetWCCrouch = lerp(0.94, 0.44, Math.sin(t * Math.PI * 0.68));
+          targetWCReach = lerp(0.96, 0.76, Math.sin(t * Math.PI * 0.55));
+          targetWCGrip = 0.95;
+          targetWCLift = lerp(0.12, 0.9, Math.sin(t * Math.PI * 0.78));
+          targetWCCarryTurn = lerp(-0.14, 0.44, t) * wcTurnSign;
+          targetWCGazeDown = lerp(0.88, 0.6, Math.sin(t * Math.PI * 0.5));
+          targetWCEffort = 0.92;
+        } else {
+          const t = smoothstep01((u - 0.72) / 0.28);
+          targetWCCrouch = lerp(0.76, 0.88, t);
+          targetWCReach = lerp(0.86, 0.72, t);
+          targetWCGrip = lerp(0.95, 0.1, t);
+          targetWCLift = lerp(0.35, 0, t);
+          targetWCCarryTurn = lerp(0.44 * wcTurnSign, 0, t);
+          targetWCRelease = Math.sin(t * Math.PI) * 0.5;
+          targetWCGazeDown = 0.86;
+          targetWCEffort = lerp(0.65, 0.44, t);
+        }
+      } else if (p < 0.86) {
+        const u = clamp((p - 0.74) / 0.12, 0, 1);
+        targetWCCrouch = lerp(0.88, 0.8, u);
+        targetWCReach = lerp(0.72, 0.92, Math.sin(u * Math.PI * 0.8));
+        targetWCGrip = 0.25 * (1 - u);
+        targetWCLift = 0.14 * Math.sin(u * Math.PI);
+        targetWCSweepWave = Math.sin(u * Math.PI * 2.2);
+        targetWCCarryTurn = 0.28 * targetWCSweepWave * wcTurnSign;
+        targetWCGazeDown = 0.86;
+        targetWCEffort = 0.78 * (1 - 0.35 * u);
+      } else {
+        const u = smoothstep01((p - 0.86) / 0.14);
+        targetWCBlend = lerp(1, 0.04, u);
+        targetWCCrouch = lerp(0.8, 0, u);
+        targetWCReach = lerp(0.72, 0, u);
+        targetWCGrip = 0;
+        targetWCLift = 0;
+        targetWCCarryTurn = lerp(0.1 * wcTurnSign, 0, u);
+        targetWCSweepWave = 0;
+        targetWCRelease = Math.sin(clamp(u * 1.4, 0, 1) * Math.PI);
+        targetWCGazeDown = lerp(0.86, 0, u);
+        targetWCEffort = lerp(0.45, 0, u);
+      }
+    }
+
+    const wcRate = nextWCMode === WALL_COLLAPSE_ANIM_MODES.NONE ? 13 : 16;
+    const wcAlpha = dt > 0 ? 1 - Math.exp(-wcRate * dt) : 1;
+    const wcWaveAlpha = dt > 0 ? 1 - Math.exp(-24 * dt) : 1;
+    this._wcMode = nextWCMode;
+    this._wcProgress = nextWCProgress;
+    this._wcBlend += (targetWCBlend - this._wcBlend) * wcAlpha;
+    this._wcCrouch += (targetWCCrouch - this._wcCrouch) * wcAlpha;
+    this._wcReach += (targetWCReach - this._wcReach) * wcAlpha;
+    this._wcGrip += (targetWCGrip - this._wcGrip) * wcAlpha;
+    this._wcLift += (targetWCLift - this._wcLift) * wcAlpha;
+    this._wcCarryTurn += (targetWCCarryTurn - this._wcCarryTurn) * wcWaveAlpha;
+    this._wcSweepWave += (targetWCSweepWave - this._wcSweepWave) * wcWaveAlpha;
+    this._wcEffort += (targetWCEffort - this._wcEffort) * wcAlpha;
+    this._wcGazeDown += (targetWCGazeDown - this._wcGazeDown) * wcAlpha;
+    this._wcRelease += (targetWCRelease - this._wcRelease) * wcAlpha;
+
+    if (nextWCMode === WALL_COLLAPSE_ANIM_MODES.NONE && this._wcBlend < 0.002) {
+      this._wcBlend = 0;
+      this._wcCrouch = 0;
+      this._wcReach = 0;
+      this._wcGrip = 0;
+      this._wcLift = 0;
+      this._wcCarryTurn = 0;
+      this._wcSweepWave = 0;
+      this._wcEffort = 0;
+      this._wcGazeDown = 0;
+      this._wcRelease = 0;
+    }
+
+    const wcBlend = this._wcBlend;
+    const wcCrouch = this._wcCrouch;
+    const wcReach = this._wcReach;
+    const wcGrip = this._wcGrip;
+    const wcLift = this._wcLift;
+    const wcCarryTurn = this._wcCarryTurn;
+    const wcSweepWave = this._wcSweepWave;
+    const wcEffort = this._wcEffort;
+    const wcGazeDown = this._wcGazeDown;
+    const wcRelease = this._wcRelease;
+    const wcArmWeight = clamp(Math.max(wcReach, wcBlend * 0.92), 0, 1);
+
+    // --- Fallen Water Tank Bracing, Heavy Lateral Heave, Reposition & Debris Sweep Kinematics ---
+    const wtInput = motionState?.waterTank || null;
+    const nextWTMode =
+      wtInput && typeof wtInput.mode === 'string'
+        ? wtInput.mode
+        : WATER_TANK_ANIM_MODES.NONE;
+    const nextWTProgress = Number.isFinite(wtInput?.progress)
+      ? clamp(wtInput.progress, 0, 1)
+      : 0;
+    const wtTurnSign =
+      Number.isFinite(wtInput?.turnSign) && wtInput.turnSign !== 0
+        ? Math.sign(wtInput.turnSign)
+        : 1;
+
+    let targetWTBlend = 0;
+    let targetWTCrouch = 0;
+    let targetWTReach = 0;
+    let targetWTGrip = 0;
+    let targetWTHeave = 0;
+    let targetWTShiftTurn = 0;
+    let targetWTSweepWave = 0;
+    let targetWTEffort = 0;
+    let targetWTGazeDown = 0;
+    let targetWTRelease = 0;
+
+    if (nextWTMode === WATER_TANK_ANIM_MODES.CLEAR) {
+      targetWTBlend = 1;
+      const p = nextWTProgress;
+      if (p < 0.14) {
+        const u = smoothstep01(p / 0.14);
+        targetWTCrouch = 0.24 * u;
+        targetWTReach = 0.34 * u;
+        targetWTGazeDown = 0.42 * u;
+        targetWTEffort = 0.16 * u;
+      } else if (p < 0.26) {
+        const u = smoothstep01((p - 0.14) / 0.12);
+        targetWTCrouch = lerp(0.24, 0.72, u);
+        targetWTReach = lerp(0.34, 0.96, u);
+        targetWTGrip = smoothstep01((u - 0.25) / 0.75);
+        targetWTGazeDown = lerp(0.42, 0.68, u);
+        targetWTEffort = lerp(0.16, 0.64, u);
+      } else if (p < 0.52) {
+        const u = clamp((p - 0.26) / 0.26, 0, 1);
+        const s = smoothstep01(u);
+        const pushBell = Math.sin(u * Math.PI);
+        targetWTCrouch = lerp(0.72, 0.52, pushBell);
+        targetWTReach = lerp(0.96, 1.0, pushBell);
+        targetWTGrip = 1;
+        targetWTHeave = s * 0.92 + pushBell * 0.14;
+        targetWTShiftTurn = 0.18 * wtTurnSign * pushBell;
+        targetWTGazeDown = lerp(0.68, 0.54, pushBell);
+        targetWTEffort = lerp(0.72, 1.0, pushBell);
+      } else if (p < 0.64) {
+        const u = smoothstep01((p - 0.52) / 0.12);
+        targetWTCrouch = lerp(0.72, 0.8, Math.sin(u * Math.PI));
+        targetWTReach = lerp(0.92, 0.76, Math.sin(u * Math.PI));
+        targetWTGrip = lerp(1, 0.65, Math.sin(u * Math.PI));
+        targetWTHeave = lerp(0.35, 0.15, u);
+        targetWTShiftTurn = lerp(0.08, -0.14, u) * wtTurnSign;
+        targetWTGazeDown = 0.72;
+        targetWTEffort = lerp(0.55, 0.42, u);
+      } else if (p < 0.86) {
+        const u = clamp((p - 0.64) / 0.22, 0, 1);
+        if (u < 0.55) {
+          const t = smoothstep01(u / 0.55);
+          const pushBell = Math.sin(t * Math.PI);
+          targetWTCrouch = lerp(0.72, 0.54, pushBell);
+          targetWTReach = lerp(0.92, 1.0, pushBell);
+          targetWTGrip = 0.95;
+          targetWTHeave = pushBell;
+          targetWTShiftTurn = lerp(-0.14, 0.34, t) * wtTurnSign;
+          targetWTGazeDown = 0.64;
+          targetWTEffort = 0.96;
+        } else {
+          const t = clamp((u - 0.55) / 0.45, 0, 1);
+          targetWTCrouch = lerp(0.74, 0.86, Math.sin(t * Math.PI * 0.75));
+          targetWTReach = lerp(0.9, 0.96, Math.sin(t * Math.PI * 0.85));
+          targetWTGrip = 0.3 * (1 - t);
+          targetWTHeave = 0.2 * (1 - t);
+          targetWTSweepWave = Math.sin(t * Math.PI * 2);
+          targetWTShiftTurn =
+            (0.24 * targetWTSweepWave + 0.12 * (1 - t)) * wtTurnSign;
+          targetWTGazeDown = 0.86;
+          targetWTEffort = 0.76 * (1 - 0.3 * t);
+        }
+      } else {
+        const u = smoothstep01((p - 0.86) / 0.14);
+        targetWTBlend = lerp(1, 0.04, u);
+        targetWTCrouch = lerp(0.76, 0, u);
+        targetWTReach = lerp(0.78, 0, u);
+        targetWTGrip = 0;
+        targetWTHeave = 0;
+        targetWTShiftTurn = lerp(0.1 * wtTurnSign, 0, u);
+        targetWTSweepWave = 0;
+        targetWTRelease = Math.sin(clamp(u * 1.4, 0, 1) * Math.PI);
+        targetWTGazeDown = lerp(0.84, 0, u);
+        targetWTEffort = lerp(0.45, 0, u);
+      }
+    }
+
+    const wtRate = nextWTMode === WATER_TANK_ANIM_MODES.NONE ? 13 : 16;
+    const wtAlpha = dt > 0 ? 1 - Math.exp(-wtRate * dt) : 1;
+    const wtWaveAlpha = dt > 0 ? 1 - Math.exp(-24 * dt) : 1;
+    this._wtMode = nextWTMode;
+    this._wtProgress = nextWTProgress;
+    this._wtBlend += (targetWTBlend - this._wtBlend) * wtAlpha;
+    this._wtCrouch += (targetWTCrouch - this._wtCrouch) * wtAlpha;
+    this._wtReach += (targetWTReach - this._wtReach) * wtAlpha;
+    this._wtGrip += (targetWTGrip - this._wtGrip) * wtAlpha;
+    this._wtHeave += (targetWTHeave - this._wtHeave) * wtAlpha;
+    this._wtShiftTurn += (targetWTShiftTurn - this._wtShiftTurn) * wtWaveAlpha;
+    this._wtSweepWave += (targetWTSweepWave - this._wtSweepWave) * wtWaveAlpha;
+    this._wtEffort += (targetWTEffort - this._wtEffort) * wtAlpha;
+    this._wtGazeDown += (targetWTGazeDown - this._wtGazeDown) * wtAlpha;
+    this._wtRelease += (targetWTRelease - this._wtRelease) * wtAlpha;
+
+    if (nextWTMode === WATER_TANK_ANIM_MODES.NONE && this._wtBlend < 0.002) {
+      this._wtBlend = 0;
+      this._wtCrouch = 0;
+      this._wtReach = 0;
+      this._wtGrip = 0;
+      this._wtHeave = 0;
+      this._wtShiftTurn = 0;
+      this._wtSweepWave = 0;
+      this._wtEffort = 0;
+      this._wtGazeDown = 0;
+      this._wtRelease = 0;
+    }
+
+    const wtBlend = this._wtBlend;
+    const wtCrouch = this._wtCrouch;
+    const wtReach = this._wtReach;
+    const wtGrip = this._wtGrip;
+    const wtHeave = this._wtHeave;
+    const wtShiftTurn = this._wtShiftTurn;
+    const wtSweepWave = this._wtSweepWave;
+    const wtEffort = this._wtEffort;
+    const wtGazeDown = this._wtGazeDown;
+    const wtRelease = this._wtRelease;
+    const wtArmWeight = clamp(Math.max(wtReach, wtBlend * 0.92), 0, 1);
+
+    // --- Fallen Suspended Machinery Low Skid-Brace, Heavy Shove, Reposition & Debris Sweep Kinematics ---
+    const smInput = motionState?.suspendedMachinery || null;
+    const nextSMMode =
+      smInput && typeof smInput.mode === 'string'
+        ? smInput.mode
+        : SUSPENDED_MACHINERY_ANIM_MODES.NONE;
+    const nextSMProgress = Number.isFinite(smInput?.progress)
+      ? clamp(smInput.progress, 0, 1)
+      : 0;
+    const smTurnSign =
+      Number.isFinite(smInput?.turnSign) && smInput.turnSign !== 0
+        ? Math.sign(smInput.turnSign)
+        : 1;
+
+    let targetSMBlend = 0;
+    let targetSMCrouch = 0;
+    let targetSMReach = 0;
+    let targetSMGrip = 0;
+    let targetSMHeave = 0;
+    let targetSMShiftTurn = 0;
+    let targetSMSweepWave = 0;
+    let targetSMEffort = 0;
+    let targetSMGazeDown = 0;
+    let targetSMRelease = 0;
+
+    if (nextSMMode === SUSPENDED_MACHINERY_ANIM_MODES.CLEAR) {
+      targetSMBlend = 1;
+      const p = nextSMProgress;
+      if (p < 0.14) {
+        const u = smoothstep01(p / 0.14);
+        targetSMCrouch = 0.3 * u;
+        targetSMReach = 0.38 * u;
+        targetSMGazeDown = 0.48 * u;
+        targetSMEffort = 0.18 * u;
+      } else if (p < 0.26) {
+        const u = smoothstep01((p - 0.14) / 0.12);
+        targetSMCrouch = lerp(0.3, 0.86, u);
+        targetSMReach = lerp(0.38, 0.98, u);
+        targetSMGrip = smoothstep01((u - 0.2) / 0.8);
+        targetSMGazeDown = lerp(0.48, 0.78, u);
+        targetSMEffort = lerp(0.18, 0.68, u);
+      } else if (p < 0.52) {
+        const u = clamp((p - 0.26) / 0.26, 0, 1);
+        const pushBell = Math.sin(u * Math.PI);
+        const postBreak = clamp((u - 0.14) / 0.86, 0, 1);
+        const driveSmooth = smoothstep01(postBreak);
+        const earlyStrain = smoothstep01(Math.min(1, u / 0.18));
+        targetSMCrouch = lerp(0.88, 0.74, pushBell * postBreak);
+        targetSMReach = lerp(0.98, 1.0, pushBell);
+        targetSMGrip = 1;
+        targetSMHeave =
+          driveSmooth * 0.94 +
+          pushBell * 0.12 +
+          0.08 * earlyStrain * (1 - postBreak);
+        targetSMShiftTurn = 0.26 * smTurnSign * pushBell;
+        targetSMGazeDown = lerp(0.78, 0.64, pushBell);
+        targetSMEffort = lerp(0.84, 1.0, Math.max(earlyStrain, pushBell));
+      } else if (p < 0.64) {
+        const u = smoothstep01((p - 0.52) / 0.12);
+        targetSMCrouch = lerp(0.86, 0.95, Math.sin(u * Math.PI));
+        targetSMReach = lerp(0.95, 0.78, Math.sin(u * Math.PI));
+        targetSMGrip = lerp(1, 0.52, Math.sin(u * Math.PI));
+        targetSMHeave = lerp(0.28, 0.1, u);
+        targetSMShiftTurn = lerp(0.12, -0.22, u) * smTurnSign;
+        targetSMGazeDown = 0.82;
+        targetSMEffort = lerp(0.58, 0.46, u);
+      } else if (p < 0.86) {
+        const u = clamp((p - 0.64) / 0.22, 0, 1);
+        const sweepSplit = 0.12 / 0.22;
+        if (u < sweepSplit) {
+          const t = smoothstep01(u / sweepSplit);
+          const pushBell = Math.sin(t * Math.PI);
+          targetSMCrouch = lerp(0.86, 0.72, pushBell);
+          targetSMReach = lerp(0.96, 1.0, pushBell);
+          targetSMGrip = 0.98;
+          targetSMHeave = pushBell;
+          targetSMShiftTurn = lerp(-0.2, 0.36, t) * smTurnSign;
+          targetSMGazeDown = 0.74;
+          targetSMEffort = 0.98;
+        } else {
+          const t = clamp((u - sweepSplit) / (1 - sweepSplit), 0, 1);
+          targetSMCrouch = lerp(0.86, 0.94, Math.sin(t * Math.PI * 0.75));
+          targetSMReach = lerp(0.92, 0.98, Math.sin(t * Math.PI * 0.85));
+          targetSMGrip = 0.28 * (1 - t);
+          targetSMHeave = 0.16 * (1 - t);
+          targetSMSweepWave = Math.sin(t * Math.PI * 2);
+          targetSMShiftTurn =
+            (0.28 * targetSMSweepWave + 0.12 * (1 - t)) * smTurnSign;
+          targetSMGazeDown = 0.92;
+          targetSMEffort = 0.8 * (1 - 0.28 * t);
+        }
+      } else {
+        const u = smoothstep01((p - 0.86) / 0.14);
+        targetSMBlend = lerp(1, 0.04, u);
+        targetSMCrouch = lerp(0.86, 0, u);
+        targetSMReach = lerp(0.82, 0, u);
+        targetSMGrip = 0;
+        targetSMHeave = 0;
+        targetSMShiftTurn = lerp(0.1 * smTurnSign, 0, u);
+        targetSMSweepWave = 0;
+        targetSMRelease = Math.sin(clamp(u * 1.4, 0, 1) * Math.PI);
+        targetSMGazeDown = lerp(0.88, 0, u);
+        targetSMEffort = lerp(0.46, 0, u);
+      }
+    }
+
+    const smRate = nextSMMode === SUSPENDED_MACHINERY_ANIM_MODES.NONE ? 13 : 16;
+    const smAlpha = dt > 0 ? 1 - Math.exp(-smRate * dt) : 1;
+    const smWaveAlpha = dt > 0 ? 1 - Math.exp(-24 * dt) : 1;
+    this._smMode = nextSMMode;
+    this._smProgress = nextSMProgress;
+    this._smBlend += (targetSMBlend - this._smBlend) * smAlpha;
+    this._smCrouch += (targetSMCrouch - this._smCrouch) * smAlpha;
+    this._smReach += (targetSMReach - this._smReach) * smAlpha;
+    this._smGrip += (targetSMGrip - this._smGrip) * smAlpha;
+    this._smHeave += (targetSMHeave - this._smHeave) * smAlpha;
+    this._smShiftTurn += (targetSMShiftTurn - this._smShiftTurn) * smWaveAlpha;
+    this._smSweepWave += (targetSMSweepWave - this._smSweepWave) * smWaveAlpha;
+    this._smEffort += (targetSMEffort - this._smEffort) * smAlpha;
+    this._smGazeDown += (targetSMGazeDown - this._smGazeDown) * smAlpha;
+    this._smRelease += (targetSMRelease - this._smRelease) * smAlpha;
+
+    if (
+      nextSMMode === SUSPENDED_MACHINERY_ANIM_MODES.NONE &&
+      this._smBlend < 0.002
+    ) {
+      this._smBlend = 0;
+      this._smCrouch = 0;
+      this._smReach = 0;
+      this._smGrip = 0;
+      this._smHeave = 0;
+      this._smShiftTurn = 0;
+      this._smSweepWave = 0;
+      this._smEffort = 0;
+      this._smGazeDown = 0;
+      this._smRelease = 0;
+    }
+
+    const smBlend = this._smBlend;
+    const smCrouch = this._smCrouch;
+    const smReach = this._smReach;
+    const smGrip = this._smGrip;
+    const smHeave = this._smHeave;
+    const smShiftTurn = this._smShiftTurn;
+    const smSweepWave = this._smSweepWave;
+    const smEffort = this._smEffort;
+    const smGazeDown = this._smGazeDown;
+    const smRelease = this._smRelease;
+    const smArmWeight = clamp(Math.max(smReach, smBlend * 0.92), 0, 1);
+
+    // --- Fallen Ventilation Duct 6-Stage Physical Push, Resistance, Reposition & Sweep Kinematics ---
+    const ductInput = motionState?.ventilationDuct || null;
+    const nextDuctMode =
+      ductInput && typeof ductInput.mode === 'string'
+        ? ductInput.mode
+        : VENTILATION_DUCT_ANIM_MODES.NONE;
+    const nextDuctProgress = Number.isFinite(ductInput?.progress)
+      ? clamp(ductInput.progress, 0, 1)
+      : 0;
+    const ductTurnSign =
+      Number.isFinite(ductInput?.turnSign) && ductInput.turnSign !== 0
+        ? Math.sign(ductInput.turnSign)
+        : 1;
+
+    let targetDuctBlend = 0;
+    let targetDuctCrouch = 0;
+    let targetDuctReach = 0;
+    let targetDuctGrip = 0;
+    let targetDuctHeave = 0;
+    let targetDuctShiftTurn = 0;
+    let targetDuctSweepWave = 0;
+    let targetDuctEffort = 0;
+    let targetDuctGazeDown = 0;
+    let targetDuctRelease = 0;
+
+    if (nextDuctMode === VENTILATION_DUCT_ANIM_MODES.CLEAR) {
+      targetDuctBlend = 1;
+      const p = nextDuctProgress;
+      if (p < 0.14) {
+        const u = smoothstep01(p / 0.14);
+        targetDuctCrouch = 0.74 * u;
+        targetDuctReach = 0.78 * u;
+        targetDuctGrip = smoothstep01((u - 0.45) / 0.55) * 0.35;
+        targetDuctGazeDown = 0.62 * u;
+        targetDuctEffort = 0.26 * u;
+      } else if (p < 0.26) {
+        const u = smoothstep01((p - 0.14) / 0.12);
+        const settleU = clamp(u / 0.78, 0, 1);
+        targetDuctCrouch = lerp(0.74, 1.02, settleU);
+        targetDuctReach = lerp(0.78, 1.0, settleU);
+        targetDuctGrip = lerp(0.35, 1.0, smoothstep01(u / 0.65));
+        targetDuctShiftTurn = -0.14 * ductTurnSign * u;
+        targetDuctGazeDown = lerp(0.62, 0.86, settleU);
+        targetDuctEffort = lerp(0.26, 0.74, settleU);
+      } else if (p < 0.52) {
+        const u = clamp((p - 0.26) / 0.26, 0, 1);
+        const pushBell = Math.sin(u * Math.PI);
+        const postBreak = clamp((u - 0.16) / 0.84, 0, 1);
+        const driveSmooth = smoothstep01(postBreak);
+        const earlyStrain = smoothstep01(Math.min(1, u / 0.19));
+        targetDuctCrouch = lerp(1.02, 0.94, pushBell * postBreak);
+        targetDuctReach = 1.0;
+        targetDuctGrip = 1;
+        targetDuctHeave =
+          driveSmooth * 0.9 +
+          pushBell * 0.12 +
+          0.11 * earlyStrain * (1 - postBreak);
+        targetDuctShiftTurn =
+          lerp(-0.14, 0.28, Math.max(earlyStrain * 0.35, driveSmooth)) *
+          ductTurnSign;
+        targetDuctGazeDown = lerp(0.86, 0.74, pushBell);
+        targetDuctEffort = lerp(0.84, 1.0, Math.max(earlyStrain, pushBell));
+      } else if (p < 0.64) {
+        const u = smoothstep01((p - 0.52) / 0.12);
+        targetDuctCrouch = lerp(0.98, 1.04, Math.sin(u * Math.PI));
+        targetDuctReach = lerp(0.99, 0.96, Math.sin(u * Math.PI));
+        targetDuctGrip = lerp(1, 0.78, Math.sin(u * Math.PI));
+        targetDuctHeave = lerp(0.26, 0.2, u);
+        targetDuctShiftTurn = lerp(0.22, -0.22, u) * ductTurnSign;
+        targetDuctGazeDown = 0.88;
+        targetDuctEffort = lerp(0.56, 0.48, u);
+      } else if (p < 0.86) {
+        const u = clamp((p - 0.64) / 0.22, 0, 1);
+        const sweepSplit = 0.14 / 0.22;
+        if (u < sweepSplit) {
+          const t = smoothstep01(u / sweepSplit);
+          const pushBell = Math.sin(t * Math.PI);
+          const postBreak2 = clamp((t - 0.1) / 0.9, 0, 1);
+          targetDuctCrouch = lerp(1.0, 0.93, pushBell * postBreak2);
+          targetDuctReach = lerp(0.99, 1.0, pushBell);
+          targetDuctGrip = 1;
+          targetDuctHeave = lerp(0.32, 0.96, pushBell);
+          targetDuctShiftTurn = lerp(-0.2, 0.3, t) * ductTurnSign;
+          targetDuctGazeDown = 0.84;
+          targetDuctEffort = 0.98;
+        } else {
+          const t = clamp((u - sweepSplit) / (1 - sweepSplit), 0, 1);
+          targetDuctCrouch = lerp(0.96, 1.02, Math.sin(t * Math.PI * 0.8));
+          targetDuctReach = lerp(0.96, 1.0, Math.sin(t * Math.PI * 0.85));
+          targetDuctGrip = 0.42 * (1 - t);
+          targetDuctHeave = 0.2 * (1 - t);
+          targetDuctSweepWave = Math.sin(t * Math.PI * 2);
+          targetDuctShiftTurn =
+            (0.26 * targetDuctSweepWave + 0.12 * (1 - t)) * ductTurnSign;
+          targetDuctGazeDown = 0.94;
+          targetDuctEffort = 0.78 * (1 - 0.28 * t);
+        }
+      } else {
+        const u = smoothstep01((p - 0.86) / 0.14);
+        targetDuctBlend = lerp(1, 0.04, u);
+        targetDuctCrouch = lerp(0.96, 0, u);
+        targetDuctReach = lerp(0.88, 0, u);
+        targetDuctGrip = 0;
+        targetDuctHeave = 0;
+        targetDuctShiftTurn = lerp(0.1 * ductTurnSign, 0, u);
+        targetDuctSweepWave = 0;
+        targetDuctRelease = Math.sin(clamp(u * 1.4, 0, 1) * Math.PI);
+        targetDuctGazeDown = lerp(0.9, 0, u);
+        targetDuctEffort = lerp(0.42, 0, u);
+      }
+    }
+
+    const ductRate = nextDuctMode === VENTILATION_DUCT_ANIM_MODES.NONE ? 13 : 16;
+    const ductAlpha = dt > 0 ? 1 - Math.exp(-ductRate * dt) : 1;
+    const ductWaveAlpha = dt > 0 ? 1 - Math.exp(-24 * dt) : 1;
+    this._ductMode = nextDuctMode;
+    this._ductProgress = nextDuctProgress;
+    this._ductBlend += (targetDuctBlend - this._ductBlend) * ductAlpha;
+    this._ductCrouch += (targetDuctCrouch - this._ductCrouch) * ductAlpha;
+    this._ductReach += (targetDuctReach - this._ductReach) * ductAlpha;
+    this._ductGrip += (targetDuctGrip - this._ductGrip) * ductAlpha;
+    this._ductHeave += (targetDuctHeave - this._ductHeave) * ductAlpha;
+    this._ductShiftTurn +=
+      (targetDuctShiftTurn - this._ductShiftTurn) * ductWaveAlpha;
+    this._ductSweepWave +=
+      (targetDuctSweepWave - this._ductSweepWave) * ductWaveAlpha;
+    this._ductEffort += (targetDuctEffort - this._ductEffort) * ductAlpha;
+    this._ductGazeDown += (targetDuctGazeDown - this._ductGazeDown) * ductAlpha;
+    this._ductRelease += (targetDuctRelease - this._ductRelease) * ductAlpha;
+
+    if (
+      nextDuctMode === VENTILATION_DUCT_ANIM_MODES.NONE &&
+      this._ductBlend < 0.002
+    ) {
+      this._ductBlend = 0;
+      this._ductCrouch = 0;
+      this._ductReach = 0;
+      this._ductGrip = 0;
+      this._ductHeave = 0;
+      this._ductShiftTurn = 0;
+      this._ductSweepWave = 0;
+      this._ductEffort = 0;
+      this._ductGazeDown = 0;
+      this._ductRelease = 0;
+    }
+
+    const ductBlend = this._ductBlend;
+    const ductCrouch = this._ductCrouch;
+    const ductReach = this._ductReach;
+    const ductGrip = this._ductGrip;
+    const ductHeave = this._ductHeave;
+    const ductShiftTurn = this._ductShiftTurn;
+    const ductSweepWave = this._ductSweepWave;
+    const ductEffort = this._ductEffort;
+    const ductGazeDown = this._ductGazeDown;
+    const ductRelease = this._ductRelease;
+    const ductArmWeight = clamp(Math.max(ductReach, ductBlend * 0.92), 0, 1);
 
     // --- Metal Cupboard Hiding Channels ---
     const cbInput = motionState?.metalCupboard || null;
@@ -3504,7 +4499,12 @@ export class PlayerAnimator {
       fBlend,
       pBlend,
       srBlend,
-      ewBlend
+      ewBlend,
+      fgBlend,
+      wcBlend,
+      wtBlend,
+      smBlend,
+      ductBlend
     );
 
     const hidingActiveBlend = Math.max(
@@ -4020,6 +5020,154 @@ export class PlayerAnimator {
       effRightAnkleX = lerp(effRightAnkleX, ewAnkleR, stanceW);
     }
 
+    // --- Collapsing Floor Grate Grounded Asymmetric Crouch/Kneel Working Stance ---
+    if (fgBlend > 1e-4) {
+      const stanceW = clamp(Math.max(fgCrouch * 1.15, fgBlend * 0.85), 0, 1);
+      const fgHipL =
+        1.24 * fgCrouch + 0.06 * fgSeat + 0.04 * Math.max(0, fgBoltWave) * fgBolt;
+      const fgHipR =
+        1.12 * fgCrouch + 0.05 * fgSeat + 0.04 * Math.max(0, -fgBoltWave) * fgBolt;
+      const fgKneeL = -1.7 * fgCrouch - 0.04 * fgSeat;
+      const fgKneeR = -1.62 * fgCrouch - 0.04 * fgSeat;
+      const fgPelvisPitch = -0.32 * fgCrouch - 0.05 * fgSeat - 0.03 * fgEffort;
+      const fgWeightShiftX = 0.025 * fgBoltWave * fgBolt;
+
+      effPelvisX = lerp(effPelvisX, fgPelvisPitch, stanceW);
+      effPelvisY = lerp(effPelvisY, 0.04 * fgCrouch + 0.038 * fgBoltWave * fgBolt, stanceW);
+      effPelvisZ = lerp(
+        effPelvisZ,
+        -0.018 * fgCrouch + 0.022 * fgBoltWave * fgBolt,
+        stanceW
+      );
+      effPelvisShiftX = lerp(effPelvisShiftX, fgWeightShiftX, stanceW);
+      effPelvisShiftZ = lerp(effPelvisShiftZ, -0.065 * fgCrouch - 0.035 * fgSeat, stanceW);
+
+      effLeftHipX = lerp(effLeftHipX, fgHipL, stanceW);
+      effRightHipX = lerp(effRightHipX, fgHipR, stanceW);
+      effLeftKneeX = clamp(lerp(effLeftKneeX, fgKneeL, stanceW), -1.72, 0);
+      effRightKneeX = clamp(lerp(effRightKneeX, fgKneeR, stanceW), -1.72, 0);
+
+      const fgAnkleL = clamp(-(effPelvisX + effLeftHipX + effLeftKneeX), -0.55, 0.78);
+      const fgAnkleR = clamp(-(effPelvisX + effRightHipX + effRightKneeX), -0.55, 0.78);
+      effLeftAnkleX = lerp(effLeftAnkleX, fgAnkleL, stanceW);
+      effRightAnkleX = lerp(effRightAnkleX, fgAnkleR, stanceW);
+    }
+
+    // --- Fallen Wall Masonry Grounded Athletic Lifting Stance & Weight Transfer ---
+    if (wcBlend > 1e-4) {
+      const stanceW = clamp(Math.max(wcCrouch * 1.15, wcBlend * 0.85), 0, 1);
+      const wcHipL = 1.06 * wcCrouch + 0.08 * wcCarryTurn;
+      const wcHipR = 0.92 * wcCrouch - 0.08 * wcCarryTurn;
+      const wcKneeL = -1.62 * wcCrouch - 0.04 * wcLift;
+      const wcKneeR = -1.48 * wcCrouch - 0.04 * wcLift;
+      const wcPelvisPitch = -0.24 * wcCrouch + 0.08 * wcLift - 0.04 * wcEffort;
+      const wcWeightShiftX = 0.045 * wcCarryTurn + 0.02 * wcSweepWave;
+
+      effPelvisX = lerp(effPelvisX, wcPelvisPitch, stanceW);
+      effPelvisY = lerp(effPelvisY, 0.24 * wcCarryTurn, stanceW);
+      effPelvisZ = lerp(effPelvisZ, -0.025 * wcCrouch + 0.04 * wcCarryTurn, stanceW);
+      effPelvisShiftX = lerp(effPelvisShiftX, wcWeightShiftX, stanceW);
+      effPelvisShiftZ = lerp(effPelvisShiftZ, -0.05 * wcCrouch + 0.03 * wcLift, stanceW);
+
+      effLeftHipX = lerp(effLeftHipX, wcHipL, stanceW);
+      effRightHipX = lerp(effRightHipX, wcHipR, stanceW);
+      effLeftKneeX = clamp(lerp(effLeftKneeX, wcKneeL, stanceW), -1.72, 0);
+      effRightKneeX = clamp(lerp(effRightKneeX, wcKneeR, stanceW), -1.72, 0);
+
+      const wcAnkleL = clamp(-(effPelvisX + effLeftHipX + effLeftKneeX), -0.55, 0.78);
+      const wcAnkleR = clamp(-(effPelvisX + effRightHipX + effRightKneeX), -0.55, 0.78);
+      effLeftAnkleX = lerp(effLeftAnkleX, wcAnkleL, stanceW);
+      effRightAnkleX = lerp(effRightAnkleX, wcAnkleR, stanceW);
+    }
+
+    // --- Fallen Water Tank Bracing Athletic Stance & Lateral Weight Drive ---
+    if (wtBlend > 1e-4) {
+      const stanceW = clamp(Math.max(wtCrouch * 1.15, wtBlend * 0.88), 0, 1);
+      const wtHipL = 0.98 * wtCrouch + 0.14 * wtHeave + 0.08 * wtShiftTurn;
+      const wtHipR = 0.78 * wtCrouch - 0.1 * wtHeave - 0.08 * wtShiftTurn;
+      const wtKneeL = -1.48 * wtCrouch - 0.12 * wtHeave;
+      const wtKneeR = -1.28 * wtCrouch + 0.06 * wtHeave;
+      const wtPelvisPitch = -0.22 * wtCrouch - 0.1 * wtHeave - 0.04 * wtEffort;
+      const wtWeightShiftX = 0.055 * wtShiftTurn + 0.024 * wtSweepWave;
+
+      effPelvisX = lerp(effPelvisX, wtPelvisPitch, stanceW);
+      effPelvisY = lerp(effPelvisY, 0.22 * wtShiftTurn, stanceW);
+      effPelvisZ = lerp(effPelvisZ, -0.025 * wtCrouch + 0.05 * wtShiftTurn, stanceW);
+      effPelvisShiftX = lerp(effPelvisShiftX, wtWeightShiftX, stanceW);
+      effPelvisShiftZ = lerp(effPelvisShiftZ, -0.06 * wtCrouch + 0.06 * wtHeave, stanceW);
+
+      effLeftHipX = lerp(effLeftHipX, wtHipL, stanceW);
+      effRightHipX = lerp(effRightHipX, wtHipR, stanceW);
+      effLeftKneeX = clamp(lerp(effLeftKneeX, wtKneeL, stanceW), -1.72, 0);
+      effRightKneeX = clamp(lerp(effRightKneeX, wtKneeR, stanceW), -1.72, 0);
+
+      const wtAnkleL = clamp(-(effPelvisX + effLeftHipX + effLeftKneeX), -0.55, 0.78);
+      const wtAnkleR = clamp(-(effPelvisX + effRightHipX + effRightKneeX), -0.55, 0.78);
+      effLeftAnkleX = lerp(effLeftAnkleX, wtAnkleL, stanceW);
+      effRightAnkleX = lerp(effRightAnkleX, wtAnkleR, stanceW);
+    }
+
+    // --- Fallen Suspended Machinery Low Skid-Brace Stance & Weight Transfer ---
+    if (smBlend > 1e-4) {
+      const stanceW = clamp(Math.max(smCrouch * 1.15, smBlend * 0.88), 0, 1);
+      const smHipL = 1.16 * smCrouch + 0.14 * smHeave + 0.1 * smShiftTurn;
+      const smHipR = 0.94 * smCrouch - 0.1 * smHeave - 0.1 * smShiftTurn;
+      const smKneeL = -1.68 * smCrouch - 0.08 * smHeave;
+      const smKneeR = -1.48 * smCrouch + 0.06 * smHeave;
+      const smPelvisPitch = -0.3 * smCrouch - 0.1 * smHeave - 0.04 * smEffort;
+      const smWeightShiftX = 0.068 * smShiftTurn + 0.025 * smSweepWave;
+
+      effPelvisX = lerp(effPelvisX, smPelvisPitch, stanceW);
+      effPelvisY = lerp(effPelvisY, 0.24 * smShiftTurn, stanceW);
+      effPelvisZ = lerp(effPelvisZ, -0.028 * smCrouch + 0.055 * smShiftTurn, stanceW);
+      effPelvisShiftX = lerp(effPelvisShiftX, smWeightShiftX, stanceW);
+      effPelvisShiftZ = lerp(effPelvisShiftZ, -0.14 * smCrouch - 0.08 * smHeave, stanceW);
+
+      effLeftHipX = lerp(effLeftHipX, smHipL, stanceW);
+      effRightHipX = lerp(effRightHipX, smHipR, stanceW);
+      effLeftKneeX = clamp(lerp(effLeftKneeX, smKneeL, stanceW), -1.78, 0);
+      effRightKneeX = clamp(lerp(effRightKneeX, smKneeR, stanceW), -1.78, 0);
+
+      const smAnkleL = clamp(-(effPelvisX + effLeftHipX + effLeftKneeX), -0.58, 0.82);
+      const smAnkleR = clamp(-(effPelvisX + effRightHipX + effRightKneeX), -0.58, 0.82);
+      effLeftAnkleX = lerp(effLeftAnkleX, smAnkleL, stanceW);
+      effRightAnkleX = lerp(effRightAnkleX, smAnkleR, stanceW);
+    }
+
+    // --- Fallen Ventilation Duct Deep Staggered Athletic Brace & Leg Drive ---
+    if (ductBlend > 1e-4) {
+      const stanceW = clamp(Math.max(ductCrouch * 1.15, ductBlend * 0.9), 0, 1);
+      const leadIsLeft = ductTurnSign >= 0;
+      const leadHipTarget =
+        1.44 * ductCrouch + 0.12 * ductHeave + 0.1 * ductShiftTurn * ductTurnSign;
+      const trailHipTarget =
+        1.2 * ductCrouch - 0.08 * ductHeave - 0.1 * ductShiftTurn * ductTurnSign;
+      const leadKneeTarget = -1.94 * ductCrouch - 0.06 * ductHeave;
+      const trailKneeTarget = -1.72 * ductCrouch + 0.06 * ductHeave;
+      const ductHipL = leadIsLeft ? leadHipTarget : trailHipTarget;
+      const ductHipR = leadIsLeft ? trailHipTarget : leadHipTarget;
+      const ductKneeL = leadIsLeft ? leadKneeTarget : trailKneeTarget;
+      const ductKneeR = leadIsLeft ? trailKneeTarget : leadKneeTarget;
+      const ductPelvisPitch = -0.4 * ductCrouch - 0.12 * ductHeave - 0.04 * ductEffort;
+      const ductWeightShiftX = 0.068 * ductShiftTurn + 0.024 * ductSweepWave;
+
+      effPelvisX = lerp(effPelvisX, ductPelvisPitch, stanceW);
+      effPelvisY = lerp(effPelvisY, 0.24 * ductShiftTurn, stanceW);
+      effPelvisZ = lerp(effPelvisZ, -0.024 * ductCrouch + 0.048 * ductShiftTurn, stanceW);
+      effPelvisShiftX = lerp(effPelvisShiftX, ductWeightShiftX, stanceW);
+      effPelvisShiftZ = lerp(effPelvisShiftZ, -0.17 * ductCrouch - 0.08 * ductHeave, stanceW);
+
+      effLeftHipX = lerp(effLeftHipX, ductHipL, stanceW);
+      effRightHipX = lerp(effRightHipX, ductHipR, stanceW);
+      effLeftKneeX = clamp(lerp(effLeftKneeX, ductKneeL, stanceW), -2.05, 0);
+      effRightKneeX = clamp(lerp(effRightKneeX, ductKneeR, stanceW), -2.05, 0);
+
+      const ductAnkleL = clamp(-(effPelvisX + effLeftHipX + effLeftKneeX), -0.68, 0.94);
+      const ductAnkleR = clamp(-(effPelvisX + effRightHipX + effRightKneeX), -0.68, 0.94);
+      effLeftAnkleX = lerp(effLeftAnkleX, ductAnkleL, stanceW);
+      effRightAnkleX = lerp(effRightAnkleX, ductAnkleR, stanceW);
+    }
+
     if (cbBlend > 1e-4) {
       const stanceW = clamp(cbBlend, 0, 1);
       const stepStride = cbStepWave * 0.46;
@@ -4313,7 +5461,18 @@ export class PlayerAnimator {
     }
 
     if (fpHazardCalib > 1e-4) {
-      const hazardCrouch = Math.max(rCrouch, fCrouch, pCrouch, srCrouch, ewCrouch);
+      const hazardCrouch = Math.max(
+        rCrouch,
+        fCrouch,
+        pCrouch,
+        srCrouch,
+        ewCrouch,
+        fgCrouch,
+        wcCrouch,
+        wtCrouch,
+        smCrouch,
+        ductCrouch
+      );
       if (effPelvisShiftZ < 0) {
         const fpCounterbalanceZ = 0.045 * hazardCrouch;
         effPelvisShiftZ = lerp(effPelvisShiftZ, fpCounterbalanceZ, fpHazardCalib);
@@ -4385,6 +5544,11 @@ export class PlayerAnimator {
       pCrouch,
       srCrouch,
       ewCrouch,
+      fgCrouch,
+      wcCrouch,
+      wtCrouch,
+      smCrouch,
+      ductCrouch,
       cbCrouch,
       epCrouch,
       pcCrouch,
@@ -4926,7 +6090,289 @@ export class PlayerAnimator {
           0.06 * ewRelease;
         const ewRightWristZ = -0.18 - 0.12 * ewGrip + 0.08 * ewPull;
 
-        // Blend P05 Left Arm
+        // 6) Collapsing Floor Grate (Trench-Cover Lower & Perimeter Bolting)
+        const fgLeftBoltPress = Math.max(0, fgBoltWave) * fgBolt;
+        const fgRightBoltPress = Math.max(0, -fgBoltWave) * fgBolt;
+        const fgSeatArc = Math.sin(clamp(fgSeat, 0, 1) * Math.PI);
+        const fgFpLiftPitch = isFirstPersonView ? 0.24 * fgBlend : 0;
+
+        const fgLeftShoulderX =
+          lerp(0.3, 1.18, fgReach) +
+          0.08 * fgSeatArc +
+          0.1 * fgSeat +
+          0.1 * fgLeftBoltPress -
+          0.1 * fgRelease +
+          fgFpLiftPitch;
+        const fgLeftShoulderYaw =
+          lerp(0.03, 0.1, fgReach) - 0.04 * fgSeat + 0.08 * fgLeftBoltPress;
+        const fgLeftShoulderAbduct =
+          lerp(0.08, 0.16, fgReach) + 0.04 * fgSeatArc + 0.04 * fgRelease;
+        const fgLeftElbowX =
+          lerp(0.22, 0.24, fgReach) -
+          0.12 * fgSeat +
+          0.06 * fgSeatArc -
+          0.1 * fgLeftBoltPress +
+          0.18 * fgRelease +
+          (isFirstPersonView ? lerp(0.38, 0.36, fpHazardCalib) * fgBlend : 0);
+        const fgLeftElbowYaw = 0.14 + 0.05 * fgSeat;
+        const fgLeftWristX =
+          lerp(0.0, -0.26, fgReach) -
+          0.16 * fgSeat -
+          0.22 * fgLeftBoltPress +
+          0.14 * fgRelease;
+        const fgLeftWristZ = 0.16 + 0.06 * fgLeftBoltPress;
+
+        const fgRightShoulderX =
+          lerp(0.3, 1.18, fgReach) +
+          0.08 * fgSeatArc +
+          0.1 * fgSeat +
+          0.1 * fgRightBoltPress -
+          0.1 * fgRelease +
+          fgFpLiftPitch;
+        const fgRightShoulderYaw =
+          lerp(0.03, 0.1, fgReach) - 0.04 * fgSeat + 0.08 * fgRightBoltPress;
+        const fgRightShoulderAbduct =
+          lerp(0.08, 0.16, fgReach) + 0.04 * fgSeatArc + 0.04 * fgRelease;
+        const fgRightElbowX =
+          lerp(0.22, 0.24, fgReach) -
+          0.12 * fgSeat +
+          0.06 * fgSeatArc -
+          0.1 * fgRightBoltPress +
+          0.18 * fgRelease +
+          (isFirstPersonView ? lerp(0.38, 0.36, fpHazardCalib) * fgBlend : 0);
+        const fgRightElbowYaw = 0.14 + 0.05 * fgSeat;
+        const fgRightWristX =
+          lerp(0.0, -0.26, fgReach) -
+          0.16 * fgSeat -
+          0.22 * fgRightBoltPress +
+          0.14 * fgRelease;
+        const fgRightWristZ = -0.16 - 0.06 * fgRightBoltPress;
+
+        // 7) Fallen Wall Masonry Two-Handed Grip, Heavy Lift, Wall-Margin Stow & Sweep
+        const wcFpLiftPitch = isFirstPersonView
+          ? lerp(0.16, 0.26, fpHazardCalib) * wcBlend
+          : 0;
+        const wcLeftShoulderX =
+          lerp(0.32, 1.06, wcReach) -
+          0.34 * wcLift +
+          0.06 * wcEffort +
+          0.16 * Math.max(0, wcSweepWave) -
+          0.14 * wcRelease +
+          wcFpLiftPitch;
+        const wcLeftShoulderYaw =
+          lerp(0.04, 0.16, wcReach) + 0.14 * wcCarryTurn + 0.18 * wcSweepWave;
+        const wcLeftShoulderAbduct =
+          lerp(0.08, 0.24, wcReach) - 0.05 * wcGrip + 0.06 * wcRelease;
+        const wcLeftElbowX =
+          lerp(0.24, 0.42, wcReach) +
+          0.74 * wcLift +
+          0.12 * wcGrip -
+          0.14 * wcRelease +
+          (isFirstPersonView ? lerp(0.26, 0.34, fpHazardCalib) * wcBlend : 0);
+        const wcLeftElbowYaw = 0.18 + 0.08 * wcGrip;
+        const wcLeftWristX =
+          lerp(0, -0.24, wcReach) +
+          0.34 * wcLift -
+          0.12 * wcGrip +
+          0.14 * wcRelease;
+        const wcLeftWristZ = 0.24 + 0.08 * wcGrip;
+
+        const wcRightShoulderX =
+          lerp(0.32, 1.06, wcReach) -
+          0.34 * wcLift +
+          0.06 * wcEffort +
+          0.16 * Math.max(0, -wcSweepWave) -
+          0.14 * wcRelease +
+          wcFpLiftPitch;
+        const wcRightShoulderYaw =
+          lerp(0.04, 0.16, wcReach) - 0.14 * wcCarryTurn - 0.18 * wcSweepWave;
+        const wcRightShoulderAbduct =
+          lerp(0.08, 0.24, wcReach) - 0.05 * wcGrip + 0.06 * wcRelease;
+        const wcRightElbowX =
+          lerp(0.24, 0.42, wcReach) +
+          0.74 * wcLift +
+          0.12 * wcGrip -
+          0.14 * wcRelease +
+          (isFirstPersonView ? lerp(0.26, 0.34, fpHazardCalib) * wcBlend : 0);
+        const wcRightElbowYaw = 0.18 + 0.08 * wcGrip;
+        const wcRightWristX =
+          lerp(0, -0.24, wcReach) +
+          0.34 * wcLift -
+          0.12 * wcGrip +
+          0.14 * wcRelease;
+        const wcRightWristZ = -0.24 - 0.08 * wcGrip;
+
+        // 8) Fallen Water Tank Two-Handed Bracing, Heave & Bracket Sweep
+        const wtFpLiftPitch = isFirstPersonView ? 0.14 * wtBlend : 0;
+        const wtLeftShoulderX =
+          lerp(0.36, 1.18, wtReach) +
+          0.16 * wtHeave +
+          0.06 * wtEffort +
+          0.16 * Math.max(0, wtSweepWave) -
+          0.16 * wtRelease +
+          wtFpLiftPitch;
+        const wtLeftShoulderYaw =
+          lerp(0.05, 0.18, wtReach) + 0.16 * wtShiftTurn + 0.2 * wtSweepWave;
+        const wtLeftShoulderAbduct =
+          lerp(0.1, 0.28, wtReach) - 0.06 * wtGrip + 0.06 * wtRelease;
+        const wtLeftElbowX =
+          lerp(0.28, 0.72, wtReach) -
+          0.42 * wtHeave +
+          0.14 * wtGrip -
+          0.16 * wtRelease +
+          (isFirstPersonView ? lerp(0.24, 0.22, fpHazardCalib) * wtBlend : 0);
+        const wtLeftElbowYaw = 0.22 + 0.08 * wtGrip;
+        const wtLeftWristX =
+          lerp(0, -0.36, wtReach) -
+          0.18 * wtHeave -
+          0.1 * wtGrip +
+          0.16 * wtRelease;
+        const wtLeftWristZ = 0.28 + 0.08 * wtGrip;
+
+        const wtRightShoulderX =
+          lerp(0.36, 1.18, wtReach) +
+          0.16 * wtHeave +
+          0.06 * wtEffort +
+          0.16 * Math.max(0, -wtSweepWave) -
+          0.16 * wtRelease +
+          wtFpLiftPitch;
+        const wtRightShoulderYaw =
+          lerp(0.05, 0.18, wtReach) - 0.16 * wtShiftTurn - 0.2 * wtSweepWave;
+        const wtRightShoulderAbduct =
+          lerp(0.1, 0.28, wtReach) - 0.06 * wtGrip + 0.06 * wtRelease;
+        const wtRightElbowX =
+          lerp(0.28, 0.72, wtReach) -
+          0.42 * wtHeave +
+          0.14 * wtGrip -
+          0.16 * wtRelease +
+          (isFirstPersonView ? lerp(0.24, 0.22, fpHazardCalib) * wtBlend : 0);
+        const wtRightElbowYaw = 0.22 + 0.08 * wtGrip;
+        const wtRightWristX =
+          lerp(0, -0.36, wtReach) -
+          0.18 * wtHeave -
+          0.1 * wtGrip +
+          0.16 * wtRelease;
+        const wtRightWristZ = -0.28 - 0.08 * wtGrip;
+
+        // 9) Fallen Suspended Machinery Low Skid-Rail / Cast-Iron Rib Grip
+        const smFpLiftPitch = isFirstPersonView ? 0.22 * smBlend : 0;
+        const smLeftShoulderX =
+          lerp(0.36, 1.12, smReach) +
+          0.08 * smHeave +
+          0.05 * smEffort +
+          0.14 * Math.max(0, smSweepWave) -
+          0.16 * smRelease +
+          smFpLiftPitch;
+        const smLeftShoulderYaw =
+          lerp(0.05, 0.14, smReach) + 0.14 * smShiftTurn + 0.18 * smSweepWave;
+        const smLeftShoulderAbduct =
+          lerp(0.12, 0.24, smReach) - 0.07 * smGrip + 0.06 * smRelease;
+        const smLeftElbowX =
+          lerp(0.28, 0.44, smReach) -
+          0.2 * smHeave +
+          0.08 * smGrip -
+          0.14 * smRelease +
+          (isFirstPersonView ? 0.22 * smBlend : 0);
+        const smLeftElbowYaw = 0.18 + 0.06 * smGrip;
+        const smLeftWristX =
+          lerp(0, -0.26, smReach) -
+          0.1 * smHeave -
+          0.08 * smGrip +
+          0.14 * smRelease;
+        const smLeftWristZ = 0.32 + 0.1 * smGrip;
+
+        const smRightShoulderX =
+          lerp(0.34, 1.06, smReach) +
+          0.08 * smHeave +
+          0.05 * smEffort +
+          0.14 * Math.max(0, -smSweepWave) -
+          0.16 * smRelease +
+          smFpLiftPitch;
+        const smRightShoulderYaw =
+          lerp(0.05, 0.13, smReach) - 0.14 * smShiftTurn - 0.18 * smSweepWave;
+        const smRightShoulderAbduct =
+          lerp(0.12, 0.22, smReach) - 0.07 * smGrip + 0.06 * smRelease;
+        const smRightElbowX =
+          lerp(0.26, 0.4, smReach) -
+          0.18 * smHeave +
+          0.08 * smGrip -
+          0.14 * smRelease +
+          (isFirstPersonView ? 0.2 * smBlend : 0);
+        const smRightElbowYaw = 0.16 + 0.06 * smGrip;
+        const smRightWristX =
+          lerp(0, -0.24, smReach) -
+          0.1 * smHeave -
+          0.08 * smGrip +
+          0.14 * smRelease;
+        const smRightWristZ = -0.32 - 0.1 * smGrip;
+
+        // 10) Fallen Ventilation Duct Staggered Sheet-Metal Flange Contact
+        const ductFpLiftPitch = isFirstPersonView
+          ? lerp(-0.04, -0.22, fpHazardCalib) * ductBlend
+          : 0;
+        const ductLeadLeft = ductTurnSign >= 0 ? 1 : -1;
+        const ductLeadRight = -ductLeadLeft;
+        const ductTorsoComp =
+          1.24 * ductCrouch + 0.16 * ductHeave + 0.08 * ductEffort;
+        const ductLeftShoulderX =
+          lerp(0.4, ductTorsoComp + 0.3, ductReach) +
+          0.06 * ductLeadLeft * ductGrip -
+          0.04 * Math.max(0, ductSweepWave) -
+          0.24 * ductRelease +
+          ductFpLiftPitch;
+        const ductLeftShoulderYaw =
+          lerp(0.06, 0.14, ductReach) +
+          0.1 * ductShiftTurn +
+          0.16 * ductSweepWave;
+        const ductLeftShoulderAbduct =
+          lerp(0.14, 0.22, ductReach) - 0.05 * ductGrip + 0.05 * ductRelease;
+        const ductLeftElbowX =
+          lerp(0.24, 0.38, ductReach) -
+          0.05 * ductLeadLeft * ductGrip -
+          0.16 * ductHeave +
+          0.05 * ductGrip -
+          0.12 * ductRelease +
+          (isFirstPersonView
+            ? lerp(0.06, 0.22, fpHazardCalib) * ductBlend
+            : 0);
+        const ductLeftElbowYaw = 0.18 + 0.06 * ductGrip;
+        const ductLeftWristX =
+          lerp(0, -0.44, ductReach) -
+          0.12 * ductHeave -
+          0.08 * ductGrip +
+          0.16 * ductRelease;
+        const ductLeftWristZ = 0.26 + 0.1 * ductGrip;
+
+        const ductRightShoulderX =
+          lerp(0.4, ductTorsoComp + 0.3, ductReach) +
+          0.06 * ductLeadRight * ductGrip -
+          0.04 * Math.max(0, -ductSweepWave) -
+          0.24 * ductRelease +
+          ductFpLiftPitch;
+        const ductRightShoulderYaw =
+          lerp(0.06, 0.14, ductReach) -
+          0.1 * ductShiftTurn -
+          0.16 * ductSweepWave;
+        const ductRightShoulderAbduct =
+          lerp(0.14, 0.22, ductReach) - 0.05 * ductGrip + 0.05 * ductRelease;
+        const ductRightElbowX =
+          lerp(0.24, 0.38, ductReach) -
+          0.05 * ductLeadRight * ductGrip -
+          0.16 * ductHeave +
+          0.05 * ductGrip -
+          0.12 * ductRelease +
+          (isFirstPersonView
+            ? lerp(0.06, 0.22, fpHazardCalib) * ductBlend
+            : 0);
+        const ductRightElbowYaw = 0.18 + 0.06 * ductGrip;
+        const ductRightWristX =
+          lerp(0, -0.44, ductReach) -
+          0.12 * ductHeave -
+          0.08 * ductGrip +
+          0.16 * ductRelease;
+        const ductRightWristZ = -0.26 - 0.1 * ductGrip;
+
+        // Blend P05 + P06 Left Arm
         lShoulderX = lerp(lShoulderX, rubbleShoulderX + 0.015 * rEffort, rArmWeight);
         lShoulderY = lerp(lShoulderY, -rubbleShoulderYaw, rArmWeight);
         lShoulderZ = lerp(lShoulderZ, -rubbleShoulderAbduct, rArmWeight);
@@ -4942,6 +6388,21 @@ export class PlayerAnimator {
         lShoulderX = lerp(lShoulderX, ewLeftShoulderX, ewArmWeight);
         lShoulderY = lerp(lShoulderY, -ewLeftShoulderYaw, ewArmWeight);
         lShoulderZ = lerp(lShoulderZ, -ewLeftShoulderAbduct, ewArmWeight);
+        lShoulderX = lerp(lShoulderX, fgLeftShoulderX, fgArmWeight);
+        lShoulderY = lerp(lShoulderY, -fgLeftShoulderYaw, fgArmWeight);
+        lShoulderZ = lerp(lShoulderZ, -fgLeftShoulderAbduct, fgArmWeight);
+        lShoulderX = lerp(lShoulderX, wcLeftShoulderX, wcArmWeight);
+        lShoulderY = lerp(lShoulderY, -wcLeftShoulderYaw, wcArmWeight);
+        lShoulderZ = lerp(lShoulderZ, -wcLeftShoulderAbduct, wcArmWeight);
+        lShoulderX = lerp(lShoulderX, wtLeftShoulderX, wtArmWeight);
+        lShoulderY = lerp(lShoulderY, -wtLeftShoulderYaw, wtArmWeight);
+        lShoulderZ = lerp(lShoulderZ, -wtLeftShoulderAbduct, wtArmWeight);
+        lShoulderX = lerp(lShoulderX, smLeftShoulderX, smArmWeight);
+        lShoulderY = lerp(lShoulderY, -smLeftShoulderYaw, smArmWeight);
+        lShoulderZ = lerp(lShoulderZ, -smLeftShoulderAbduct, smArmWeight);
+        lShoulderX = lerp(lShoulderX, ductLeftShoulderX, ductArmWeight);
+        lShoulderY = lerp(lShoulderY, -ductLeftShoulderYaw, ductArmWeight);
+        lShoulderZ = lerp(lShoulderZ, -ductLeftShoulderAbduct, ductArmWeight);
 
         lElbowX = lerp(lElbowX, rubbleElbowX, rArmWeight);
         lElbowY = lerp(lElbowY, -rubbleElbowYaw, rArmWeight);
@@ -4953,6 +6414,16 @@ export class PlayerAnimator {
         lElbowY = lerp(lElbowY, -srLeftElbowYaw, srArmWeight);
         lElbowX = lerp(lElbowX, ewLeftElbowX, ewArmWeight);
         lElbowY = lerp(lElbowY, -ewLeftElbowYaw, ewArmWeight);
+        lElbowX = lerp(lElbowX, fgLeftElbowX, fgArmWeight);
+        lElbowY = lerp(lElbowY, -fgLeftElbowYaw, fgArmWeight);
+        lElbowX = lerp(lElbowX, wcLeftElbowX, wcArmWeight);
+        lElbowY = lerp(lElbowY, -wcLeftElbowYaw, wcArmWeight);
+        lElbowX = lerp(lElbowX, wtLeftElbowX, wtArmWeight);
+        lElbowY = lerp(lElbowY, -wtLeftElbowYaw, wtArmWeight);
+        lElbowX = lerp(lElbowX, smLeftElbowX, smArmWeight);
+        lElbowY = lerp(lElbowY, -smLeftElbowYaw, smArmWeight);
+        lElbowX = lerp(lElbowX, ductLeftElbowX, ductArmWeight);
+        lElbowY = lerp(lElbowY, -ductLeftElbowYaw, ductArmWeight);
 
         lWristX = lerp(lWristX, rubbleWristX, rArmWeight);
         lWristY = lerp(lWristY, rubbleWristY, rArmWeight);
@@ -4969,8 +6440,23 @@ export class PlayerAnimator {
         lWristX = lerp(lWristX, ewLeftWristX, ewArmWeight);
         lWristY = lerp(lWristY, -0.06, ewArmWeight);
         lWristZ = lerp(lWristZ, ewLeftWristZ, ewArmWeight);
+        lWristX = lerp(lWristX, fgLeftWristX, fgArmWeight);
+        lWristY = lerp(lWristY, -0.06 * fgSeat - 0.05 * fgLeftBoltPress, fgArmWeight);
+        lWristZ = lerp(lWristZ, fgLeftWristZ, fgArmWeight);
+        lWristX = lerp(lWristX, wcLeftWristX, wcArmWeight);
+        lWristY = lerp(lWristY, -0.08 * wcGrip, wcArmWeight);
+        lWristZ = lerp(lWristZ, wcLeftWristZ, wcArmWeight);
+        lWristX = lerp(lWristX, wtLeftWristX, wtArmWeight);
+        lWristY = lerp(lWristY, -0.08 * wtGrip, wtArmWeight);
+        lWristZ = lerp(lWristZ, wtLeftWristZ, wtArmWeight);
+        lWristX = lerp(lWristX, smLeftWristX, smArmWeight);
+        lWristY = lerp(lWristY, -0.1 * smGrip, smArmWeight);
+        lWristZ = lerp(lWristZ, smLeftWristZ, smArmWeight);
+        lWristX = lerp(lWristX, ductLeftWristX, ductArmWeight);
+        lWristY = lerp(lWristY, -0.1 * ductGrip, ductArmWeight);
+        lWristZ = lerp(lWristZ, ductLeftWristZ, ductArmWeight);
 
-        // Blend P05 Right Arm
+        // Blend P05 + P06 Right Arm
         rShoulderX = lerp(rShoulderX, rubbleShoulderX - 0.012 * rEffort, rArmWeight);
         rShoulderY = lerp(rShoulderY, rubbleShoulderYaw, rArmWeight);
         rShoulderZ = lerp(rShoulderZ, rubbleShoulderAbduct, rArmWeight);
@@ -4986,6 +6472,21 @@ export class PlayerAnimator {
         rShoulderX = lerp(rShoulderX, ewRightShoulderX, ewArmWeight);
         rShoulderY = lerp(rShoulderY, ewRightShoulderYaw, ewArmWeight);
         rShoulderZ = lerp(rShoulderZ, ewRightShoulderAbduct, ewArmWeight);
+        rShoulderX = lerp(rShoulderX, fgRightShoulderX, fgArmWeight);
+        rShoulderY = lerp(rShoulderY, fgRightShoulderYaw, fgArmWeight);
+        rShoulderZ = lerp(rShoulderZ, fgRightShoulderAbduct, fgArmWeight);
+        rShoulderX = lerp(rShoulderX, wcRightShoulderX, wcArmWeight);
+        rShoulderY = lerp(rShoulderY, wcRightShoulderYaw, wcArmWeight);
+        rShoulderZ = lerp(rShoulderZ, wcRightShoulderAbduct, wcArmWeight);
+        rShoulderX = lerp(rShoulderX, wtRightShoulderX, wtArmWeight);
+        rShoulderY = lerp(rShoulderY, wtRightShoulderYaw, wtArmWeight);
+        rShoulderZ = lerp(rShoulderZ, wtRightShoulderAbduct, wtArmWeight);
+        rShoulderX = lerp(rShoulderX, smRightShoulderX, smArmWeight);
+        rShoulderY = lerp(rShoulderY, smRightShoulderYaw, smArmWeight);
+        rShoulderZ = lerp(rShoulderZ, smRightShoulderAbduct, smArmWeight);
+        rShoulderX = lerp(rShoulderX, ductRightShoulderX, ductArmWeight);
+        rShoulderY = lerp(rShoulderY, ductRightShoulderYaw, ductArmWeight);
+        rShoulderZ = lerp(rShoulderZ, ductRightShoulderAbduct, ductArmWeight);
 
         rElbowX = lerp(rElbowX, rubbleElbowX, rArmWeight);
         rElbowY = lerp(rElbowY, rubbleElbowYaw, rArmWeight);
@@ -4997,6 +6498,16 @@ export class PlayerAnimator {
         rElbowY = lerp(rElbowY, srRightElbowYaw, srArmWeight);
         rElbowX = lerp(rElbowX, ewRightElbowX, ewArmWeight);
         rElbowY = lerp(rElbowY, ewRightElbowYaw, ewArmWeight);
+        rElbowX = lerp(rElbowX, fgRightElbowX, fgArmWeight);
+        rElbowY = lerp(rElbowY, fgRightElbowYaw, fgArmWeight);
+        rElbowX = lerp(rElbowX, wcRightElbowX, wcArmWeight);
+        rElbowY = lerp(rElbowY, wcRightElbowYaw, wcArmWeight);
+        rElbowX = lerp(rElbowX, wtRightElbowX, wtArmWeight);
+        rElbowY = lerp(rElbowY, wtRightElbowYaw, wtArmWeight);
+        rElbowX = lerp(rElbowX, smRightElbowX, smArmWeight);
+        rElbowY = lerp(rElbowY, smRightElbowYaw, smArmWeight);
+        rElbowX = lerp(rElbowX, ductRightElbowX, ductArmWeight);
+        rElbowY = lerp(rElbowY, ductRightElbowYaw, ductArmWeight);
 
         rWristX = lerp(rWristX, rubbleWristX, rArmWeight);
         rWristY = lerp(rWristY, -rubbleWristY, rArmWeight);
@@ -5013,6 +6524,21 @@ export class PlayerAnimator {
         rWristX = lerp(rWristX, ewRightWristX, ewArmWeight);
         rWristY = lerp(rWristY, 0.06 * ewGrip - 0.04 * ewPull, ewArmWeight);
         rWristZ = lerp(rWristZ, ewRightWristZ, ewArmWeight);
+        rWristX = lerp(rWristX, fgRightWristX, fgArmWeight);
+        rWristY = lerp(rWristY, 0.06 * fgSeat + 0.05 * fgRightBoltPress, fgArmWeight);
+        rWristZ = lerp(rWristZ, fgRightWristZ, fgArmWeight);
+        rWristX = lerp(rWristX, wcRightWristX, wcArmWeight);
+        rWristY = lerp(rWristY, 0.08 * wcGrip, wcArmWeight);
+        rWristZ = lerp(rWristZ, wcRightWristZ, wcArmWeight);
+        rWristX = lerp(rWristX, wtRightWristX, wtArmWeight);
+        rWristY = lerp(rWristY, 0.08 * wtGrip, wtArmWeight);
+        rWristZ = lerp(rWristZ, wtRightWristZ, wtArmWeight);
+        rWristX = lerp(rWristX, smRightWristX, smArmWeight);
+        rWristY = lerp(rWristY, 0.1 * smGrip, smArmWeight);
+        rWristZ = lerp(rWristZ, smRightWristZ, smArmWeight);
+        rWristX = lerp(rWristX, ductRightWristX, ductArmWeight);
+        rWristY = lerp(rWristY, 0.1 * ductGrip, ductArmWeight);
+        rWristZ = lerp(rWristZ, ductRightWristZ, ductArmWeight);
       }
 
       // --- All 8 Hiding Spot Procedural Arm Layers ---
@@ -5793,6 +7319,68 @@ export class PlayerAnimator {
         ewBlend
       );
     }
+    if (fgBlend > 1e-4) {
+      const fgSpineLean = -0.68 * fgCrouch - 0.08 * fgSeat - 0.04 * fgEffort;
+      effSpineLean = lerp(effSpineLean, fgSpineLean, fgBlend);
+      effSpineTwist = lerp(effSpineTwist, 0.09 * fgBoltWave * fgBolt, fgBlend);
+      effSpineRoll = lerp(effSpineRoll, 0.035 * fgBoltWave * fgBolt, fgBlend);
+    }
+    if (wcBlend > 1e-4) {
+      const wcSpineLean = -0.52 * wcCrouch + 0.16 * wcLift - 0.04 * wcEffort;
+      effSpineLean = lerp(effSpineLean, wcSpineLean, wcBlend);
+      effSpineTwist = lerp(
+        effSpineTwist,
+        0.54 * wcCarryTurn + 0.12 * wcSweepWave,
+        wcBlend
+      );
+      effSpineRoll = lerp(
+        effSpineRoll,
+        0.045 * wcCarryTurn + 0.025 * wcSweepWave,
+        wcBlend
+      );
+    }
+    if (wtBlend > 1e-4) {
+      const wtSpineLean = -0.46 * wtCrouch - 0.14 * wtHeave - 0.05 * wtEffort;
+      effSpineLean = lerp(effSpineLean, wtSpineLean, wtBlend);
+      effSpineTwist = lerp(
+        effSpineTwist,
+        0.48 * wtShiftTurn + 0.14 * wtSweepWave,
+        wtBlend
+      );
+      effSpineRoll = lerp(
+        effSpineRoll,
+        0.055 * wtShiftTurn + 0.03 * wtSweepWave,
+        wtBlend
+      );
+    }
+    if (smBlend > 1e-4) {
+      const smSpineLean = -0.58 * smCrouch - 0.16 * smHeave - 0.05 * smEffort;
+      effSpineLean = lerp(effSpineLean, smSpineLean, smBlend);
+      effSpineTwist = lerp(
+        effSpineTwist,
+        0.54 * smShiftTurn + 0.16 * smSweepWave,
+        smBlend
+      );
+      effSpineRoll = lerp(
+        effSpineRoll,
+        0.068 * smShiftTurn + 0.032 * smSweepWave,
+        smBlend
+      );
+    }
+    if (ductBlend > 1e-4) {
+      const ductSpineLean = -0.78 * ductCrouch - 0.14 * ductHeave - 0.05 * ductEffort;
+      effSpineLean = lerp(effSpineLean, ductSpineLean, ductBlend);
+      effSpineTwist = lerp(
+        effSpineTwist,
+        0.46 * ductShiftTurn + 0.15 * ductSweepWave,
+        ductBlend
+      );
+      effSpineRoll = lerp(
+        effSpineRoll,
+        0.058 * ductShiftTurn + 0.028 * ductSweepWave,
+        ductBlend
+      );
+    }
 
     if (cbBlend > 1e-4) {
       const cbSpineLean =
@@ -5939,7 +7527,12 @@ export class PlayerAnimator {
         fGazeDown,
         pGazeDown,
         srGazeDown,
-        ewGazeDown
+        ewGazeDown,
+        fgGazeDown,
+        wcGazeDown,
+        wtGazeDown,
+        smGazeDown,
+        ductGazeDown
       );
 
       const gazeDownNeck =

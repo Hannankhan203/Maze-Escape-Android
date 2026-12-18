@@ -26,7 +26,17 @@ import { hasLineOfSightInMaze } from '../../world/gridCollision';
 import { hasUnobstructedPropLineOfSight } from '../../world/propCollision';
 import { CELL_SIZE, PLAYER_RADIUS, gridToWorld, worldToGrid } from '../../world/worldCoords';
 import { DEFAULT_RENDER_QUALITY_PRESET } from '../renderConfig';
-import { buildHazardMesh, disposeHazardMesh, updateHazardVisualState } from './buildHazards';
+import {
+  buildHazardMesh,
+  computeSuspendedMachineryClearSlideU,
+  computeVentilationDuctClearSlideU,
+  disposeHazardMesh,
+  updateHazardVisualState,
+  updateSuspendedMachineryClearVisuals,
+  updateVentilationDuctClearVisuals,
+  updateWallCollapseClearVisuals,
+  updateWaterTankClearVisuals,
+} from './buildHazards';
 import {
   FALLING_PIPES_HANDLING_LIMITS,
   ROTTEN_FURNITURE_HANDLING_LIMITS,
@@ -185,61 +195,6 @@ export const HAZARD_CONFIG = {
 };
 
 let _nextFallbackHazardId = 1;
-
-function computeSuspendedMachineryClearSlideU(clearProgress = 0) {
-  const p = Math.max(0, Math.min(1, Number(clearProgress) || 0));
-  const h1End = 0.26 / 0.6;
-  const repoEnd = 0.38 / 0.6;
-  const h2End = 0.5 / 0.6;
-  if (p <= 0) return 0;
-  if (p < h1End) {
-    const u1 = p / h1End;
-    const lag = Math.min(1, u1 / 0.16);
-    const lagSmooth = lag * lag * (3 - 2 * lag);
-    const drive = Math.max(0, Math.min(1, (u1 - 0.12) / 0.88));
-    const driveSmooth = drive * drive * (3 - 2 * drive);
-    return 0.018 * lagSmooth + 0.502 * driveSmooth;
-  }
-  if (p < repoEnd) {
-    return 0.52;
-  }
-  if (p < h2End) {
-    const u2 = (p - repoEnd) / (h2End - repoEnd);
-    const lag2 = Math.min(1, u2 / 0.12);
-    const drive2 = Math.max(0, Math.min(1, (u2 - 0.08) / 0.92));
-    const drive2Smooth = drive2 * drive2 * (3 - 2 * drive2);
-    return 0.52 + 0.014 * lag2 + 0.466 * drive2Smooth;
-  }
-  return 1;
-}
-
-function computeVentilationDuctClearSlideU(clearProgress = 0) {
-  const p = Math.max(0, Math.min(1, Number(clearProgress) || 0));
-  const h1End = 0.26 / 0.6;
-  const repoEnd = 0.38 / 0.6;
-  const h2End = 0.52 / 0.6;
-  if (p <= 0) return 0;
-  if (p < h1End) {
-    const u1 = p / h1End;
-    const lag = Math.min(1, u1 / 0.19);
-    const lagSmooth = lag * lag * (3 - 2 * lag);
-    const drive = Math.max(0, Math.min(1, (u1 - 0.15) / 0.85));
-    const driveSmooth = drive * drive * (3 - 2 * drive);
-    return 0.008 * lagSmooth + 0.452 * driveSmooth;
-  }
-  if (p < repoEnd) {
-    return 0.46;
-  }
-  if (p < h2End) {
-    const u2 = (p - repoEnd) / (h2End - repoEnd);
-    const lag2 = Math.min(1, u2 / 0.11);
-    const lag2Smooth = lag2 * lag2 * (3 - 2 * lag2);
-    const drive2 = Math.max(0, Math.min(1, (u2 - 0.08) / 0.92));
-    const drive2Smooth = drive2 * drive2 * (3 - 2 * drive2);
-    return 0.46 + 0.008 * lag2Smooth + 0.532 * drive2Smooth;
-  }
-  return 1;
-}
 
 /**
  * Runtime state, proximity, damage, and dynamic collider agent for all 10
@@ -1633,6 +1588,189 @@ export class HazardAgent {
     }
   }
 
+  setGrateSecureProgress(progress, approachLocalDir = null) {
+    if (this.type !== HAZARD_TYPES.COLLAPSING_FLOOR_GRATE || this.isDisposed) {
+      return;
+    }
+    const p = Math.max(0, Math.min(1, Number(progress) || 0));
+    this.grateSecureProgress = p;
+    if (!this.mesh?.userData) {
+      return;
+    }
+    const data = this.mesh.userData;
+    data.grateSecureProgress = p;
+    const coverGroup = data.securedCoverGroup;
+    if (!coverGroup) {
+      return;
+    }
+
+    if (!data.isAftermathCleared && p <= 1e-4) {
+      coverGroup.visible = false;
+      coverGroup.position.set(0, 0, 0);
+      coverGroup.rotation.set(0, 0, 0);
+      for (let i = 1; i < coverGroup.children.length; i += 1) {
+        const bChild = coverGroup.children[i];
+        if (bChild?.position) bChild.position.y = 0.025;
+      }
+      return;
+    }
+
+    coverGroup.visible = true;
+    if (data.isAftermathCleared || p >= 0.999) {
+      coverGroup.position.set(0, 0, 0);
+      coverGroup.rotation.set(0, 0, 0);
+      for (let i = 1; i < coverGroup.children.length; i += 1) {
+        const bChild = coverGroup.children[i];
+        if (bChild?.position) bChild.position.y = 0.025;
+      }
+      return;
+    }
+
+    const dirX = Number.isFinite(approachLocalDir?.lx) ? approachLocalDir.lx : 0;
+    const dirZ = Number.isFinite(approachLocalDir?.lz) ? approachLocalDir.lz : 1;
+    const slideRaw = Math.max(0, Math.min(1, p / 0.55));
+    const slideS = slideRaw * slideRaw * (3 - 2 * slideRaw);
+    const invSlide = 1 - slideS;
+
+    const curbLiftArc = 0.07 * Math.sin(slideS * Math.PI);
+    coverGroup.position.set(
+      dirX * 0.38 * invSlide,
+      0.015 * invSlide + curbLiftArc,
+      dirZ * 0.38 * invSlide
+    );
+    const tilt = 0.14 * invSlide;
+    coverGroup.rotation.set(dirZ * tilt, 0, -dirX * tilt);
+
+    const boltPhase = p <= 0.55 ? 0 : Math.max(0, Math.min(1, (p - 0.55) / 0.45));
+    const boltCount = Math.max(1, coverGroup.children.length - 1);
+    for (let i = 1; i < coverGroup.children.length; i += 1) {
+      const bChild = coverGroup.children[i];
+      if (!bChild?.position) continue;
+      const boltIdx = i - 1;
+      const boltStart = (boltIdx / boltCount) * 0.65;
+      const boltSpan = 0.35;
+      const localU = Math.max(0, Math.min(1, (boltPhase - boltStart) / boltSpan));
+      const localS = localU * localU * (3 - 2 * localU);
+      bChild.position.y = 0.046 - 0.021 * localS;
+    }
+  }
+
+  setWallClearProgress(progress) {
+    if (this.type !== HAZARD_TYPES.WALL_COLLAPSE || this.isDisposed) {
+      return;
+    }
+    const p = Math.max(0, Math.min(1, Number(progress) || 0));
+    this.wallClearProgress = p;
+    if (!this.mesh?.userData) {
+      return;
+    }
+    this.mesh.userData.wallClearProgress = p;
+    updateWallCollapseClearVisuals(
+      this.mesh,
+      this.mesh.userData.isAftermathCleared ? 1 : p
+    );
+  }
+
+  setWaterTankClearProgress(progress, approachLocalDir = null) {
+    if (this.type !== HAZARD_TYPES.FALLING_WATER_TANK || this.isDisposed) {
+      return;
+    }
+    const p = Math.max(0, Math.min(1, Number(progress) || 0));
+    this.waterTankClearProgress = p;
+    if (!this.mesh?.userData) {
+      return;
+    }
+    this.mesh.userData.waterTankClearProgress = p;
+    if (approachLocalDir) {
+      this.mesh.userData.waterTankApproachDir = approachLocalDir;
+    }
+    updateWaterTankClearVisuals(
+      this.mesh,
+      this.mesh.userData.isAftermathCleared ? 1 : p,
+      approachLocalDir
+    );
+  }
+
+  setMachineryClearProgress(progress, approachLocalDir = null) {
+    if (this.type !== HAZARD_TYPES.FALLING_SUSPENDED_MACHINERY || this.isDisposed) {
+      return false;
+    }
+    const p = Math.max(0, Math.min(1, Number(progress) || 0));
+    this.machineryClearProgress = p;
+
+    let colliderUpdated = false;
+    const entry = this._colliderEntries?.[0];
+    if (entry && entry.id === `${this.id}:aftermath-machinery`) {
+      const pose = this.getSuspendedMachineryPoseAtProgress(
+        this.isAftermathCleared ? 1 : p
+      );
+      if (
+        Math.hypot(entry.cx - pose.cx, entry.cz - pose.cz) > 1e-4 ||
+        Math.abs(entry.yaw - pose.yaw) > 1e-4
+      ) {
+        entry.cx = pose.cx;
+        entry.cz = pose.cz;
+        entry.yaw = pose.yaw;
+        this._colliderVersion += 1;
+        colliderUpdated = true;
+      }
+    }
+
+    if (this.mesh?.userData) {
+      this.mesh.userData.machineryClearProgress = p;
+      if (approachLocalDir) {
+        this.mesh.userData.machineryApproachDir = approachLocalDir;
+      }
+      updateSuspendedMachineryClearVisuals(
+        this.mesh,
+        this.mesh.userData.isAftermathCleared ? 1 : p,
+        approachLocalDir
+      );
+    }
+
+    return colliderUpdated;
+  }
+
+  setDuctClearProgress(progress, approachLocalDir = null) {
+    if (this.type !== HAZARD_TYPES.VENTILATION_DUCT_COLLAPSE || this.isDisposed) {
+      return false;
+    }
+    const p = Math.max(0, Math.min(1, Number(progress) || 0));
+    this.ductClearProgress = p;
+
+    let colliderUpdated = false;
+    const entry = this._colliderEntries?.[0];
+    if (entry && entry.id === `${this.id}:aftermath-duct`) {
+      const pose = this.getVentilationDuctPoseAtProgress(
+        this.isAftermathCleared ? 1 : p
+      );
+      if (
+        Math.hypot(entry.cx - pose.cx, entry.cz - pose.cz) > 1e-4 ||
+        Math.abs(entry.yaw - pose.yaw) > 1e-4
+      ) {
+        entry.cx = pose.cx;
+        entry.cz = pose.cz;
+        entry.yaw = pose.yaw;
+        this._colliderVersion += 1;
+        colliderUpdated = true;
+      }
+    }
+
+    if (this.mesh?.userData) {
+      this.mesh.userData.ductClearProgress = p;
+      if (approachLocalDir) {
+        this.mesh.userData.ductApproachDir = approachLocalDir;
+      }
+      updateVentilationDuctClearVisuals(
+        this.mesh,
+        this.mesh.userData.isAftermathCleared ? 1 : p,
+        approachLocalDir
+      );
+    }
+
+    return colliderUpdated;
+  }
+
   setPlacedPipesPose(worldPos, yaw = 0) {
     if (this.isDisposed || this.type !== HAZARD_TYPES.FALLING_PIPES_FIXTURES || !worldPos) {
       return;
@@ -2223,6 +2361,242 @@ export class HazardAgent {
             disableHazard: true,
             clearAftermath: true,
             emitSoundRange: 4.0,
+          };
+        },
+      };
+    }
+    if (this.type === HAZARD_TYPES.COLLAPSING_FLOOR_GRATE) {
+      return {
+        range: 2.2,
+        canInteract: (agent, ctx) => {
+          const collapsed =
+            agent.state === HAZARD_STATES.DISABLED || agent.isPermanentlyCollapsed;
+          if (!collapsed || agent.isAftermathCleared) {
+            return false;
+          }
+          const engine = ctx?.engine || agent.engine || null;
+          if (engine?.floorGrateController) {
+            return engine.floorGrateController.canStartSecure(agent, {
+              playerWorldPos: ctx?.playerWorldPos || null,
+              propColliders: ctx?.propColliders || null,
+            });
+          }
+          if (
+            ctx?.playerWorldPos &&
+            agent._isPointInGrateArea(ctx.playerWorldPos.x, ctx.playerWorldPos.z, 0.02)
+          ) {
+            return false;
+          }
+          return true;
+        },
+        getPrompt: () => ({
+          action: 'secure_floor_opening',
+          label: 'Secure Floor Opening',
+          shortLabel: 'Secure',
+        }),
+        onInteract: (agent, ctx) => {
+          const engine = ctx?.engine || agent.engine || null;
+          if (!ctx?.instant && engine?.floorGrateController) {
+            const startRes = engine.floorGrateController.tryStartSecure(agent);
+            if (startRes?.handled) {
+              return startRes;
+            }
+            return {
+              handled: false,
+              action: null,
+              clearAftermath: false,
+              emitSoundRange: 0,
+            };
+          }
+          return {
+            handled: true,
+            action: 'secure_floor_opening',
+            clearAftermath: true,
+            emitSoundRange: 4.5,
+          };
+        },
+      };
+    }
+    if (this.type === HAZARD_TYPES.WALL_COLLAPSE) {
+      return {
+        range: 2.25,
+        canInteract: (agent, ctx) => {
+          const collapsed =
+            agent.state === HAZARD_STATES.DISABLED || agent.isPermanentlyCollapsed;
+          if (!collapsed || agent.isAftermathCleared) {
+            return false;
+          }
+          const engine = ctx?.engine || agent.engine || null;
+          if (engine?.wallCollapseController) {
+            return engine.wallCollapseController.canStartClear(agent, {
+              playerWorldPos: ctx?.playerWorldPos || null,
+              propColliders: ctx?.propColliders || null,
+            });
+          }
+          return true;
+        },
+        getPrompt: () => ({
+          action: 'clear_rubble',
+          label: 'Clear Fallen Masonry',
+          shortLabel: 'Clear',
+        }),
+        onInteract: (agent, ctx) => {
+          const engine = ctx?.engine || agent.engine || null;
+          if (!ctx?.instant && engine?.wallCollapseController) {
+            const startRes = engine.wallCollapseController.tryStartClear(agent);
+            if (startRes?.handled) {
+              return startRes;
+            }
+            return {
+              handled: false,
+              action: null,
+              clearAftermath: false,
+              emitSoundRange: 0,
+            };
+          }
+          return {
+            handled: true,
+            action: 'clear_rubble',
+            clearAftermath: true,
+            emitSoundRange: 4.5,
+          };
+        },
+      };
+    }
+    if (this.type === HAZARD_TYPES.FALLING_WATER_TANK) {
+      return {
+        range: 2.25,
+        canInteract: (agent, ctx) => {
+          const collapsed =
+            agent.state === HAZARD_STATES.DISABLED || agent.isPermanentlyCollapsed;
+          if (!collapsed || agent.isAftermathCleared) {
+            return false;
+          }
+          const engine = ctx?.engine || agent.engine || null;
+          if (engine?.waterTankController) {
+            return engine.waterTankController.canStartClear(agent, {
+              playerWorldPos: ctx?.playerWorldPos || null,
+              propColliders: ctx?.propColliders || null,
+            });
+          }
+          return true;
+        },
+        getPrompt: () => ({
+          action: 'clear_tank',
+          label: 'Move Fallen Tank',
+          shortLabel: 'Move',
+        }),
+        onInteract: (agent, ctx) => {
+          const engine = ctx?.engine || agent.engine || null;
+          if (!ctx?.instant && engine?.waterTankController) {
+            const startRes = engine.waterTankController.tryStartClear(agent);
+            if (startRes?.handled) {
+              return startRes;
+            }
+            return {
+              handled: false,
+              action: null,
+              clearAftermath: false,
+              emitSoundRange: 0,
+            };
+          }
+          return {
+            handled: true,
+            action: 'clear_tank',
+            clearAftermath: true,
+            emitSoundRange: 4.5,
+          };
+        },
+      };
+    }
+    if (this.type === HAZARD_TYPES.FALLING_SUSPENDED_MACHINERY) {
+      return {
+        range: 2.25,
+        canInteract: (agent, ctx) => {
+          const collapsed =
+            agent.state === HAZARD_STATES.DISABLED || agent.isPermanentlyCollapsed;
+          if (!collapsed || agent.isAftermathCleared) {
+            return false;
+          }
+          const engine = ctx?.engine || agent.engine || null;
+          if (engine?.suspendedMachineryController) {
+            return engine.suspendedMachineryController.canStartClear(agent, {
+              playerWorldPos: ctx?.playerWorldPos || null,
+              propColliders: ctx?.propColliders || null,
+            });
+          }
+          return true;
+        },
+        getPrompt: () => ({
+          action: 'clear_machinery',
+          label: 'Move Fallen Machinery',
+          shortLabel: 'Move',
+        }),
+        onInteract: (agent, ctx) => {
+          const engine = ctx?.engine || agent.engine || null;
+          if (!ctx?.instant && engine?.suspendedMachineryController) {
+            const startRes = engine.suspendedMachineryController.tryStartClear(agent);
+            if (startRes?.handled) {
+              return startRes;
+            }
+            return {
+              handled: false,
+              action: null,
+              clearAftermath: false,
+              emitSoundRange: 0,
+            };
+          }
+          return {
+            handled: true,
+            action: 'clear_machinery',
+            clearAftermath: true,
+            emitSoundRange: 4.5,
+          };
+        },
+      };
+    }
+    if (this.type === HAZARD_TYPES.VENTILATION_DUCT_COLLAPSE) {
+      return {
+        range: 2.25,
+        canInteract: (agent, ctx) => {
+          const collapsed =
+            agent.state === HAZARD_STATES.DISABLED || agent.isPermanentlyCollapsed;
+          if (!collapsed || agent.isAftermathCleared) {
+            return false;
+          }
+          const engine = ctx?.engine || agent.engine || null;
+          if (engine?.ventilationDuctController) {
+            return engine.ventilationDuctController.canStartClear(agent, {
+              playerWorldPos: ctx?.playerWorldPos || null,
+              propColliders: ctx?.propColliders || null,
+            });
+          }
+          return true;
+        },
+        getPrompt: () => ({
+          action: 'clear_duct',
+          label: 'Move Fallen Duct',
+          shortLabel: 'Move',
+        }),
+        onInteract: (agent, ctx) => {
+          const engine = ctx?.engine || agent.engine || null;
+          if (!ctx?.instant && engine?.ventilationDuctController) {
+            const startRes = engine.ventilationDuctController.tryStartClear(agent);
+            if (startRes?.handled) {
+              return startRes;
+            }
+            return {
+              handled: false,
+              action: null,
+              clearAftermath: false,
+              emitSoundRange: 0,
+            };
+          }
+          return {
+            handled: true,
+            action: 'clear_duct',
+            clearAftermath: true,
+            emitSoundRange: 4.5,
           };
         },
       };
@@ -3893,11 +4267,21 @@ export class HazardAgent {
       this.mesh.userData.repairProgress = 0;
       this.mesh.userData.repairCompletedByTape = false;
       this.mesh.userData.breakerLeverProgress = 0;
+      this.mesh.userData.grateSecureProgress = 0;
+      this.mesh.userData.wallClearProgress = 0;
+      this.mesh.userData.waterTankClearProgress = 0;
+      this.mesh.userData.waterTankApproachDir = null;
+      this.mesh.userData.machineryClearProgress = 0;
+      this.mesh.userData.machineryApproachDir = null;
+      this.mesh.userData.ductClearProgress = 0;
+      this.mesh.userData.ductApproachDir = null;
     }
     if (this.type === HAZARD_TYPES.STEAM_PIPE_BURST) {
       this.setRepairProgress(0);
     } else if (this.type === HAZARD_TYPES.EXPOSED_ELECTRICAL_WIRING) {
       this.setBreakerLeverProgress(0);
+    } else if (this.type === HAZARD_TYPES.COLLAPSING_FLOOR_GRATE) {
+      this.setGrateSecureProgress(0);
     } else if (this.type === HAZARD_TYPES.CEILING_COLLAPSE && this.mesh) {
       this._initCeilingRubblePieces();
     }
