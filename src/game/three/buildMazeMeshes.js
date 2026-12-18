@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { CELL_TYPES } from '../generation/mazeConfig';
 import { resolveFloorHatchCutouts } from '../generation/hidingSpotPlacement';
+import { resolveFloorGrateCutouts } from '../generation/hazardPlacement';
 import { CELL_SIZE, WALL_HEIGHT, gridToWorld } from '../world/worldCoords';
 import {
   createTieredMaterial,
@@ -64,6 +65,46 @@ export { MAZE_MESH_PALETTE };
 
 function clamp(v, min, max) {
   return v < min ? min : v > max ? max : v;
+}
+
+function normalizeMergedFloorCutouts(hatchCutouts = [], grateCutouts = []) {
+  const merged = [];
+  const seenKeys = new Set();
+  const appendList = (list) => {
+    if (!Array.isArray(list)) return;
+    for (let i = 0; i < list.length; i += 1) {
+      const rect = list[i];
+      if (!rect || typeof rect !== 'object') continue;
+      const minX = Number(rect.minX);
+      const maxX = Number(rect.maxX);
+      const minZ = Number(rect.minZ);
+      const maxZ = Number(rect.maxZ);
+      if (
+        !Number.isFinite(minX) ||
+        !Number.isFinite(maxX) ||
+        !Number.isFinite(minZ) ||
+        !Number.isFinite(maxZ)
+      ) {
+        continue;
+      }
+      if (maxX - minX <= 1e-4 || maxZ - minZ <= 1e-4) {
+        continue;
+      }
+      const key = `${minX.toFixed(4)}:${maxX.toFixed(4)}:${minZ.toFixed(4)}:${maxZ.toFixed(4)}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      merged.push({
+        ...rect,
+        minX,
+        maxX,
+        minZ,
+        maxZ,
+      });
+    }
+  };
+  appendList(hatchCutouts);
+  appendList(grateCutouts);
+  return merged;
 }
 
 function buildMergedWallLayer(
@@ -143,7 +184,14 @@ export function buildMazeMeshes(
     Array.isArray(maze.floorHatchCutouts) && maze.floorHatchCutouts.length > 0
       ? maze.floorHatchCutouts
       : resolveFloorHatchCutouts(maze);
-  const floorCutouts = [...shaftCutouts, ...floorHatchCutouts];
+  const floorGrateCutouts = Array.isArray(maze.floorGrateCutouts)
+    ? maze.floorGrateCutouts
+    : resolveFloorGrateCutouts(maze);
+  const mergedFloorCutouts = normalizeMergedFloorCutouts(
+    floorHatchCutouts,
+    floorGrateCutouts
+  );
+  const floorCutouts = [...shaftCutouts, ...mergedFloorCutouts];
 
   // -------------------------------------------------------------------------
   // 1. Continuous Textured Concrete Floor Slab (top flush at y = 0.0)
@@ -171,7 +219,7 @@ export function buildMazeMeshes(
       segX: cols * 2,
       segZ: rows * 2,
       skipFaces: FACE_BOT,
-      cutouts: floorHatchCutouts,
+      cutouts: mergedFloorCutouts,
       offsetX: floorCenterX,
       offsetZ: floorCenterZ,
     });
@@ -204,7 +252,7 @@ export function buildMazeMeshes(
         segX: chunk.cellCols * 2,
         segZ: chunk.cellRows * 2,
         skipFaces,
-        cutouts: floorHatchCutouts,
+        cutouts: mergedFloorCutouts,
         offsetX: chunk.centerX,
         offsetZ: chunk.centerZ,
       });
@@ -463,6 +511,8 @@ export function buildMazeMeshes(
     floorWidth,
     floorDepth,
     floorHatchCutouts,
+    floorGrateCutouts,
+    floorCutouts: mergedFloorCutouts,
     chunkLayout: {
       chunkCols: chunkLayout.chunkCols,
       chunkRows: chunkLayout.chunkRows,

@@ -58,6 +58,12 @@ import {
   syncHazardDecoysQuality,
 } from './buildHazardDecoys';
 import {
+  buildHazards,
+  disposeHazards,
+  pruneUnusedHazardPools,
+  syncHazardsQuality,
+} from './hazards/buildHazards';
+import {
   buildElevatorScenery,
   disposeElevatorScenery,
   getElevatorColliderDescriptors,
@@ -553,6 +559,14 @@ function disposePartialSceneSubsystems(parts, scene) {
     }
     parts.ceilingVentsGroup = null;
   }
+  if (parts.hazardsGroup) {
+    try {
+      disposeHazards(parts.hazardsGroup);
+    } catch {
+      // Ignore partial teardown errors.
+    }
+    parts.hazardsGroup = null;
+  }
   if (parts.hazardDecoysGroup) {
     try {
       disposeHazardDecoys(parts.hazardDecoysGroup);
@@ -1034,6 +1048,12 @@ function createMazeSceneController({
       if (parts.hazardDecoysGroup) {
         syncHazardDecoysQuality(parts.hazardDecoysGroup, nextPreset);
       }
+      if (parts.hazardsGroup) {
+        syncHazardsQuality(parts.hazardsGroup, nextPreset, {
+          particlesEnabled: activeConfig?.environment?.particlesEnabled !== false,
+          reducedMotion: Boolean(activeConfig?.reducedMotion),
+        });
+      }
       if (parts.playerGroup) {
         syncPlayerQuality(parts.playerGroup, nextPreset);
       }
@@ -1060,8 +1080,16 @@ function createMazeSceneController({
       pruneUnusedEnvironmentalPropPools(nextPreset, pruneOptions);
       pruneUnusedHidingSpotPools(nextPreset, pruneOptions);
       pruneUnusedHazardDecoyPools(nextPreset, pruneOptions);
+      pruneUnusedHazardPools(nextPreset, pruneOptions);
       pruneUnusedStructuralDeteriorationPools(nextPreset, pruneOptions);
       pruneUnusedPlayerTexturePools(nextPreset, pruneOptions);
+    }
+
+    if (parts.hazardsGroup) {
+      syncHazardsQuality(parts.hazardsGroup, nextPreset, {
+        particlesEnabled: activeConfig?.environment?.particlesEnabled !== false,
+        reducedMotion: Boolean(activeConfig?.reducedMotion),
+      });
     }
 
     if (parts.hazardDecoysGroup && activeConfig?.reducedMotion) {
@@ -1193,6 +1221,7 @@ function createMazeSceneController({
     elevatorSceneryGroup: parts.elevatorSceneryGroup,
     elevatorShaftsGroup: parts.elevatorShaftsGroup,
     environmentalPropsGroup: parts.environmentalPropsGroup,
+    hazardsGroup: parts.hazardsGroup,
     hazardDecoysGroup: parts.hazardDecoysGroup,
     environmentalFurnitureController,
     propColliders: propCollisionIndex,
@@ -1868,6 +1897,7 @@ export function buildMazeScene(
     elevatorSceneryGroup: null,
     elevatorShaftsGroup: null,
     environmentalPropsGroup: null,
+    hazardsGroup: null,
     hazardDecoysGroup: null,
     ceilingVentsGroup: null,
     ceilingLightsGroup: null,
@@ -1970,6 +2000,18 @@ export function buildMazeScene(
       });
       if (parts.hazardDecoysGroup) {
         root.add(parts.hazardDecoysGroup);
+      }
+    }
+
+    // 4c. Procedural Active Facility Hazard Geometry (P03, all 10 archetypes)
+    if (maze) {
+      parts.hazardsGroup = buildHazards(maze, {
+        qualityPreset: activeQualityPreset,
+        particlesEnabled: activeConfig?.environment?.particlesEnabled !== false,
+        reducedMotion: Boolean(activeConfig?.reducedMotion),
+      });
+      if (parts.hazardsGroup) {
+        root.add(parts.hazardsGroup);
       }
     }
 
@@ -2146,6 +2188,7 @@ export async function buildMazeSceneAsync(
     elevatorSceneryGroup: null,
     elevatorShaftsGroup: null,
     environmentalPropsGroup: null,
+    hazardsGroup: null,
     hazardDecoysGroup: null,
     ceilingVentsGroup: null,
     ceilingLightsGroup: null,
@@ -2372,6 +2415,19 @@ export async function buildMazeSceneAsync(
       });
       if (parts.hazardDecoysGroup) {
         root.add(parts.hazardDecoysGroup);
+      }
+    }
+
+    // 4c. Procedural Active Facility Hazard Geometry (P03, all 10 archetypes)
+    if (maze) {
+      if (!(await checkpoint())) return null;
+      parts.hazardsGroup = buildHazards(maze, {
+        qualityPreset: activeQualityPreset,
+        particlesEnabled: activeConfig?.environment?.particlesEnabled !== false,
+        reducedMotion: Boolean(activeConfig?.reducedMotion),
+      });
+      if (parts.hazardsGroup) {
+        root.add(parts.hazardsGroup);
       }
     }
 
