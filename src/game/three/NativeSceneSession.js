@@ -98,6 +98,7 @@ import {
   shouldPublishStaminaHudSnapshot,
 } from './staminaHudUtils';
 import { PLAYER_RADIUS, worldToGrid } from '../world/worldCoords';
+import { computeMinimapHazardsStateMeta } from '../mechanics/minimap';
 import {
   hasLineOfSightInMaze,
   resolveSafePushOut,
@@ -478,10 +479,14 @@ export class NativeSceneSession {
       yaw: 0,
       enemies: null,
       hazards: null,
+      hazardManager: null,
     };
+    this._minimapHazardMetaScratch = { count: 0, signature: 0 };
     this._lastMinimapPublishMs = -Infinity;
     this._lastMinimapEnemyPublishMs = -Infinity;
     this._lastMinimapEnemyCount = -1;
+    this._lastMinimapHazardCount = -1;
+    this._lastMinimapHazardSignature = 0;
     this._lastMinimapCellRow = -1;
     this._lastMinimapCellCol = -1;
     this._lastMinimapWorldX = NaN;
@@ -8289,7 +8294,20 @@ export class NativeSceneSession {
       ? liveEnemies.length
       : liveEnemies?.size || 0;
     const enemyCountChanged = enemyCount !== this._lastMinimapEnemyCount;
-    const immediate = force || this._minimapDirty || enemyCountChanged;
+    const liveHazardManager =
+      this.hazardManager && !this.hazardManager.isDisposed
+        ? this.hazardManager
+        : null;
+    const liveHazards = liveHazardManager?.hazards || null;
+    const hazardMeta = computeMinimapHazardsStateMeta(
+      liveHazards,
+      this._minimapHazardMetaScratch
+    );
+    const hazardChanged =
+      hazardMeta.count !== this._lastMinimapHazardCount ||
+      hazardMeta.signature !== this._lastMinimapHazardSignature;
+    const immediate =
+      force || this._minimapDirty || enemyCountChanged || hazardChanged;
     const nowMs = nowMilliseconds();
     if (!immediate && nowMs - this._lastMinimapPublishMs < MINIMAP_TELEMETRY_INTERVAL_MS) {
       return;
@@ -8344,6 +8362,8 @@ export class NativeSceneSession {
       this._lastMinimapEnemyPublishMs = nowMs;
     }
     this._lastMinimapEnemyCount = enemyCount;
+    this._lastMinimapHazardCount = hazardMeta.count;
+    this._lastMinimapHazardSignature = hazardMeta.signature;
     this._lastMinimapCellRow = cellRow;
     this._lastMinimapCellCol = cellCol;
     this._lastMinimapWorldX = x;
@@ -8359,7 +8379,8 @@ export class NativeSceneSession {
     scratch.playerGridCell.col = cellCol;
     scratch.yaw = yaw;
     scratch.enemies = liveEnemies;
-    scratch.hazards = null;
+    scratch.hazards = liveHazards;
+    scratch.hazardManager = liveHazardManager;
 
     try {
       this._onMinimapFrame(scratch);
@@ -9771,6 +9792,12 @@ export class NativeSceneSession {
         // Ignore teardown errors during swap.
       }
       this.mazeController = null;
+      if (this._minimapFrameScratch) {
+        this._minimapFrameScratch.maze = null;
+        this._minimapFrameScratch.enemies = null;
+        this._minimapFrameScratch.hazards = null;
+        this._minimapFrameScratch.hazardManager = null;
+      }
 
       this._lastAppliedPresentationRig = null;
       this._playerPresentationMode = null;
@@ -10034,6 +10061,8 @@ export class NativeSceneSession {
           : null;
         this._lastMinimapEnemyPublishMs = -Infinity;
         this._lastMinimapEnemyCount = -1;
+        this._lastMinimapHazardCount = -1;
+        this._lastMinimapHazardSignature = 0;
         this._minimapDirty = true;
 
         const hasRestoredPlayer = Boolean(snapshot && snapshot.player);
@@ -10708,10 +10737,13 @@ export class NativeSceneSession {
     this._onCameraModeChange = null;
     this._onMinimapFrame = null;
     this._minimapFrameScratch = null;
+    this._minimapHazardMetaScratch = null;
     this._currCellScratch = null;
     this._lastMinimapPublishMs = -Infinity;
     this._lastMinimapEnemyPublishMs = -Infinity;
     this._lastMinimapEnemyCount = -1;
+    this._lastMinimapHazardCount = -1;
+    this._lastMinimapHazardSignature = 0;
     this._minimapDirty = false;
     this._lastRejectedNotifyById?.clear?.();
     this._rejectedProximityById?.clear?.();

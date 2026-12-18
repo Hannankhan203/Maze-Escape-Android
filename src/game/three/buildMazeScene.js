@@ -1164,6 +1164,7 @@ function createMazeSceneController({
       mazeGroup: parts.mazeGroup,
       elevatorSceneryGroup: parts.elevatorSceneryGroup,
       collectibleManager: parts.collectibleManager,
+      hazardManager: parts.hazardManager,
       hidingSpotManager: parts.hidingSpotManager,
       enemyManager: parts.enemyManager,
       isExitLocked: currentExitLocked,

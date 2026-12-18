@@ -712,6 +712,76 @@ export function resolveVisibleMinimapEnemies({
   return visible;
 }
 
+function encodeHazardStateCode(state) {
+  switch (state) {
+    case 'disabled':
+      return 4;
+    case 'active':
+      return 3;
+    case 'warning':
+      return 2;
+    case 'dormant':
+    case 'idle':
+      return 1;
+    default: {
+      if (typeof state !== 'string' || state.length === 0) return 1;
+      let code = 17 + state.length;
+      for (let i = 0; i < state.length; i += 1) {
+        code = (Math.imul(code, 31) + state.charCodeAt(i)) | 0;
+      }
+      return code;
+    }
+  }
+}
+
+/**
+ * Computes an allocation-free count + 32-bit state/cell signature across active
+ * (non-disposed) hazards so minimap caches detect in-place `Map` mutations and
+ * `HazardAgent.state` transitions (`dormant` -> `warning` -> `active` -> `disabled`).
+ */
+export function computeMinimapHazardsStateMeta(hazards, out = null) {
+  const target = out || { count: 0, signature: 0 };
+  let count = 0;
+  let signature = 0;
+
+  if (hazards) {
+    if (Array.isArray(hazards)) {
+      for (let i = 0; i < hazards.length; i += 1) {
+        const h = hazards[i];
+        if (!h || h.isDisposed) continue;
+        count += 1;
+        const row = Number.isInteger(h.row) ? h.row : -1;
+        const col = Number.isInteger(h.col) ? h.col : -1;
+        const stateCode = encodeHazardStateCode(h.state);
+        signature =
+          (Math.imul(signature, 131) +
+            ((row + 7) << 11) +
+            ((col + 13) << 3) +
+            stateCode) |
+          0;
+      }
+    } else if (typeof hazards.values === 'function') {
+      for (const h of hazards.values()) {
+        if (!h || h.isDisposed) continue;
+        count += 1;
+        const row = Number.isInteger(h.row) ? h.row : -1;
+        const col = Number.isInteger(h.col) ? h.col : -1;
+        const stateCode = encodeHazardStateCode(h.state);
+        signature =
+          (Math.imul(signature, 131) +
+            ((row + 7) << 11) +
+            ((col + 13) << 3) +
+            stateCode) |
+          0;
+      }
+    }
+  }
+
+  target.count = count;
+  target.signature = (Math.imul(signature, 31) + count) | 0;
+  return target;
+}
+
 /**
  * Centralizes hazard discovery/visibility on the minimap:
  * - Only hazards located on explored cells (`isCellDiscovered`) are visible.

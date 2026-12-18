@@ -24,6 +24,7 @@ import {
   applyMinimapRevealEffects,
   buildDiscoveredTerrainRuns,
   buildMinimapSnapshot,
+  computeMinimapHazardsStateMeta,
   computeMinimapPlayerCoords,
   computeMinimapProjection,
   createExplorationState,
@@ -1147,6 +1148,8 @@ function createResetSceneState() {
     enemyCol: -1,
     enemyEye: false,
     hazardsRef: null,
+    hazardCount: -1,
+    hazardSignature: 0,
   };
 }
 
@@ -1171,6 +1174,8 @@ function createResetLayerCache() {
     hazardsRunKey: '',
     hazardsDiscoveredCount: -1,
     hazardsRef: null,
+    hazardsCount: -1,
+    hazardsSignature: 0,
     visibleHazards: EMPTY_ARRAY,
 
     itemsRunKey: '',
@@ -1263,7 +1268,11 @@ const Minimap3D = forwardRef(function Minimap3D(
     enemies: null,
     enemyCount: 0,
     hazards: null,
+    hazardCount: 0,
+    hazardSignature: 0,
   });
+  const hazardMetaScratchRef = useRef({ count: 0, signature: 0 });
+  const syncHazardMetaScratchRef = useRef({ count: 0, signature: 0 });
   const coordsScratchRef = useRef(null);
   const projectionScratchRef = useRef(null);
   const revealResultScratchRef = useRef({ changed: false, newlyRevealed: 0 });
@@ -1561,6 +1570,8 @@ const Minimap3D = forwardRef(function Minimap3D(
       liveMotionRef.current.enemies = null;
       liveMotionRef.current.enemyCount = 0;
       liveMotionRef.current.hazards = null;
+      liveMotionRef.current.hazardCount = 0;
+      liveMotionRef.current.hazardSignature = 0;
       resetInstanceCaches();
     };
   }, [resetInstanceCaches]);
@@ -1604,6 +1615,8 @@ const Minimap3D = forwardRef(function Minimap3D(
         liveMotionRef.current.enemies = null;
         liveMotionRef.current.enemyCount = 0;
         liveMotionRef.current.hazards = null;
+        liveMotionRef.current.hazardCount = 0;
+        liveMotionRef.current.hazardSignature = 0;
         resetInstanceCaches();
       }
       return explorationRef.current;
@@ -1789,6 +1802,12 @@ const Minimap3D = forwardRef(function Minimap3D(
 
       const activeEnemies = motion.enemies ?? data.enemies;
       const activeHazards = motion.hazards ?? data.hazards ?? data.maze?.hazards;
+      const hazardMeta = computeMinimapHazardsStateMeta(
+        activeHazards,
+        syncHazardMetaScratchRef.current
+      );
+      const hazardCount = hazardMeta.count;
+      const hazardSignature = hazardMeta.signature;
       const enemyCount = getCollectionCount(activeEnemies);
       const hasEnemies = enemyCount > 0;
 
@@ -1859,7 +1878,9 @@ const Minimap3D = forwardRef(function Minimap3D(
         lastScene.enemyRow === enemyRow &&
         lastScene.enemyCol === enemyCol &&
         lastScene.enemyEye === enemyEye &&
-        lastScene.hazardsRef === activeHazards;
+        lastScene.hazardsRef === activeHazards &&
+        lastScene.hazardCount === hazardCount &&
+        lastScene.hazardSignature === hazardSignature;
 
       if (sceneUnchanged) {
         return;
@@ -1894,6 +1915,8 @@ const Minimap3D = forwardRef(function Minimap3D(
       lastScene.enemyCol = enemyCol;
       lastScene.enemyEye = enemyEye;
       lastScene.hazardsRef = activeHazards;
+      lastScene.hazardCount = hazardCount;
+      lastScene.hazardSignature = hazardSignature;
 
       const projCache = projectionCacheRef.current;
       let stableProjection = projCache.value;
@@ -2009,11 +2032,15 @@ const Minimap3D = forwardRef(function Minimap3D(
       if (
         layerCache.hazardsRunKey !== data.runKey ||
         layerCache.hazardsDiscoveredCount !== exploration.discoveredCount ||
-        layerCache.hazardsRef !== activeHazards
+        layerCache.hazardsRef !== activeHazards ||
+        layerCache.hazardsCount !== hazardCount ||
+        layerCache.hazardsSignature !== hazardSignature
       ) {
         layerCache.hazardsRunKey = data.runKey;
         layerCache.hazardsDiscoveredCount = exploration.discoveredCount;
         layerCache.hazardsRef = activeHazards;
+        layerCache.hazardsCount = hazardCount;
+        layerCache.hazardsSignature = hazardSignature;
         if (activeHazards) {
           const nextHazards = resolveVisibleMinimapHazards({
             maze: data.maze,
@@ -2188,6 +2215,8 @@ const Minimap3D = forwardRef(function Minimap3D(
         liveMotionRef.current.enemies = null;
         liveMotionRef.current.enemyCount = 0;
         liveMotionRef.current.hazards = null;
+        liveMotionRef.current.hazardCount = 0;
+        liveMotionRef.current.hazardSignature = 0;
         resetInstanceCaches();
       }
 
@@ -2410,13 +2439,37 @@ const Minimap3D = forwardRef(function Minimap3D(
           motion.enemyCount = nextCount;
         }
         if (frameData.hazards !== undefined) {
-          if (motion.hazards !== frameData.hazards) discreteChange = true;
-          motion.hazards = frameData.hazards;
-        } else if (frameData.hazardManager?.hazards) {
-          if (motion.hazards !== frameData.hazardManager.hazards) {
+          const nextHazards = frameData.hazards;
+          const nextMeta = computeMinimapHazardsStateMeta(
+            nextHazards,
+            hazardMetaScratchRef.current
+          );
+          if (
+            motion.hazards !== nextHazards ||
+            motion.hazardCount !== nextMeta.count ||
+            motion.hazardSignature !== nextMeta.signature
+          ) {
             discreteChange = true;
           }
-          motion.hazards = frameData.hazardManager.hazards;
+          motion.hazards = nextHazards;
+          motion.hazardCount = nextMeta.count;
+          motion.hazardSignature = nextMeta.signature;
+        } else if (frameData.hazardManager !== undefined) {
+          const nextHazards = frameData.hazardManager?.hazards ?? null;
+          const nextMeta = computeMinimapHazardsStateMeta(
+            nextHazards,
+            hazardMetaScratchRef.current
+          );
+          if (
+            motion.hazards !== nextHazards ||
+            motion.hazardCount !== nextMeta.count ||
+            motion.hazardSignature !== nextMeta.signature
+          ) {
+            discreteChange = true;
+          }
+          motion.hazards = nextHazards;
+          motion.hazardCount = nextMeta.count;
+          motion.hazardSignature = nextMeta.signature;
         }
 
         const nowMs = Date.now();
