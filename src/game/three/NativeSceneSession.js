@@ -3286,7 +3286,7 @@ export class NativeSceneSession {
     const syncRes = this.mazeController.syncHazardColliders();
     if (
       allowPushOut &&
-      syncRes?.changed &&
+      syncRes?.anyNewlyEnabled &&
       !this._isGameOver &&
       !this._hasWon &&
       !this.isSequenceProtected() &&
@@ -6736,6 +6736,10 @@ export class NativeSceneSession {
         this._emitElevatorAudioEvent({ action: 'clear_pending' });
       }
       this._emitEnemyAudioEvent({ action: 'stop', immediate: true });
+      if (this._hazardInteraction?.active) {
+        this.clearHazardInteractionState();
+      }
+      this.playerController?.resetHazardModifiers?.();
       this.playerController?.setIgnorePropColliders?.(false);
       this._syncMovementLockToController();
       this.resetMovementInput();

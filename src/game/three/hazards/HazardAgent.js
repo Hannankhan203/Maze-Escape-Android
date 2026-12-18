@@ -2638,7 +2638,7 @@ export class HazardAgent {
       ? Math.max(0, playerContext.playerRadius)
       : PLAYER_RADIUS;
     const dangerShape = this.getProximityDangerShape();
-    if (!playerWorldPos || !dangerShape) {
+    if (this.isDisposed || !playerWorldPos || !dangerShape) {
       return {
         shouldActivate: false,
         classification: PROXIMITY_CLASSIFICATIONS.OUT_OF_RANGE,
@@ -2707,6 +2707,7 @@ export class HazardAgent {
   }
 
   resetState() {
+    if (this.isDisposed) return;
     this._applyInitialTimerPhase();
     this._lastObservedPlayerPos = null;
     this._lastProximityEvaluation = null;
@@ -3195,24 +3196,22 @@ export class HazardAgent {
       if (isPersistentHazard) {
         if (isPlayerInImpactArea) {
           this.hasDealtDamage = true;
-          hit = {
-            hazardId: this.id,
-            type: this.type,
-            damage: this.config.damage,
-            row: this.row,
-            col: this.col,
-          };
+          this._hitOut.hazardId = this.id;
+          this._hitOut.type = this.type;
+          this._hitOut.damage = this.config.damage;
+          this._hitOut.row = this.row;
+          this._hitOut.col = this.col;
+          hit = this._hitOut;
         }
       } else {
         if (isPlayerInImpactArea && !this.hasDealtDamage) {
           this.hasDealtDamage = true;
-          hit = {
-            hazardId: this.id,
-            type: this.type,
-            damage: this.config.damage,
-            row: this.row,
-            col: this.col,
-          };
+          this._hitOut.hazardId = this.id;
+          this._hitOut.type = this.type;
+          this._hitOut.damage = this.config.damage;
+          this._hitOut.row = this.row;
+          this._hitOut.col = this.col;
+          hit = this._hitOut;
         }
 
         if (this.timer >= this.config.activeDuration) {
@@ -3302,6 +3301,7 @@ export class HazardAgent {
     this.fallenDuctWorldPos = null;
     this.lastMovementEffect = null;
     this._movementEffectOut = null;
+    this._hitOut = null;
     this._interactTargetOut = null;
     this._lastObservedPlayerPos = null;
     this._lastProximityEvaluation = null;

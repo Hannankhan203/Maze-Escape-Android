@@ -1572,7 +1572,7 @@ function createMazeSceneController({
         parts.hazardManager.isDisposed ||
         !propCollisionIndex
       ) {
-        return { changed: false, updated: 0 };
+        return { changed: false, anyNewlyEnabled: false, rejectedIds: null };
       }
       return parts.hazardManager.syncCollidersToIndex(
         propCollisionIndex,

@@ -74,6 +74,29 @@ function matchExistingMesh(spec, lookup) {
   return null;
 }
 
+function approxDiff(a, b, eps = 1e-6) {
+  return Math.abs((Number(a) || 0) - (Number(b) || 0)) > eps;
+}
+
+function didDynamicColliderSpecChange(existing, spec, shouldEnable, expectedStepHeight) {
+  if (!existing) return true;
+  const expectedKind = spec.kind === 'circle' ? 'circle' : 'obb';
+  if (existing.kind !== expectedKind) return true;
+  if (existing.enabled !== shouldEnable) return true;
+  if (Boolean(existing.allowCorridorBlock) !== Boolean(spec.allowCorridorBlock)) return true;
+  if (Boolean(existing.traversable) !== Boolean(spec.traversable)) return true;
+  if (Number.isInteger(spec.row) && existing.row !== spec.row) return true;
+  if (Number.isInteger(spec.col) && existing.col !== spec.col) return true;
+  if (Number.isFinite(spec.cx) && approxDiff(existing.cx, spec.cx)) return true;
+  if (Number.isFinite(spec.cz) && approxDiff(existing.cz, spec.cz)) return true;
+  if (Number.isFinite(spec.yaw) && approxDiff(existing.yaw, spec.yaw)) return true;
+  if (Number.isFinite(spec.halfW) && approxDiff(existing.localHalfW, spec.halfW)) return true;
+  if (Number.isFinite(spec.halfD) && approxDiff(existing.localHalfD, spec.halfD)) return true;
+  if (Number.isFinite(spec.radius) && approxDiff(existing.radius, spec.radius)) return true;
+  if (approxDiff(existing.stepHeight, expectedStepHeight)) return true;
+  return false;
+}
+
 /**
  * Orchestrates multiple `HazardAgent` instances, binding them to existing
  * P03 `maze-hazards` geometry and synchronizing dynamic colliders into
@@ -370,15 +393,16 @@ export class HazardManager {
     this._collidersDirty = this.hazards.size > 0;
   }
 
-  resetHazardStates() {
+  resetHazardStates(collisionIndex = null) {
     if (this.isDisposed) return;
     this.nearbyInteractable = null;
     for (const hazard of this.hazards.values()) {
       hazard.resetState();
     }
     this._collidersDirty = true;
-    if (this._syncedCollisionIndex) {
-      this.syncCollidersToIndex(this._syncedCollisionIndex, this.maze);
+    const targetIndex = collisionIndex || this._syncedCollisionIndex;
+    if (targetIndex) {
+      this.syncCollidersToIndex(targetIndex, this.maze);
     }
   }
 
@@ -484,26 +508,29 @@ export class HazardManager {
             }
           }
         } else {
-          const res = updateDynamicCollider(collisionIndex, spec.id, {
-            row: spec.row,
-            col: spec.col,
-            kind: spec.kind,
-            cx: spec.cx,
-            cz: spec.cz,
-            halfW: spec.halfW,
-            halfD: spec.halfD,
-            radius: spec.radius,
-            yaw: spec.yaw,
-            enabled: shouldEnable,
-            allowCorridorBlock: Boolean(spec.allowCorridorBlock),
-            traversable: Boolean(spec.traversable),
-            stepHeight:
-              Number.isFinite(spec.stepHeight) && spec.stepHeight > 0 ? spec.stepHeight : 0,
-          });
-          if (res) {
-            changed = true;
-            if (!wasEnabled && shouldEnable) {
-              anyNewlyEnabled = true;
+          const expectedStepHeight =
+            Number.isFinite(spec.stepHeight) && spec.stepHeight > 0 ? spec.stepHeight : 0;
+          if (didDynamicColliderSpecChange(existing, spec, shouldEnable, expectedStepHeight)) {
+            const res = updateDynamicCollider(collisionIndex, spec.id, {
+              row: spec.row,
+              col: spec.col,
+              kind: spec.kind,
+              cx: spec.cx,
+              cz: spec.cz,
+              halfW: spec.halfW,
+              halfD: spec.halfD,
+              radius: spec.radius,
+              yaw: spec.yaw,
+              enabled: shouldEnable,
+              allowCorridorBlock: Boolean(spec.allowCorridorBlock),
+              traversable: Boolean(spec.traversable),
+              stepHeight: expectedStepHeight,
+            });
+            if (res) {
+              changed = true;
+              if (!wasEnabled && shouldEnable) {
+                anyNewlyEnabled = true;
+              }
             }
           }
         }
