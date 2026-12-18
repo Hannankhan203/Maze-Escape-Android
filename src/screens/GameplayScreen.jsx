@@ -4609,6 +4609,26 @@ export default function GameplayScreen({
       stealthSnap?.electricalWiringReachableHazardId ||
       stealthSnap?.nearbyHazardAction === 'insulate_wiring'
   );
+  const isFloorGrateActionTarget = Boolean(
+    stealthSnap?.floorGrateActive ||
+      stealthSnap?.nearbyHazardAction === 'secure_floor_opening'
+  );
+  const isWallCollapseActionTarget = Boolean(
+    stealthSnap?.wallCollapseActive ||
+      stealthSnap?.nearbyHazardAction === 'clear_rubble'
+  );
+  const isWaterTankActionTarget = Boolean(
+    stealthSnap?.waterTankActive ||
+      stealthSnap?.nearbyHazardAction === 'clear_tank'
+  );
+  const isSuspendedMachineryActionTarget = Boolean(
+    stealthSnap?.suspendedMachineryActive ||
+      stealthSnap?.nearbyHazardAction === 'clear_machinery'
+  );
+  const isVentilationDuctActionTarget = Boolean(
+    stealthSnap?.ventilationDuctActive ||
+      stealthSnap?.nearbyHazardAction === 'clear_duct'
+  );
   const hazardPrimaryCanTrigger = Boolean(
     !isGameplayInputLocked &&
       !isHidingTransitioning &&
@@ -4617,10 +4637,21 @@ export default function GameplayScreen({
         stealthSnap?.furnitureCanGrip ||
         stealthSnap?.pipesCanGrip ||
         isSteamActionTarget ||
-        isElectricalActionTarget)
+        isElectricalActionTarget ||
+        isFloorGrateActionTarget ||
+        isWallCollapseActionTarget ||
+        isWaterTankActionTarget ||
+        isSuspendedMachineryActionTarget ||
+        isVentilationDuctActionTarget)
   );
   const isHazardPrimaryActiveAnim = Boolean(
-    stealthSnap?.steamRepairActive || stealthSnap?.electricalWiringActive
+    stealthSnap?.steamRepairActive ||
+      stealthSnap?.electricalWiringActive ||
+      stealthSnap?.floorGrateActive ||
+      stealthSnap?.wallCollapseActive ||
+      stealthSnap?.waterTankActive ||
+      stealthSnap?.suspendedMachineryActive ||
+      stealthSnap?.ventilationDuctActive
   );
   const isHazardPrimaryVisible = Boolean(
     isWeaponHudVisible && (hazardPrimaryCanTrigger || isHazardPrimaryActiveAnim)
@@ -4642,6 +4673,36 @@ export default function GameplayScreen({
     );
     hazardPrimaryLabel = 'ISOLATING';
     hazardPrimarySubLabel = `${pct}%`;
+  } else if (stealthSnap?.floorGrateActive) {
+    const pct = Math.round(
+      Math.max(0, Math.min(1, Number(stealthSnap?.floorGrateProgress) || 0)) * 100
+    );
+    hazardPrimaryLabel = 'SECURING';
+    hazardPrimarySubLabel = `${pct}%`;
+  } else if (stealthSnap?.wallCollapseActive) {
+    const pct = Math.round(
+      Math.max(0, Math.min(1, Number(stealthSnap?.wallCollapseProgress) || 0)) * 100
+    );
+    hazardPrimaryLabel = 'CLEARING';
+    hazardPrimarySubLabel = `${pct}%`;
+  } else if (stealthSnap?.waterTankActive) {
+    const pct = Math.round(
+      Math.max(0, Math.min(1, Number(stealthSnap?.waterTankProgress) || 0)) * 100
+    );
+    hazardPrimaryLabel = 'MOVING';
+    hazardPrimarySubLabel = `${pct}%`;
+  } else if (stealthSnap?.suspendedMachineryActive) {
+    const pct = Math.round(
+      Math.max(0, Math.min(1, Number(stealthSnap?.suspendedMachineryProgress) || 0)) * 100
+    );
+    hazardPrimaryLabel = 'MOVING';
+    hazardPrimarySubLabel = `${pct}%`;
+  } else if (stealthSnap?.ventilationDuctActive) {
+    const pct = Math.round(
+      Math.max(0, Math.min(1, Number(stealthSnap?.ventilationDuctProgress) || 0)) * 100
+    );
+    hazardPrimaryLabel = 'MOVING';
+    hazardPrimarySubLabel = `${pct}%`;
   } else if (stealthSnap?.rubbleCanPickup) {
     hazardPrimaryLabel = 'GRAB';
     hazardPrimarySubLabel = 'RUBBLE';
@@ -4658,6 +4719,21 @@ export default function GameplayScreen({
   } else if (isElectricalActionTarget) {
     hazardPrimaryLabel = 'ISOLATE';
     hazardPrimarySubLabel = 'BREAKER';
+  } else if (isFloorGrateActionTarget) {
+    hazardPrimaryLabel = 'SECURE';
+    hazardPrimarySubLabel = 'GRATE';
+  } else if (isWallCollapseActionTarget) {
+    hazardPrimaryLabel = 'CLEAR';
+    hazardPrimarySubLabel = 'MASONRY';
+  } else if (isWaterTankActionTarget) {
+    hazardPrimaryLabel = 'MOVE';
+    hazardPrimarySubLabel = 'TANK';
+  } else if (isSuspendedMachineryActionTarget) {
+    hazardPrimaryLabel = 'MOVE';
+    hazardPrimarySubLabel = 'RIG';
+  } else if (isVentilationDuctActionTarget) {
+    hazardPrimaryLabel = 'MOVE';
+    hazardPrimarySubLabel = 'DUCT';
   }
   const hazardPrimaryAccessibilityLabel = hazardPrimarySubLabel
     ? `${hazardPrimaryLabel} ${hazardPrimarySubLabel}`

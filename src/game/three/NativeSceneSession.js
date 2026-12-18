@@ -122,13 +122,19 @@ import {
   isSandboxSession,
 } from '../sandbox/sandboxSession';
 import { HORROR_EVENT_TYPES, HorrorDirector } from './HorrorDirector';
+import { HAZARD_TYPES } from '../generation/hazardTypes';
 import {
   CeilingRubbleController,
   ElectricalWiringController,
   FallingPipesController,
+  FallingSuspendedMachineryController,
+  FallingVentilationDuctController,
+  FallingWaterTankController,
+  FloorGrateController,
   RUBBLE_HANDLING_CONSTANTS,
   RottenFurnitureController,
   SteamRepairController,
+  WallCollapseController,
 } from './hazards/controllers';
 
 const TWO_PI = Math.PI * 2;
@@ -676,14 +682,26 @@ export class NativeSceneSession {
     this._hazardInteractContextScratch = {
       playerWorldPos: this._playerWorldPos,
       playerGridCell: null,
+      maze: null,
       propColliders: null,
       engine: this,
+      ndc: null,
     };
     this.rubbleController = new CeilingRubbleController(this);
     this.furnitureController = new RottenFurnitureController(this);
     this.pipesController = new FallingPipesController(this);
     this.steamRepairController = new SteamRepairController(this);
     this.electricalWiringController = new ElectricalWiringController(this);
+    this.floorGrateController = new FloorGrateController(this);
+    this.wallCollapseController = new WallCollapseController(this);
+    this.waterTankController = new FallingWaterTankController(this);
+    this.suspendedMachineryController = new FallingSuspendedMachineryController(this);
+    this.ventilationDuctController = new FallingVentilationDuctController(this);
+    this._wasFloorGrateActiveForEye = false;
+    this._wasWallCollapseActiveForEye = false;
+    this._wasWaterTankActiveForEye = false;
+    this._wasSuspendedMachineryActiveForEye = false;
+    this._wasVentilationDuctActiveForEye = false;
 
     // Enemy AI, perception, sound propagation, combat damage & incapacitation state
     this.damageImmunityDuration = 1.1;
@@ -944,6 +962,11 @@ export class NativeSceneSession {
       pipes: null,
       steamRepair: null,
       electricalNeutralize: null,
+      floorGrate: null,
+      wallCollapse: null,
+      waterTank: null,
+      suspendedMachinery: null,
+      ventilationDuct: null,
     };
 
     try {
@@ -2931,6 +2954,16 @@ export class NativeSceneSession {
       this.steamRepairController?.getInteractionSnapshot?.() || null;
     const electricalSnap =
       this.electricalWiringController?.getInteractionSnapshot?.() || null;
+    const floorGrateSnap =
+      this.floorGrateController?.getInteractionSnapshot?.() || null;
+    const wallCollapseSnap =
+      this.wallCollapseController?.getInteractionSnapshot?.() || null;
+    const waterTankSnap =
+      this.waterTankController?.getInteractionSnapshot?.() || null;
+    const suspendedMachinerySnap =
+      this.suspendedMachineryController?.getInteractionSnapshot?.() || null;
+    const ventilationDuctSnap =
+      this.ventilationDuctController?.getInteractionSnapshot?.() || null;
     const nearbyHazard = this.hazardManager?.nearbyInteractable || null;
 
     const hasP05HazardTelemetry = Boolean(
@@ -2952,6 +2985,16 @@ export class NativeSceneSession {
         steamRepairSnap?.reachableHazardId ||
         electricalSnap?.isNeutralizing ||
         electricalSnap?.reachableHazardId ||
+        floorGrateSnap?.isSecuring ||
+        (floorGrateSnap?.state && floorGrateSnap.state !== 'idle') ||
+        wallCollapseSnap?.isClearing ||
+        (wallCollapseSnap?.state && wallCollapseSnap.state !== 'idle') ||
+        waterTankSnap?.isClearing ||
+        (waterTankSnap?.state && waterTankSnap.state !== 'idle') ||
+        suspendedMachinerySnap?.isClearing ||
+        (suspendedMachinerySnap?.state && suspendedMachinerySnap.state !== 'idle') ||
+        ventilationDuctSnap?.isClearing ||
+        (ventilationDuctSnap?.state && ventilationDuctSnap.state !== 'idle') ||
         nearbyHazard
     );
 
@@ -3026,6 +3069,21 @@ export class NativeSceneSession {
       electricalWiringPhase: electricalSnap?.phase || 'idle',
       electricalWiringReachableHazardId:
         electricalSnap?.reachableHazardId || null,
+      floorGrateState: floorGrateSnap?.state || 'idle',
+      floorGrateActive: Boolean(floorGrateSnap?.isSecuring),
+      floorGrateProgress: floorGrateSnap?.progress || 0,
+      wallCollapseState: wallCollapseSnap?.state || 'idle',
+      wallCollapseActive: Boolean(wallCollapseSnap?.isClearing),
+      wallCollapseProgress: wallCollapseSnap?.progress || 0,
+      waterTankState: waterTankSnap?.state || 'idle',
+      waterTankActive: Boolean(waterTankSnap?.isClearing),
+      waterTankProgress: waterTankSnap?.progress || 0,
+      suspendedMachineryState: suspendedMachinerySnap?.state || 'idle',
+      suspendedMachineryActive: Boolean(suspendedMachinerySnap?.isClearing),
+      suspendedMachineryProgress: suspendedMachinerySnap?.progress || 0,
+      ventilationDuctState: ventilationDuctSnap?.state || 'idle',
+      ventilationDuctActive: Boolean(ventilationDuctSnap?.isClearing),
+      ventilationDuctProgress: ventilationDuctSnap?.progress || 0,
       nearbyHazardId: nearbyHazard?.id || null,
       nearbyHazardType: nearbyHazard?.type || null,
       nearbyHazardAction: nearbyHazard?.action || null,
@@ -3166,7 +3224,7 @@ export class NativeSceneSession {
     const next = this.getSpecialCameraState();
     const s = next.stealthState;
     const stealthKey = s
-      ? `${s.isHiding ? 1 : 0}:${s.isHazardActive ? 1 : 0}:${s.hidingSpotType || ''}:${s.nearbyHidingSpotId || ''}:${s.interactionPrompt || ''}:${s.interactionState || ''}:${s.hidingFlashlightLeak ? 1 : 0}:${s.hidingWarning ? 1 : 0}:${s.hidingCompromised ? 1 : 0}:${Math.round(s.hidingTimeRemainingSec || 0)}|${s.rubbleState}:${s.rubbleCanPickup ? 1 : 0}:${s.rubbleCanPlace ? 1 : 0}:${s.rubblePlacementValid ? 1 : 0}:${s.rubbleTargetedPieceId || ''}:${s.rubbleCarriedPieceId || ''}:${s.rubbleFeedback || ''}|${s.furnitureState}:${s.furnitureCanGrip ? 1 : 0}:${s.furnitureIsHandling ? 1 : 0}:${s.furnitureGripAttached ? 1 : 0}:${s.furnitureTargetedHazardId || ''}:${s.furnitureActiveHazardId || ''}:${s.furnitureFeedback || ''}|${s.pipesState}:${s.pipesCanGrip ? 1 : 0}:${s.pipesIsHandling ? 1 : 0}:${s.pipesIsCarrying ? 1 : 0}:${s.pipesGripAttached ? 1 : 0}:${s.pipesTargetedHazardId || ''}:${s.pipesActiveHazardId || ''}:${s.pipesFeedback || ''}|${s.steamRepairState}:${s.steamRepairActive ? 1 : 0}:${s.steamRepairReachableHazardId || ''}:${Math.round((s.steamRepairProgress || 0) * 50)}|${s.electricalWiringState}:${s.electricalWiringActive ? 1 : 0}:${s.electricalWiringPhase || ''}:${s.electricalWiringReachableHazardId || ''}:${Math.round((s.electricalWiringProgress || 0) * 50)}|${s.nearbyHazardId || ''}:${s.nearbyHazardAction || ''}`
+      ? `${s.isHiding ? 1 : 0}:${s.isHazardActive ? 1 : 0}:${s.hidingSpotType || ''}:${s.nearbyHidingSpotId || ''}:${s.interactionPrompt || ''}:${s.interactionState || ''}:${s.hidingFlashlightLeak ? 1 : 0}:${s.hidingWarning ? 1 : 0}:${s.hidingCompromised ? 1 : 0}:${Math.round(s.hidingTimeRemainingSec || 0)}|${s.rubbleState}:${s.rubbleCanPickup ? 1 : 0}:${s.rubbleCanPlace ? 1 : 0}:${s.rubblePlacementValid ? 1 : 0}:${s.rubbleTargetedPieceId || ''}:${s.rubbleCarriedPieceId || ''}:${s.rubbleFeedback || ''}|${s.furnitureState}:${s.furnitureCanGrip ? 1 : 0}:${s.furnitureIsHandling ? 1 : 0}:${s.furnitureGripAttached ? 1 : 0}:${s.furnitureTargetedHazardId || ''}:${s.furnitureActiveHazardId || ''}:${s.furnitureFeedback || ''}|${s.pipesState}:${s.pipesCanGrip ? 1 : 0}:${s.pipesIsHandling ? 1 : 0}:${s.pipesIsCarrying ? 1 : 0}:${s.pipesGripAttached ? 1 : 0}:${s.pipesTargetedHazardId || ''}:${s.pipesActiveHazardId || ''}:${s.pipesFeedback || ''}|${s.steamRepairState}:${s.steamRepairActive ? 1 : 0}:${s.steamRepairReachableHazardId || ''}:${Math.round((s.steamRepairProgress || 0) * 50)}|${s.electricalWiringState}:${s.electricalWiringActive ? 1 : 0}:${s.electricalWiringPhase || ''}:${s.electricalWiringReachableHazardId || ''}:${Math.round((s.electricalWiringProgress || 0) * 50)}|${s.floorGrateState}:${s.floorGrateActive ? 1 : 0}:${Math.round((s.floorGrateProgress || 0) * 50)}|${s.wallCollapseState}:${s.wallCollapseActive ? 1 : 0}:${Math.round((s.wallCollapseProgress || 0) * 50)}|${s.waterTankState}:${s.waterTankActive ? 1 : 0}:${Math.round((s.waterTankProgress || 0) * 50)}|${s.suspendedMachineryState}:${s.suspendedMachineryActive ? 1 : 0}:${Math.round((s.suspendedMachineryProgress || 0) * 50)}|${s.ventilationDuctState}:${s.ventilationDuctActive ? 1 : 0}:${Math.round((s.ventilationDuctProgress || 0) * 50)}|${s.nearbyHazardId || ''}:${s.nearbyHazardAction || ''}`
       : '';
     const prevStealthKey = prev?._stealthKey || '';
 
@@ -3429,6 +3487,14 @@ export class NativeSceneSession {
     return this.mazeController?.propColliders || null;
   }
 
+  get _motionSample() {
+    return this._animatorMotionScratch;
+  }
+
+  get _playerAnimator() {
+    return this.mazeController?.playerAnimator || null;
+  }
+
   get elevatorSceneryGroup() {
     return this.mazeController?.elevatorSceneryGroup || null;
   }
@@ -3517,6 +3583,26 @@ export class NativeSceneSession {
     return this.electricalWiringController || null;
   }
 
+  getFloorGrateController() {
+    return this.floorGrateController || null;
+  }
+
+  getWallCollapseController() {
+    return this.wallCollapseController || null;
+  }
+
+  getWaterTankController() {
+    return this.waterTankController || null;
+  }
+
+  getSuspendedMachineryController() {
+    return this.suspendedMachineryController || null;
+  }
+
+  getVentilationDuctController() {
+    return this.ventilationDuctController || null;
+  }
+
   isCarryingRubble() {
     return Boolean(this.rubbleController?.isCarrying?.());
   }
@@ -3544,6 +3630,26 @@ export class NativeSceneSession {
     return Boolean(this.electricalWiringController?.isNeutralizing?.());
   }
 
+  isSecuringFloorGrate() {
+    return Boolean(this.floorGrateController?.isSecuring?.());
+  }
+
+  isClearingWallCollapse() {
+    return Boolean(this.wallCollapseController?.isClearing?.());
+  }
+
+  isClearingWaterTank() {
+    return Boolean(this.waterTankController?.isClearing?.());
+  }
+
+  isClearingSuspendedMachinery() {
+    return Boolean(this.suspendedMachineryController?.isClearing?.());
+  }
+
+  isClearingVentilationDuct() {
+    return Boolean(this.ventilationDuctController?.isClearing?.());
+  }
+
   isCarryingHazardObject() {
     return Boolean(
       this.rubbleController?.isCarrying?.() ||
@@ -3557,7 +3663,12 @@ export class NativeSceneSession {
         this.furnitureController?.isActive?.() ||
         this.pipesController?.isActive?.() ||
         this.steamRepairController?.isActive?.() ||
-        this.electricalWiringController?.isActive?.()
+        this.electricalWiringController?.isActive?.() ||
+        this.floorGrateController?.isActive?.() ||
+        this.wallCollapseController?.isActive?.() ||
+        this.waterTankController?.isActive?.() ||
+        this.suspendedMachineryController?.isActive?.() ||
+        this.ventilationDuctController?.isActive?.()
     );
   }
 
@@ -3608,6 +3719,17 @@ export class NativeSceneSession {
     mgr.registerController?.('falling_pipes', this.pipesController);
     mgr.registerController?.('steam_repair', this.steamRepairController);
     mgr.registerController?.('electrical_wiring', this.electricalWiringController);
+    mgr.registerController?.(HAZARD_TYPES.COLLAPSING_FLOOR_GRATE, this.floorGrateController);
+    mgr.registerController?.(HAZARD_TYPES.WALL_COLLAPSE, this.wallCollapseController);
+    mgr.registerController?.(HAZARD_TYPES.FALLING_WATER_TANK, this.waterTankController);
+    mgr.registerController?.(
+      HAZARD_TYPES.FALLING_SUSPENDED_MACHINERY,
+      this.suspendedMachineryController
+    );
+    mgr.registerController?.(
+      HAZARD_TYPES.VENTILATION_DUCT_COLLAPSE,
+      this.ventilationDuctController
+    );
   }
 
   _unregisterP05Controllers(mgr) {
@@ -3617,6 +3739,15 @@ export class NativeSceneSession {
     mgr.unregisterController?.('falling_pipes', { dispose: false });
     mgr.unregisterController?.('steam_repair', { dispose: false });
     mgr.unregisterController?.('electrical_wiring', { dispose: false });
+    mgr.unregisterController?.(HAZARD_TYPES.COLLAPSING_FLOOR_GRATE, { dispose: false });
+    mgr.unregisterController?.(HAZARD_TYPES.WALL_COLLAPSE, { dispose: false });
+    mgr.unregisterController?.(HAZARD_TYPES.FALLING_WATER_TANK, { dispose: false });
+    mgr.unregisterController?.(HAZARD_TYPES.FALLING_SUSPENDED_MACHINERY, {
+      dispose: false,
+    });
+    mgr.unregisterController?.(HAZARD_TYPES.VENTILATION_DUCT_COLLAPSE, {
+      dispose: false,
+    });
   }
 
   _resetP05Controllers() {
@@ -3625,6 +3756,23 @@ export class NativeSceneSession {
     this.pipesController?.reset?.();
     this.steamRepairController?.reset?.();
     this.electricalWiringController?.reset?.();
+    this.floorGrateController?.reset?.();
+    this.wallCollapseController?.reset?.();
+    this.waterTankController?.reset?.();
+    this.suspendedMachineryController?.reset?.();
+    this.ventilationDuctController?.reset?.();
+    this._wasFloorGrateActiveForEye = false;
+    this._wasWallCollapseActiveForEye = false;
+    this._wasWaterTankActiveForEye = false;
+    this._wasSuspendedMachineryActiveForEye = false;
+    this._wasVentilationDuctActiveForEye = false;
+    if (this._animatorMotionScratch) {
+      this._animatorMotionScratch.floorGrate = null;
+      this._animatorMotionScratch.wallCollapse = null;
+      this._animatorMotionScratch.waterTank = null;
+      this._animatorMotionScratch.suspendedMachinery = null;
+      this._animatorMotionScratch.ventilationDuct = null;
+    }
   }
 
   _interruptP05Controllers(reason = 'interrupt', options = {}) {
@@ -3640,6 +3788,21 @@ export class NativeSceneSession {
       immediate: true,
       reason,
     });
+    if (this.floorGrateController?.isActive?.()) {
+      this.floorGrateController.interruptSecure({ immediate: true, reason });
+    }
+    if (this.wallCollapseController?.isActive?.()) {
+      this.wallCollapseController.interruptClear({ immediate: true, reason });
+    }
+    if (this.waterTankController?.isActive?.()) {
+      this.waterTankController.interruptClear({ immediate: true, reason });
+    }
+    if (this.suspendedMachineryController?.isActive?.()) {
+      this.suspendedMachineryController.interruptClear({ immediate: true, reason });
+    }
+    if (this.ventilationDuctController?.isActive?.()) {
+      this.ventilationDuctController.interruptClear({ immediate: true, reason });
+    }
     const isSelfSteamTick = Boolean(
       activeDamageMeta &&
         this.steamRepairController?.isRepairing?.() &&
@@ -3686,6 +3849,36 @@ export class NativeSceneSession {
       // Ignore controller dispose error.
     }
     this.electricalWiringController = null;
+    try {
+      this.floorGrateController?.dispose?.();
+    } catch {
+      // Ignore controller dispose error.
+    }
+    this.floorGrateController = null;
+    try {
+      this.wallCollapseController?.dispose?.();
+    } catch {
+      // Ignore controller dispose error.
+    }
+    this.wallCollapseController = null;
+    try {
+      this.waterTankController?.dispose?.();
+    } catch {
+      // Ignore controller dispose error.
+    }
+    this.waterTankController = null;
+    try {
+      this.suspendedMachineryController?.dispose?.();
+    } catch {
+      // Ignore controller dispose error.
+    }
+    this.suspendedMachineryController = null;
+    try {
+      this.ventilationDuctController?.dispose?.();
+    } catch {
+      // Ignore controller dispose error.
+    }
+    this.ventilationDuctController = null;
   }
 
   handlePrimaryAction(options = {}) {
@@ -3789,14 +3982,16 @@ export class NativeSceneSession {
       }
     }
 
-    // 4. Direct interactable hazards (Steam Pipe Burst / Exposed Electrical Wiring)
+    // 4. Direct interactable hazards (Steam / Electrical / Floor Grate / Wall Collapse / Tanks / Machinery / Duct)
     const mgr = this.hazardManager;
     if (mgr && !mgr.isDisposed) {
       const ctx = this._hazardInteractContextScratch;
       ctx.playerWorldPos = this._playerWorldPos;
       ctx.playerGridCell = this.getPlayerGridCell();
+      ctx.maze = this._currentMaze;
       ctx.propColliders = this._propCollisionIndex;
       ctx.engine = this;
+      ctx.ndc = options?.ndc || null;
       const nearestHaz = mgr.findNearestInteractable(
         ctx.playerWorldPos,
         ctx.playerGridCell,
@@ -3822,6 +4017,10 @@ export class NativeSceneSession {
           return {
             handled: true,
             action: hazRes.action || 'hazard_interact',
+            isRepairing: Boolean(hazRes.isRepairing),
+            isNeutralizing: Boolean(hazRes.isNeutralizing),
+            isSecuring: Boolean(hazRes.isSecuring),
+            isClearing: Boolean(hazRes.isClearing),
             result: hazRes,
           };
         }
@@ -6250,7 +6449,24 @@ export class NativeSceneSession {
       this.furnitureController?.getFirstPersonEyeOffsetY?.() || 0;
     const pipesEyeOffset =
       this.pipesController?.getFirstPersonEyeOffsetY?.() || 0;
-    const p05EyeOffset = furnitureEyeOffset + pipesEyeOffset;
+    const floorGrateEyeOffset =
+      this.floorGrateController?.getFirstPersonEyeOffsetY?.() || 0;
+    const wallCollapseEyeOffset =
+      this.wallCollapseController?.getFirstPersonEyeOffsetY?.() || 0;
+    const waterTankEyeOffset =
+      this.waterTankController?.getFirstPersonEyeOffsetY?.() || 0;
+    const suspendedMachineryEyeOffset =
+      this.suspendedMachineryController?.getFirstPersonEyeOffsetY?.() || 0;
+    const ventilationDuctEyeOffset =
+      this.ventilationDuctController?.getFirstPersonEyeOffsetY?.() || 0;
+    const p05EyeOffset =
+      furnitureEyeOffset +
+      pipesEyeOffset +
+      floorGrateEyeOffset +
+      wallCollapseEyeOffset +
+      waterTankEyeOffset +
+      suspendedMachineryEyeOffset +
+      ventilationDuctEyeOffset;
 
     if (headWorld && crouchWeight > 0.01 && !hasSpotEyeOverride) {
       const crouchFollowOffsetY = clamp(
@@ -6689,6 +6905,16 @@ export class NativeSceneSession {
       this.steamRepairController?.getAnimatorPayload?.() || null;
     animMotion.electricalNeutralize =
       this.electricalWiringController?.getAnimatorPayload?.() || null;
+    animMotion.floorGrate =
+      this.floorGrateController?.getAnimatorPayload?.() || null;
+    animMotion.wallCollapse =
+      this.wallCollapseController?.getAnimatorPayload?.() || null;
+    animMotion.waterTank =
+      this.waterTankController?.getAnimatorPayload?.() || null;
+    animMotion.suspendedMachinery =
+      this.suspendedMachineryController?.getAnimatorPayload?.() || null;
+    animMotion.ventilationDuct =
+      this.ventilationDuctController?.getAnimatorPayload?.() || null;
     this._hidingCoordinator?.populateAnimatorMotion?.(animMotion);
 
     this.mazeController.updatePlayerAnimation(dt, animMotion);
@@ -8396,11 +8622,18 @@ export class NativeSceneSession {
         const input = this._readEffectiveMovementInput();
         const hasMoveInput =
           Math.abs(input.forward) > 1e-4 || Math.abs(input.strafe) > 1e-4;
-        if (hasMoveInput) {
-          this.rubbleController?.onMovementInput?.(true);
-          this.pipesController?.onMovementInput?.(true);
-          this.steamRepairController?.onMovementInput?.(true);
-          this.electricalWiringController?.onMovementInput?.(true);
+        if (hasMoveInput || input.sprint) {
+          if (hasMoveInput) {
+            this.rubbleController?.onMovementInput?.(true);
+            this.pipesController?.onMovementInput?.(true);
+            this.steamRepairController?.onMovementInput?.(true);
+            this.electricalWiringController?.onMovementInput?.(true);
+          }
+          this.floorGrateController?.onMovementInput?.(true);
+          this.wallCollapseController?.onMovementInput?.(true);
+          this.waterTankController?.onMovementInput?.(true);
+          this.suspendedMachineryController?.onMovementInput?.(true);
+          this.ventilationDuctController?.onMovementInput?.(true);
         }
 
         const basis = this.cameraRig.getMovementBasis(this._movementBasisScratch);
@@ -8741,10 +8974,40 @@ export class NativeSceneSession {
       this.pipesController?.update?.(dt);
       this.steamRepairController?.update?.(dt);
       this.electricalWiringController?.update?.(dt);
+      this.floorGrateController?.update?.(dt);
+      this.wallCollapseController?.update?.(dt);
+      this.waterTankController?.update?.(dt);
+      this.suspendedMachineryController?.update?.(dt);
+      this.ventilationDuctController?.update?.(dt);
+
+      const grateActiveNow = Boolean(this.floorGrateController?.isActive?.());
+      const wcActiveNow = Boolean(this.wallCollapseController?.isActive?.());
+      const wtActiveNow = Boolean(this.waterTankController?.isActive?.());
+      const smActiveNow = Boolean(this.suspendedMachineryController?.isActive?.());
+      const ductActiveNow = Boolean(this.ventilationDuctController?.isActive?.());
+      const anyP06EyeSync =
+        grateActiveNow ||
+        this._wasFloorGrateActiveForEye ||
+        wcActiveNow ||
+        this._wasWallCollapseActiveForEye ||
+        wtActiveNow ||
+        this._wasWaterTankActiveForEye ||
+        smActiveNow ||
+        this._wasSuspendedMachineryActiveForEye ||
+        ductActiveNow ||
+        this._wasVentilationDuctActiveForEye;
+      this._wasFloorGrateActiveForEye = grateActiveNow;
+      this._wasWallCollapseActiveForEye = wcActiveNow;
+      this._wasWaterTankActiveForEye = wtActiveNow;
+      this._wasSuspendedMachineryActiveForEye = smActiveNow;
+      this._wasVentilationDuctActiveForEye = ductActiveNow;
 
       this._reconcileHazardPlayerTransform(preCtrlX, preCtrlZ, preCtrlYaw, {
         syncCameraRig: true,
       });
+      if (anyP06EyeSync) {
+        this._syncPlayerAnchorToCameraRig();
+      }
 
       if (this.mazeController?.playerGroup) {
         this.mazeController.playerGroup.updateMatrixWorld(true);
@@ -8756,8 +9019,10 @@ export class NativeSceneSession {
         const ctx = this._hazardInteractContextScratch;
         ctx.playerWorldPos = this._playerWorldPos;
         ctx.playerGridCell = this.getPlayerGridCell();
+        ctx.maze = this._currentMaze;
         ctx.propColliders = this._propCollisionIndex;
         ctx.engine = this;
+        ctx.ndc = null;
         hazardManager.findNearestInteractable(
           ctx.playerWorldPos,
           ctx.playerGridCell,

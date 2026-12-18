@@ -90,6 +90,40 @@ export function resolveCrosshairFeedbackState(
   const electricalWiringReachableHazardId =
     stealthState?.electricalWiringReachableHazardId || null;
 
+  const floorGrateState = stealthState?.floorGrateState || 'idle';
+  const floorGrateActive = Boolean(stealthState?.floorGrateActive);
+  const floorGrateProgress = Number.isFinite(stealthState?.floorGrateProgress)
+    ? Math.max(0, Math.min(1, stealthState.floorGrateProgress))
+    : 0;
+
+  const wallCollapseState = stealthState?.wallCollapseState || 'idle';
+  const wallCollapseActive = Boolean(stealthState?.wallCollapseActive);
+  const wallCollapseProgress = Number.isFinite(stealthState?.wallCollapseProgress)
+    ? Math.max(0, Math.min(1, stealthState.wallCollapseProgress))
+    : 0;
+
+  const waterTankState = stealthState?.waterTankState || 'idle';
+  const waterTankActive = Boolean(stealthState?.waterTankActive);
+  const waterTankProgress = Number.isFinite(stealthState?.waterTankProgress)
+    ? Math.max(0, Math.min(1, stealthState.waterTankProgress))
+    : 0;
+
+  const suspendedMachineryState = stealthState?.suspendedMachineryState || 'idle';
+  const suspendedMachineryActive = Boolean(stealthState?.suspendedMachineryActive);
+  const suspendedMachineryProgress = Number.isFinite(
+    stealthState?.suspendedMachineryProgress
+  )
+    ? Math.max(0, Math.min(1, stealthState.suspendedMachineryProgress))
+    : 0;
+
+  const ventilationDuctState = stealthState?.ventilationDuctState || 'idle';
+  const ventilationDuctActive = Boolean(stealthState?.ventilationDuctActive);
+  const ventilationDuctProgress = Number.isFinite(
+    stealthState?.ventilationDuctProgress
+  )
+    ? Math.max(0, Math.min(1, stealthState.ventilationDuctProgress))
+    : 0;
+
   const nearbyHazardAction = stealthState?.nearbyHazardAction || null;
   const nearbyHazardLabel = stealthState?.nearbyHazardLabel || null;
 
@@ -118,6 +152,21 @@ export function resolveCrosshairFeedbackState(
     electricalWiringProgress,
     electricalWiringPhase,
     electricalWiringReachableHazardId,
+    floorGrateState,
+    floorGrateActive,
+    floorGrateProgress,
+    wallCollapseState,
+    wallCollapseActive,
+    wallCollapseProgress,
+    waterTankState,
+    waterTankActive,
+    waterTankProgress,
+    suspendedMachineryState,
+    suspendedMachineryActive,
+    suspendedMachineryProgress,
+    ventilationDuctState,
+    ventilationDuctActive,
+    ventilationDuctProgress,
     progress: null,
   };
 
@@ -205,6 +254,56 @@ export function resolveCrosshairFeedbackState(
         electricalWiringPhase === 'neutralizing'
           ? 'Pulling breaker…'
           : 'Isolating breaker…',
+    };
+  }
+
+  if (floorGrateActive || floorGrateState === 'securing') {
+    return {
+      ...sharedP05Fields,
+      targetState: CROSSHAIR_TARGET_STATES.CARRYING,
+      progress: floorGrateProgress,
+      hintKey: null,
+      hintText: 'Securing grate…',
+    };
+  }
+
+  if (wallCollapseActive || wallCollapseState === 'clearing') {
+    return {
+      ...sharedP05Fields,
+      targetState: CROSSHAIR_TARGET_STATES.CARRYING,
+      progress: wallCollapseProgress,
+      hintKey: null,
+      hintText: 'Clearing masonry…',
+    };
+  }
+
+  if (waterTankActive || waterTankState === 'clearing') {
+    return {
+      ...sharedP05Fields,
+      targetState: CROSSHAIR_TARGET_STATES.CARRYING,
+      progress: waterTankProgress,
+      hintKey: null,
+      hintText: 'Moving tank…',
+    };
+  }
+
+  if (suspendedMachineryActive || suspendedMachineryState === 'clearing') {
+    return {
+      ...sharedP05Fields,
+      targetState: CROSSHAIR_TARGET_STATES.CARRYING,
+      progress: suspendedMachineryProgress,
+      hintKey: null,
+      hintText: 'Moving machinery…',
+    };
+  }
+
+  if (ventilationDuctActive || ventilationDuctState === 'clearing') {
+    return {
+      ...sharedP05Fields,
+      targetState: CROSSHAIR_TARGET_STATES.CARRYING,
+      progress: ventilationDuctProgress,
+      hintKey: null,
+      hintText: 'Moving duct…',
     };
   }
 
@@ -345,6 +444,31 @@ export function resolveCrosshairFeedbackState(
       };
     }
 
+    if (
+      nearbyHazardAction === 'secure_floor_opening' ||
+      nearbyHazardAction === 'clear_rubble' ||
+      nearbyHazardAction === 'clear_tank' ||
+      nearbyHazardAction === 'clear_machinery' ||
+      nearbyHazardAction === 'clear_duct'
+    ) {
+      return {
+        ...baseWeaponFeedback,
+        targetState: CROSSHAIR_TARGET_STATES.VALID_TARGET,
+        hintKey: null,
+        hintText:
+          nearbyHazardLabel ||
+          (nearbyHazardAction === 'secure_floor_opening'
+            ? 'Secure Floor Opening'
+            : nearbyHazardAction === 'clear_rubble'
+              ? 'Clear Fallen Masonry'
+              : nearbyHazardAction === 'clear_tank'
+                ? 'Move Fallen Tank'
+                : nearbyHazardAction === 'clear_machinery'
+                  ? 'Move Fallen Machinery'
+                  : 'Move Fallen Duct'),
+      };
+    }
+
     if (nearbyHidingPrompt) {
       return {
         ...baseWeaponFeedback,
@@ -415,6 +539,31 @@ export function resolveCrosshairFeedbackState(
       targetState: CROSSHAIR_TARGET_STATES.VALID_TARGET,
       hintKey: null,
       hintText: nearbyHazardLabel || 'Insulate Exposed Wiring',
+    };
+  }
+
+  if (
+    nearbyHazardAction === 'secure_floor_opening' ||
+    nearbyHazardAction === 'clear_rubble' ||
+    nearbyHazardAction === 'clear_tank' ||
+    nearbyHazardAction === 'clear_machinery' ||
+    nearbyHazardAction === 'clear_duct'
+  ) {
+    return {
+      ...sharedP05Fields,
+      targetState: CROSSHAIR_TARGET_STATES.VALID_TARGET,
+      hintKey: null,
+      hintText:
+        nearbyHazardLabel ||
+        (nearbyHazardAction === 'secure_floor_opening'
+          ? 'Secure Floor Opening'
+          : nearbyHazardAction === 'clear_rubble'
+            ? 'Clear Fallen Masonry'
+            : nearbyHazardAction === 'clear_tank'
+              ? 'Move Fallen Tank'
+              : nearbyHazardAction === 'clear_machinery'
+                ? 'Move Fallen Machinery'
+                : 'Move Fallen Duct'),
     };
   }
 

@@ -355,6 +355,17 @@ export class HazardAgent {
       worldPos: { x: 0, y: 0, z: 0 },
     };
     this._interactTargetOut = { x: 0, y: 0, z: 0, dist: Infinity };
+    this._liveMachineryAnchor = {
+      x: 0,
+      y: SUSPENDED_MACHINERY_CONSTANTS.fallenY,
+      z: 0,
+    };
+    this._liveDuctAnchor = {
+      x: 0,
+      y: VENTILATION_DUCT_CONSTANTS.fallenY,
+      z: 0,
+    };
+    this._losIgnoreOpts = { ignoreOwnerId: this.id };
     this._lastObservedPlayerPos = null;
     this._lastProximityEvaluation = null;
     this._proximityScratch = {};
@@ -3351,11 +3362,43 @@ export class HazardAgent {
     if (this.type === HAZARD_TYPES.FALLING_WATER_TANK && this.fallenTankWorldPos) {
       return this.fallenTankWorldPos;
     }
-    if (this.type === HAZARD_TYPES.FALLING_SUSPENDED_MACHINERY && this.fallenMachineryWorldPos) {
-      return this.fallenMachineryWorldPos;
+    if (this.type === HAZARD_TYPES.FALLING_SUSPENDED_MACHINERY) {
+      if (this.machineryClearProgress > 0 && !this.isAftermathCleared) {
+        const pose = this.getSuspendedMachineryPoseAtProgress(this.machineryClearProgress);
+        if (!this._liveMachineryAnchor) {
+          this._liveMachineryAnchor = {
+            x: pose.cx,
+            y: SUSPENDED_MACHINERY_CONSTANTS.fallenY,
+            z: pose.cz,
+          };
+        } else {
+          this._liveMachineryAnchor.x = pose.cx;
+          this._liveMachineryAnchor.z = pose.cz;
+        }
+        return this._liveMachineryAnchor;
+      }
+      if (this.fallenMachineryWorldPos) {
+        return this.fallenMachineryWorldPos;
+      }
     }
-    if (this.type === HAZARD_TYPES.VENTILATION_DUCT_COLLAPSE && this.fallenDuctWorldPos) {
-      return this.fallenDuctWorldPos;
+    if (this.type === HAZARD_TYPES.VENTILATION_DUCT_COLLAPSE) {
+      if (this.ductClearProgress > 0 && !this.isAftermathCleared) {
+        const pose = this.getVentilationDuctPoseAtProgress(this.ductClearProgress);
+        if (!this._liveDuctAnchor) {
+          this._liveDuctAnchor = {
+            x: pose.cx,
+            y: VENTILATION_DUCT_CONSTANTS.fallenY,
+            z: pose.cz,
+          };
+        } else {
+          this._liveDuctAnchor.x = pose.cx;
+          this._liveDuctAnchor.z = pose.cz;
+        }
+        return this._liveDuctAnchor;
+      }
+      if (this.fallenDuctWorldPos) {
+        return this.fallenDuctWorldPos;
+      }
     }
     if (this.dangerWorldPos) return this.dangerWorldPos;
     if (this.worldPos) return this.worldPos;
@@ -3369,20 +3412,267 @@ export class HazardAgent {
     ) {
       return false;
     }
-    if (
-      propColliders &&
-      !hasUnobstructedPropLineOfSight(
-        playerWorldPos.x,
-        playerWorldPos.z,
-        targetX,
-        targetZ,
-        propColliders,
-        { ignoreOwnerId: this.id }
-      )
-    ) {
-      return false;
+    if (propColliders) {
+      if (!this._losIgnoreOpts) {
+        this._losIgnoreOpts = { ignoreOwnerId: this.id };
+      } else {
+        this._losIgnoreOpts.ignoreOwnerId = this.id;
+      }
+      if (
+        !hasUnobstructedPropLineOfSight(
+          playerWorldPos.x,
+          playerWorldPos.z,
+          targetX,
+          targetZ,
+          propColliders,
+          this._losIgnoreOpts
+        )
+      ) {
+        return false;
+      }
     }
     return true;
+  }
+
+  _resolveInteractionTarget(playerWorldPos, range, propColliders = null, out = null) {
+    const target = out || this._interactTargetOut;
+    if (!target || !playerWorldPos) return null;
+
+    if (this.type === HAZARD_TYPES.FALLING_PIPES_FIXTURES && this.dangerWorldPos) {
+      const dx = playerWorldPos.x - this.dangerWorldPos.x;
+      const dz = playerWorldPos.z - this.dangerWorldPos.z;
+      const yaw =
+        this.pipesHandlingState === 'placed' && Number.isFinite(this.placedYaw)
+          ? this.placedYaw
+          : Number.isFinite(this.pipeYaw)
+            ? this.pipeYaw
+            : 0;
+      const cosY = Math.cos(yaw);
+      const sinY = Math.sin(yaw);
+      const localX = dx * cosY - dz * sinY;
+      const clampedHalfSpan = Math.min(
+        1.45,
+        Math.max(0.25, (this.aftermathHalfW ?? FALLING_PIPES_CONSTANTS.aftermathHalfW) - 0.45)
+      );
+      const clampedX = Math.max(-clampedHalfSpan, Math.min(clampedHalfSpan, localX));
+      const segX = this.dangerWorldPos.x + clampedX * cosY;
+      const segZ = this.dangerWorldPos.z - clampedX * sinY;
+      const segDist = Math.hypot(playerWorldPos.x - segX, playerWorldPos.z - segZ);
+      if (
+        segDist <= range &&
+        this._hasInteractionLineOfSight(playerWorldPos, segX, segZ, propColliders)
+      ) {
+        target.x = segX;
+        target.y = this.dangerWorldPos.y || 0;
+        target.z = segZ;
+        target.dist = segDist;
+        return target;
+      }
+      const centerDist = Math.hypot(dx, dz);
+      if (
+        centerDist <= range &&
+        this._hasInteractionLineOfSight(
+          playerWorldPos,
+          this.dangerWorldPos.x,
+          this.dangerWorldPos.z,
+          propColliders
+        )
+      ) {
+        target.x = this.dangerWorldPos.x;
+        target.y = this.dangerWorldPos.y || 0;
+        target.z = this.dangerWorldPos.z;
+        target.dist = centerDist;
+        return target;
+      }
+      return null;
+    }
+
+    if (this.type === HAZARD_TYPES.CEILING_COLLAPSE && this.dangerWorldPos) {
+      const dx = playerWorldPos.x - this.dangerWorldPos.x;
+      const dz = playerWorldPos.z - this.dangerWorldPos.z;
+      const centerDist = Math.hypot(dx, dz);
+      if (
+        centerDist <= range &&
+        this._hasInteractionLineOfSight(
+          playerWorldPos,
+          this.dangerWorldPos.x,
+          this.dangerWorldPos.z,
+          propColliders
+        )
+      ) {
+        target.x = this.dangerWorldPos.x;
+        target.y = this.dangerWorldPos.y || 0;
+        target.z = this.dangerWorldPos.z;
+        target.dist = centerDist;
+        return target;
+      }
+      const yaw = Number.isFinite(this.collapseYaw) ? this.collapseYaw : 0;
+      const cosY = Math.cos(yaw);
+      const sinY = Math.sin(yaw);
+      const localX = dx * cosY - dz * sinY;
+      const localZ = dx * sinY + dz * cosY;
+      const maxX = Math.max(
+        0.2,
+        (this.rubbleHalfW ?? CEILING_COLLAPSE_CONSTANTS.rubbleHalfW) - 0.35
+      );
+      const minZ = (this.rubbleMinLocalZ ?? -CEILING_COLLAPSE_CONSTANTS.rubbleHalfD) + 0.25;
+      const maxZ = (this.rubbleMaxLocalZ ?? CEILING_COLLAPSE_CONSTANTS.rubbleHalfD) - 0.25;
+      const clampedX = Math.max(-maxX, Math.min(maxX, localX));
+      const clampedZ = minZ <= maxZ ? Math.max(minZ, Math.min(maxZ, localZ)) : 0;
+      const ptX = this.dangerWorldPos.x + clampedX * cosY + clampedZ * sinY;
+      const ptZ = this.dangerWorldPos.z - clampedX * sinY + clampedZ * cosY;
+      const edgeDist = Math.hypot(playerWorldPos.x - ptX, playerWorldPos.z - ptZ);
+      if (
+        edgeDist <= range &&
+        this._hasInteractionLineOfSight(playerWorldPos, ptX, ptZ, propColliders)
+      ) {
+        target.x = ptX;
+        target.y = this.dangerWorldPos.y || 0;
+        target.z = ptZ;
+        target.dist = edgeDist;
+        return target;
+      }
+      return null;
+    }
+
+    if (this.type === HAZARD_TYPES.ROTTEN_FURNITURE_COLLAPSE && this.dangerWorldPos) {
+      const dxC = playerWorldPos.x - this.dangerWorldPos.x;
+      const dzC = playerWorldPos.z - this.dangerWorldPos.z;
+      const centerDist = Math.hypot(dxC, dzC);
+      if (
+        centerDist <= range &&
+        this._hasInteractionLineOfSight(
+          playerWorldPos,
+          this.dangerWorldPos.x,
+          this.dangerWorldPos.z,
+          propColliders
+        )
+      ) {
+        target.x = this.dangerWorldPos.x;
+        target.y = this.dangerWorldPos.y || 0;
+        target.z = this.dangerWorldPos.z;
+        target.dist = centerDist;
+        return target;
+      }
+      const base = this.cellWorldPos || this.dangerWorldPos;
+      const yaw = Number.isFinite(this.wallYaw) ? this.wallYaw : 0;
+      const cosY = Math.cos(yaw);
+      const sinY = Math.sin(yaw);
+      const dx = playerWorldPos.x - base.x;
+      const dz = playerWorldPos.z - base.z;
+      const localX = dx * cosY - dz * sinY;
+      const localZ = dx * sinY + dz * cosY;
+      const minX = (this.minLocalX ?? -ROTTEN_FURNITURE_CONSTANTS.halfSpanOpen) + 0.25;
+      const maxX = (this.maxLocalX ?? ROTTEN_FURNITURE_CONSTANTS.halfSpanOpen) - 0.25;
+      const fz = this.fallenLocalZ ?? ROTTEN_FURNITURE_CONSTANTS.fallenLocalZ;
+      const fhd = this.aftermathHalfD ?? ROTTEN_FURNITURE_CONSTANTS.aftermathHalfD;
+      const minZ = fz - fhd + 0.25;
+      const maxZ = fz + fhd - 0.25;
+      const clampedX =
+        minX <= maxX ? Math.max(minX, Math.min(maxX, localX)) : this.lateralOffset || 0;
+      const clampedZ = minZ <= maxZ ? Math.max(minZ, Math.min(maxZ, localZ)) : fz;
+      const ptX = base.x + clampedX * cosY + clampedZ * sinY;
+      const ptZ = base.z - clampedX * sinY + clampedZ * cosY;
+      const edgeDist = Math.hypot(playerWorldPos.x - ptX, playerWorldPos.z - ptZ);
+      if (
+        edgeDist <= range &&
+        this._hasInteractionLineOfSight(playerWorldPos, ptX, ptZ, propColliders)
+      ) {
+        target.x = ptX;
+        target.y = this.dangerWorldPos.y || 0;
+        target.z = ptZ;
+        target.dist = edgeDist;
+        return target;
+      }
+      return null;
+    }
+
+    if (this.type === HAZARD_TYPES.WALL_COLLAPSE && this.dangerWorldPos) {
+      const dxC = playerWorldPos.x - this.dangerWorldPos.x;
+      const dzC = playerWorldPos.z - this.dangerWorldPos.z;
+      const centerDist = Math.hypot(dxC, dzC);
+      if (
+        centerDist <= range &&
+        this._hasInteractionLineOfSight(
+          playerWorldPos,
+          this.dangerWorldPos.x,
+          this.dangerWorldPos.z,
+          propColliders
+        )
+      ) {
+        target.x = this.dangerWorldPos.x;
+        target.y = this.dangerWorldPos.y || 0;
+        target.z = this.dangerWorldPos.z;
+        target.dist = centerDist;
+        return target;
+      }
+      const base = this.cellWorldPos || this.dangerWorldPos;
+      const yaw = Number.isFinite(this.wallYaw) ? this.wallYaw : 0;
+      const cosY = Math.cos(yaw);
+      const sinY = Math.sin(yaw);
+      const dx = playerWorldPos.x - base.x;
+      const dz = playerWorldPos.z - base.z;
+      const localZ = dx * sinY + dz * cosY;
+      const clampedX = 0;
+      const clampedZ = Math.max(-1.24, Math.min(-0.2, localZ));
+      const ptX = base.x + clampedX * cosY + clampedZ * sinY;
+      const ptZ = base.z - clampedX * sinY + clampedZ * cosY;
+      const edgeDist = Math.hypot(playerWorldPos.x - ptX, playerWorldPos.z - ptZ);
+      if (
+        edgeDist <= range &&
+        this._hasInteractionLineOfSight(playerWorldPos, ptX, ptZ, propColliders)
+      ) {
+        target.x = ptX;
+        target.y = this.dangerWorldPos.y || 0;
+        target.z = ptZ;
+        target.dist = edgeDist;
+        return target;
+      }
+      return null;
+    }
+
+    const primary = this.getInteractionAnchor();
+    const secondary =
+      this.type === HAZARD_TYPES.STEAM_PIPE_BURST
+        ? this.valveWorldPos
+        : this.type === HAZARD_TYPES.EXPOSED_ELECTRICAL_WIRING
+          ? this.breakerWorldPos
+          : null;
+
+    let bestDist = Infinity;
+    let found = false;
+
+    if (primary) {
+      const dist = Math.hypot(playerWorldPos.x - primary.x, playerWorldPos.z - primary.z);
+      if (
+        dist <= range &&
+        this._hasInteractionLineOfSight(playerWorldPos, primary.x, primary.z, propColliders)
+      ) {
+        target.x = primary.x;
+        target.y = primary.y || 0;
+        target.z = primary.z;
+        target.dist = dist;
+        bestDist = dist;
+        found = true;
+      }
+    }
+
+    if (secondary) {
+      const dist = Math.hypot(playerWorldPos.x - secondary.x, playerWorldPos.z - secondary.z);
+      if (
+        dist <= range &&
+        dist < bestDist &&
+        this._hasInteractionLineOfSight(playerWorldPos, secondary.x, secondary.z, propColliders)
+      ) {
+        target.x = secondary.x;
+        target.y = secondary.y || 0;
+        target.z = secondary.z;
+        target.dist = dist;
+        found = true;
+      }
+    }
+
+    return found ? target : null;
   }
 
   canPlayerInteract(playerWorldPos, playerGridCell = null, options = null) {
@@ -3405,18 +3695,10 @@ export class HazardAgent {
     const range = Number.isFinite(handler.range)
       ? Math.max(0.1, handler.range)
       : DEFAULT_HAZARD_INTERACT_RANGE;
-    const anchor = this.getInteractionAnchor();
-    if (!anchor) return false;
-    const dist = Math.hypot(playerWorldPos.x - anchor.x, playerWorldPos.z - anchor.z);
-    if (dist > range) return false;
-    if (!this._hasInteractionLineOfSight(playerWorldPos, anchor.x, anchor.z, options?.propColliders)) {
-      return false;
-    }
-    this._interactTargetOut.x = anchor.x;
-    this._interactTargetOut.y = anchor.y || 0;
-    this._interactTargetOut.z = anchor.z;
-    this._interactTargetOut.dist = dist;
-    return true;
+    const propColliders = options?.propColliders || null;
+    return Boolean(
+      this._resolveInteractionTarget(playerWorldPos, range, propColliders, this._interactTargetOut)
+    );
   }
 
   getInteractableDescriptor(playerWorldPos, playerGridCell = null, options = null) {
@@ -4917,6 +5199,9 @@ export class HazardAgent {
     this._movementEffectOut = null;
     this._hitOut = null;
     this._interactTargetOut = null;
+    this._liveMachineryAnchor = null;
+    this._liveDuctAnchor = null;
+    this._losIgnoreOpts = null;
     this._lastObservedPlayerPos = null;
     this._lastProximityEvaluation = null;
     return true;
