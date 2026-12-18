@@ -320,6 +320,14 @@ export class NativeSceneSession {
       typeof options.onEnemyAudioEvent === 'function'
         ? options.onEnemyAudioEvent
         : null;
+    this._onHazardAudioFrame =
+      typeof options.onHazardAudioFrame === 'function'
+        ? options.onHazardAudioFrame
+        : null;
+    this._onHazardAudioEvent =
+      typeof options.onHazardAudioEvent === 'function'
+        ? options.onHazardAudioEvent
+        : null;
     this._onPlayerDamage =
       typeof options.onPlayerDamage === 'function'
         ? options.onPlayerDamage
@@ -781,6 +789,41 @@ export class NativeSceneSession {
       isExhausted: false,
       playerMoved: false,
       isSprinting: false,
+    };
+    this._hazardAudioListenerPosScratch = { x: 0, y: 0, z: 0 };
+    this._hazardAudioWorldPosScratch = { x: 0, y: 0, z: 0 };
+    this._hazardAudioListScratch = [];
+    this._hazardAudioFrameScratch = {
+      dt: 0,
+      nowMs: 0,
+      listenerPos: this._hazardAudioListenerPosScratch,
+      maze: null,
+      hazards: this._hazardAudioListScratch,
+      isSpawnSequenceActive: false,
+      reducedMotion: false,
+    };
+    this._hazardAudioEventScratch = {
+      action: null,
+      interactionAction: null,
+      hazardType: null,
+      stage: null,
+      immediate: false,
+      worldPos: null,
+      listenerPos: this._hazardAudioListenerPosScratch,
+      maze: null,
+      nowMs: 0,
+    };
+    const selfSession = this;
+    this.audioEngine = {
+      onHazardInteraction(action, hazardType = null, worldPos = null) {
+        selfSession._emitHazardInteractionAudio(action, hazardType, worldPos);
+      },
+      onDuctClearingStage(stage = 'brace', worldPos = null) {
+        selfSession._emitDuctClearingStageAudio(stage, worldPos);
+      },
+      stopDuctClearingCues(opts = {}) {
+        return selfSession._emitStopDuctClearingAudio(opts);
+      },
     };
     this._hazardVelocityScratch = { x: 0, z: 0 };
     this._hazardMoveDirScratch = { x: 0, z: 0 };
@@ -1984,6 +2027,110 @@ export class NativeSceneSession {
     } catch {
       // Isolate enemy audio listener errors from simulation loop.
     }
+  }
+
+  _syncHazardAudioListenerPos() {
+    const out = this._hazardAudioListenerPosScratch;
+    if (!out) return null;
+    const p =
+      this.playerController?.getPosition?.(this._currPlayerPosScratch) ||
+      this._playerWorldPos;
+    out.x = Number(p?.x) || 0;
+    out.y = Number(p?.y) || 0;
+    out.z = Number(p?.z) || 0;
+    return out;
+  }
+
+  _emitHazardAudioEvent(payload) {
+    if (this.isDisposed || !this._onHazardAudioEvent || !payload) return false;
+    try {
+      return Boolean(this._onHazardAudioEvent(payload));
+    } catch {
+      // Isolate hazard audio listener errors from simulation loop.
+      return false;
+    }
+  }
+
+  _emitHazardInteractionAudio(action, hazardType = null, worldPos = null) {
+    if (
+      this.isDisposed ||
+      this._paused ||
+      this._isGameOver ||
+      this._hasWon ||
+      !action
+    ) {
+      return false;
+    }
+    const ev = this._hazardAudioEventScratch;
+    if (!ev) return false;
+    const lPos = this._syncHazardAudioListenerPos();
+    const wPos = this._hazardAudioWorldPosScratch;
+    if (worldPos && wPos) {
+      wPos.x = Number(worldPos.x) || 0;
+      wPos.y = Number(worldPos.y) || 0;
+      wPos.z = Number(worldPos.z) || 0;
+      ev.worldPos = wPos;
+    } else {
+      ev.worldPos = lPos;
+    }
+    ev.action = 'interaction';
+    ev.interactionAction = action;
+    ev.hazardType = hazardType || null;
+    ev.stage = null;
+    ev.immediate = false;
+    ev.listenerPos = lPos;
+    ev.maze = this.mazeSceneData?.maze ?? this._currentMaze ?? null;
+    ev.nowMs = Date.now();
+    return this._emitHazardAudioEvent(ev);
+  }
+
+  _emitDuctClearingStageAudio(stage = 'brace', worldPos = null) {
+    if (
+      this.isDisposed ||
+      this._paused ||
+      this._isGameOver ||
+      this._hasWon ||
+      !stage
+    ) {
+      return false;
+    }
+    const ev = this._hazardAudioEventScratch;
+    if (!ev) return false;
+    const lPos = this._syncHazardAudioListenerPos();
+    const wPos = this._hazardAudioWorldPosScratch;
+    if (worldPos && wPos) {
+      wPos.x = Number(worldPos.x) || 0;
+      wPos.y = Number(worldPos.y) || 0;
+      wPos.z = Number(worldPos.z) || 0;
+      ev.worldPos = wPos;
+    } else {
+      ev.worldPos = lPos;
+    }
+    ev.action = 'duct_stage';
+    ev.interactionAction = null;
+    ev.hazardType = null;
+    ev.stage = stage;
+    ev.immediate = false;
+    ev.listenerPos = lPos;
+    ev.maze = this.mazeSceneData?.maze ?? this._currentMaze ?? null;
+    ev.nowMs = Date.now();
+    return this._emitHazardAudioEvent(ev);
+  }
+
+  _emitStopDuctClearingAudio(opts = {}) {
+    if (this.isDisposed) return false;
+    const ev = this._hazardAudioEventScratch;
+    if (!ev) return false;
+    ev.action = 'stop_duct';
+    ev.interactionAction = null;
+    ev.hazardType = null;
+    ev.stage = null;
+    ev.immediate = Boolean(opts?.immediate);
+    ev.worldPos = null;
+    ev.listenerPos = null;
+    ev.maze = null;
+    ev.nowMs = Date.now();
+    return this._emitHazardAudioEvent(ev);
   }
 
   isLevelTransitionActive() {
@@ -4005,11 +4152,27 @@ export class NativeSceneSession {
           if (hazRes.clearAftermath || hazRes.disableHazard) {
             this._syncHazardColliders({ allowPushOut: false });
           }
+          const anchor =
+            hazRes.hazard?.getInteractionAnchor?.() ||
+            nearestHaz?.getInteractionAnchor?.() ||
+            this._playerWorldPos;
           if (Number.isFinite(hazRes.emitSoundRange) && hazRes.emitSoundRange > 0) {
-            this.emitSound(this._playerWorldPos, hazRes.emitSoundRange, 0.45, {
+            this.emitSound(anchor, hazRes.emitSoundRange, 0.5, {
               hazardId: nearestHaz.id,
               hazardType: nearestHaz.type,
             });
+          }
+          if (
+            !hazRes.isRepairing &&
+            !hazRes.isNeutralizing &&
+            !hazRes.isSecuring &&
+            !hazRes.isClearing
+          ) {
+            this.audioEngine?.onHazardInteraction?.(
+              hazRes.action || 'hazard_interact',
+              nearestHaz.type || hazRes.hazard?.type || null,
+              anchor
+            );
           }
           this._enforceWeaponRestrictions(FLARE_FEEDBACK_TYPES.BLOCKED_HAZARD);
           this.syncPlayerVisibility();
@@ -7619,6 +7782,8 @@ export class NativeSceneSession {
         this._emitElevatorAudioEvent({ action: 'clear_pending' });
       }
       this._emitEnemyAudioEvent({ action: 'stop', immediate: true });
+    this._emitHazardAudioEvent({ action: 'stop', immediate: true });
+      this._emitHazardAudioEvent({ action: 'stop', immediate: true });
       this._interruptP05Controllers(
         this._isGameOver ? 'game_over' : 'won',
         { reset: true }
@@ -9175,6 +9340,43 @@ export class NativeSceneSession {
       }
     }
 
+    if (
+      this._onHazardAudioFrame &&
+      !this._paused &&
+      !this._isGameOver &&
+      !this._hasWon &&
+      !this._isSwappingMaze &&
+      !this.isLevelTransitionActive()
+    ) {
+      const hFrame = this._hazardAudioFrameScratch;
+      const hlPos = hFrame.listenerPos;
+      if (playerWorldPosForAudio) {
+        hlPos.x = playerWorldPosForAudio.x || 0;
+        hlPos.y = playerWorldPosForAudio.y || 0;
+        hlPos.z = playerWorldPosForAudio.z || 0;
+      }
+      const hazList = this._hazardAudioListScratch;
+      hazList.length = 0;
+      if (hazardManager && !hazardManager.isDisposed && hazardManager.hazards) {
+        for (const h of hazardManager.hazards.values()) {
+          if (h && !h.isDisposed) {
+            hazList.push(h);
+          }
+        }
+      }
+      hFrame.dt = dt;
+      hFrame.nowMs = Date.now();
+      hFrame.maze = mazeForAudio;
+      hFrame.hazards = hazList;
+      hFrame.isSpawnSequenceActive = Boolean(sequenceProtected);
+      hFrame.reducedMotion = Boolean(this._renderConfig?.reducedMotion);
+      try {
+        this._onHazardAudioFrame(hFrame);
+      } catch {
+        // Isolate hazard audio frame consumer errors from simulation loop.
+      }
+    }
+
     if (extractionAltitudeY > 0 || this._shaftDarknessApplied) {
       this._syncExtractionShaftDarkness(
         extractionDepartProgress,
@@ -9510,6 +9712,7 @@ export class NativeSceneSession {
       this._pendingRestoredIncapacitatedEnemies = null;
       this._lastIncapacitatedSyncKey = '';
       this._emitEnemyAudioEvent({ action: 'reset' });
+      this._emitHazardAudioEvent({ action: 'reset' });
       this._mazeGenerationToken += 1;
       this._inLockedExitZone = false;
       this._lastLockedExitAttemptMs = 0;
@@ -10526,6 +10729,7 @@ export class NativeSceneSession {
     this._onExtractionComplete = null;
     this._onElevatorAudioEvent = null;
     this._emitEnemyAudioEvent({ action: 'stop', immediate: true });
+    this._emitHazardAudioEvent({ action: 'stop', immediate: true });
     this._emitHorrorCallback(this._onHorrorEventCancel, {
       type: null,
       reason: 'dispose',
@@ -10534,6 +10738,9 @@ export class NativeSceneSession {
     this._onHidingAudioEvent = null;
     this._onEnemyAudioFrame = null;
     this._onEnemyAudioEvent = null;
+    this._onHazardAudioFrame = null;
+    this._onHazardAudioEvent = null;
+    this.audioEngine = null;
     this._onPlayerDamage = null;
     this._onHidingDenied = null;
     this._onHorrorEvent = null;
@@ -10578,6 +10785,24 @@ export class NativeSceneSession {
       this._enemyAudioFrameScratch.playerMoved = false;
       this._enemyAudioFrameScratch.isSprinting = false;
       this._enemyAudioFrameScratch = null;
+    }
+    if (this._hazardAudioListScratch) {
+      this._hazardAudioListScratch.length = 0;
+      this._hazardAudioListScratch = null;
+    }
+    this._hazardAudioListenerPosScratch = null;
+    this._hazardAudioWorldPosScratch = null;
+    if (this._hazardAudioFrameScratch) {
+      this._hazardAudioFrameScratch.listenerPos = null;
+      this._hazardAudioFrameScratch.maze = null;
+      this._hazardAudioFrameScratch.hazards = null;
+      this._hazardAudioFrameScratch = null;
+    }
+    if (this._hazardAudioEventScratch) {
+      this._hazardAudioEventScratch.worldPos = null;
+      this._hazardAudioEventScratch.listenerPos = null;
+      this._hazardAudioEventScratch.maze = null;
+      this._hazardAudioEventScratch = null;
     }
     this._flareEyePosScratch = null;
     this._flareCamRayStartScratch = null;

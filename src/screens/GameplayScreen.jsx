@@ -512,6 +512,12 @@ export default function GameplayScreen({
     pauseEnemyAudio,
     resumeEnemyAudio,
     resetEnemyAudio,
+    stepHazardAudio,
+    handleHazardAudioEvent,
+    stopHazardAudio,
+    pauseHazardAudio,
+    resumeHazardAudio,
+    resetHazardAudio,
     playHorrorDirectorCue,
     stopHorrorDirectorAudio,
     pauseHorrorDirectorAudio,
@@ -1846,6 +1852,7 @@ export default function GameplayScreen({
       cancelActiveLevelTransition();
       stopElevatorCues?.({ immediate: true });
       resetEnemyAudio?.();
+      resetHazardAudio?.();
       resetHorrorDirectorAudio?.();
       resetAdaptiveMusic?.();
       resetPlayerVocals?.();
@@ -1944,6 +1951,7 @@ export default function GameplayScreen({
       resetAllControlInputs,
       resetAdaptiveMusic,
       resetEnemyAudio,
+      resetHazardAudio,
       resetHorrorDirectorAudio,
       resetPlayerVocals,
       stopElevatorCues,
@@ -2416,6 +2424,7 @@ export default function GameplayScreen({
       cancelActiveLevelTransition();
       stopElevatorCues?.({ immediate: true });
       resetEnemyAudio?.();
+      resetHazardAudio?.();
       resetHorrorDirectorAudio?.();
       resetAdaptiveMusic?.();
       resetPlayerVocals?.();
@@ -2512,6 +2521,7 @@ export default function GameplayScreen({
       resetAllControlInputs,
       resetAdaptiveMusic,
       resetEnemyAudio,
+      resetHazardAudio,
       resetHorrorDirectorAudio,
       resetPlayerVocals,
       stopElevatorCues,
@@ -2618,6 +2628,7 @@ export default function GameplayScreen({
     viewportBridgeRef.current?.cancelExtractionSequence?.();
     stopElevatorCues?.({ immediate: true });
     resetEnemyAudio?.();
+    resetHazardAudio?.();
     resetHorrorDirectorAudio?.();
     resetAdaptiveMusic?.();
     resetPlayerVocals?.();
@@ -2646,6 +2657,7 @@ export default function GameplayScreen({
     resetAdaptiveMusic,
     resetAllControlInputs,
     resetEnemyAudio,
+    resetHazardAudio,
     resetHorrorDirectorAudio,
     resetPlayerVocals,
     stopElevatorCues,
@@ -3024,6 +3036,50 @@ export default function GameplayScreen({
     [playEnemyAudioEvent]
   );
 
+  const handleHazardAudioFrame = useCallback(
+    (framePayload) => {
+      if (!framePayload || typeof framePayload !== 'object') {
+        return;
+      }
+      const paused = Boolean(
+        isPauseMenuOpenRef.current ||
+          isExternalOverlayOpenRef.current ||
+          !isAppActiveRef.current ||
+          isGameOverRef.current ||
+          hasWonRef.current
+      );
+      if (paused) return;
+      stepHazardAudio?.(framePayload);
+    },
+    [stepHazardAudio]
+  );
+
+  const handleHazardAudioCallback = useCallback(
+    (audioPayload) => {
+      if (!audioPayload || typeof audioPayload !== 'object') {
+        return;
+      }
+      if (
+        audioPayload.action === 'stop' ||
+        audioPayload.action === 'reset' ||
+        audioPayload.action === 'stop_duct'
+      ) {
+        handleHazardAudioEvent?.(audioPayload);
+        return;
+      }
+      const paused = Boolean(
+        isPauseMenuOpenRef.current ||
+          isExternalOverlayOpenRef.current ||
+          !isAppActiveRef.current ||
+          isGameOverRef.current ||
+          hasWonRef.current
+      );
+      if (paused) return;
+      handleHazardAudioEvent?.(audioPayload);
+    },
+    [handleHazardAudioEvent]
+  );
+
   const handleHorrorCue = useCallback(
     (cuePayload) => {
       if (!cuePayload || typeof cuePayload !== 'object') {
@@ -3238,6 +3294,7 @@ export default function GameplayScreen({
     topRightVitalsRef.current?.setStamina(resetStamina);
     setWeaponHud(buildInitialWeaponHud());
     stopEnemyAudio?.({ immediate: true });
+    stopHazardAudio?.({ immediate: true });
     stopHorrorDirectorAudio?.({ immediate: true });
     stopAdaptiveMusic?.({ immediate: true });
     stopPlayerVocals?.({ immediate: true, preserveDeath: false });
@@ -3246,6 +3303,7 @@ export default function GameplayScreen({
     resetAllControlInputs,
     stopAdaptiveMusic,
     stopEnemyAudio,
+    stopHazardAudio,
     stopHorrorDirectorAudio,
     stopPlayerVocals,
     touchRouter,
@@ -3260,6 +3318,7 @@ export default function GameplayScreen({
       cancelActiveLevelTransition(error);
       stopElevatorCues?.({ immediate: true });
       stopEnemyAudio?.({ immediate: true });
+      stopHazardAudio?.({ immediate: true });
       stopHorrorDirectorAudio?.({ immediate: true });
       stopAdaptiveMusic?.({ immediate: true });
       stopPlayerVocals?.({ immediate: true, preserveDeath: false });
@@ -3293,6 +3352,7 @@ export default function GameplayScreen({
       stopAdaptiveMusic,
       stopElevatorCues,
       stopEnemyAudio,
+      stopHazardAudio,
       stopHorrorDirectorAudio,
       stopPlayerVocals,
       touchRouter,
@@ -3556,6 +3616,7 @@ export default function GameplayScreen({
   useEffect(() => {
     if (isEnemyAudioPaused) {
       pauseEnemyAudio?.();
+      pauseHazardAudio?.();
       pauseHorrorDirectorAudio?.();
       if (hasWon) {
         onGameplayVictory?.();
@@ -3573,6 +3634,7 @@ export default function GameplayScreen({
       }
     } else {
       resumeEnemyAudio?.();
+      resumeHazardAudio?.();
       resumeHorrorDirectorAudio?.();
       resumeAdaptiveMusic?.();
       resumePlayerVocals?.();
@@ -3588,10 +3650,12 @@ export default function GameplayScreen({
     onGameplayVictory,
     pauseAdaptiveMusic,
     pauseEnemyAudio,
+    pauseHazardAudio,
     pauseHorrorDirectorAudio,
     pausePlayerVocals,
     resumeAdaptiveMusic,
     resumeEnemyAudio,
+    resumeHazardAudio,
     resumeHorrorDirectorAudio,
     resumePlayerVocals,
   ]);
@@ -5187,6 +5251,8 @@ export default function GameplayScreen({
           onHidingAudioEvent={handleHidingAudioEvent}
           onEnemyAudioFrame={handleEnemyAudioFrame}
           onEnemyAudioEvent={handleEnemyAudioEvent}
+          onHazardAudioFrame={handleHazardAudioFrame}
+          onHazardAudioEvent={handleHazardAudioCallback}
           onHorrorCue={handleHorrorCue}
           onHorrorEventCancel={handleHorrorEventCancel}
           onPlayerDamage={handlePlayerDamage}

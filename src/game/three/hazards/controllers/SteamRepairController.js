@@ -557,6 +557,11 @@ export class SteamRepairController {
       }
       updateHazardVisualState(hazard.mesh, HAZARD_STATES.DISABLED, 1);
 
+      this.engine.audioEngine?.onHazardInteraction?.(
+        'seal_steam_pipe',
+        hazard.type,
+        anchor
+      );
       this.engine.emitSound?.(anchor, STEAM_REPAIR_CONFIG.soundEmitRange, 0.55);
       this.engine._syncHazardColliders?.({ allowPushOut: false });
 

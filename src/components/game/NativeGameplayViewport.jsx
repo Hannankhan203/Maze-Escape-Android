@@ -103,6 +103,8 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     onHidingAudioEvent = null,
     onEnemyAudioFrame = null,
     onEnemyAudioEvent = null,
+    onHazardAudioFrame = null,
+    onHazardAudioEvent = null,
     onPlayerDamage = null,
     onHidingDenied = null,
     onHorrorEvent = null,
@@ -217,6 +219,8 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   const onHidingAudioEventRef = useRef(onHidingAudioEvent);
   const onEnemyAudioFrameRef = useRef(onEnemyAudioFrame);
   const onEnemyAudioEventRef = useRef(onEnemyAudioEvent);
+  const onHazardAudioFrameRef = useRef(onHazardAudioFrame);
+  const onHazardAudioEventRef = useRef(onHazardAudioEvent);
   const onPlayerDamageRef = useRef(onPlayerDamage);
   const onHidingDeniedRef = useRef(onHidingDenied);
   const onHorrorEventRef = useRef(onHorrorEvent);
@@ -271,6 +275,8 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   onHidingAudioEventRef.current = onHidingAudioEvent;
   onEnemyAudioFrameRef.current = onEnemyAudioFrame;
   onEnemyAudioEventRef.current = onEnemyAudioEvent;
+  onHazardAudioFrameRef.current = onHazardAudioFrame;
+  onHazardAudioEventRef.current = onHazardAudioEvent;
   onPlayerDamageRef.current = onPlayerDamage;
   onHidingDeniedRef.current = onHidingDenied;
   onHorrorEventRef.current = onHorrorEvent;
@@ -1899,6 +1905,22 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
             }
             if (typeof onEnemyAudioEventRef.current === 'function') {
               onEnemyAudioEventRef.current(audioPayload);
+            }
+          },
+          onHazardAudioFrame: (framePayload) => {
+            if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
+              return;
+            }
+            if (typeof onHazardAudioFrameRef.current === 'function') {
+              onHazardAudioFrameRef.current(framePayload);
+            }
+          },
+          onHazardAudioEvent: (audioPayload) => {
+            if (!isMountedRef.current || initTokenRef.current !== activeInitToken) {
+              return;
+            }
+            if (typeof onHazardAudioEventRef.current === 'function') {
+              onHazardAudioEventRef.current(audioPayload);
             }
           },
           onPlayerDamage: (damagePayload) => {

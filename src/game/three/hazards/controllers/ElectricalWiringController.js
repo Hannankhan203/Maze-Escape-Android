@@ -844,6 +844,11 @@ export class ElectricalWiringController {
     updateHazardVisualState(hazard.mesh, HAZARD_STATES.DISABLED, 1);
 
     const soundAnchor = this._getHardwarePos(hazard) || this._hardwarePos;
+    this.engine?.audioEngine?.onHazardInteraction?.(
+      'insulate_wiring',
+      hazard.type,
+      soundAnchor
+    );
     this.engine?.emitSound?.(
       soundAnchor,
       ELECTRICAL_WIRING_ANIM_CONFIG.soundEmitRange,
