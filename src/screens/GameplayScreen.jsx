@@ -3761,6 +3761,7 @@ export default function GameplayScreen({
       clearLevelTransitionTimers();
       stopElevatorCues?.({ immediate: true });
       resetEnemyAudio?.();
+      resetHazardAudio?.();
       resetHorrorDirectorAudio?.();
       resetAdaptiveMusic?.();
       resetPlayerVocals?.();
@@ -3779,6 +3780,7 @@ export default function GameplayScreen({
       resetAdaptiveMusic,
       resetAllControlInputs,
       resetEnemyAudio,
+      resetHazardAudio,
       resetHorrorDirectorAudio,
       resetPlayerVocals,
       stopElevatorCues,

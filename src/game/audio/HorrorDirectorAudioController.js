@@ -31,6 +31,7 @@ import {
 
 const SAMPLE_RATE = 22050;
 const MIN_AUDIBLE_GAIN = 0.002;
+const SPATIAL_AUDIBILITY_GAIN_THRESHOLD = 0.005;
 const MAX_CACHED_PLAYERS = 20;
 
 export const HORROR_DIRECTOR_CUE_TYPES = Object.freeze({
@@ -443,6 +444,10 @@ export class HorrorDirectorAudioController {
       typeof initialSettings?.muted === 'boolean'
         ? initialSettings.muted
         : AUDIO_DEFAULTS.muted;
+    this._subtitlesEnabled =
+      typeof initialSettings?.subtitles === 'boolean'
+        ? initialSettings.subtitles
+        : Boolean(AUDIO_DEFAULTS.subtitles ?? true);
     this._onSubtitle =
       typeof callbacks?.onSubtitle === 'function' ? callbacks.onSubtitle : null;
 
@@ -470,7 +475,7 @@ export class HorrorDirectorAudioController {
     return clampUnit(this._masterVolume * channel, 0);
   }
 
-  setVolumeSettings({ master, ambience, effects, muted } = {}) {
+  setVolumeSettings({ master, ambience, effects, muted, subtitles } = {}) {
     if (typeof master === 'number' && Number.isFinite(master)) {
       this._masterVolume = clampUnit(master, this._masterVolume);
     }
@@ -483,6 +488,12 @@ export class HorrorDirectorAudioController {
     if (typeof muted === 'boolean') {
       this._muted = muted;
     }
+    if (typeof subtitles === 'boolean') {
+      this._subtitlesEnabled = subtitles;
+      if (!subtitles) {
+        this.clearRecentSubtitles();
+      }
+    }
 
     if (
       this._muted ||
@@ -491,6 +502,10 @@ export class HorrorDirectorAudioController {
     ) {
       this.stopAll({ immediate: true });
     }
+  }
+
+  clearRecentSubtitles() {
+    this._subtitleCooldowns = Object.create(null);
   }
 
   _ensureAudioModeConfigured() {
@@ -643,7 +658,7 @@ export class HorrorDirectorAudioController {
   }
 
   _emitSubtitle(id, text, priority, nowMs, cooldownMs = 1800) {
-    if (!this._onSubtitle || !text) return;
+    if (!this._subtitlesEnabled || !this._onSubtitle || !text) return;
     const lastMs = this._subtitleCooldowns[id] || -Infinity;
     if (nowMs - lastMs < cooldownMs) return;
     this._subtitleCooldowns[id] = nowMs;
@@ -804,6 +819,7 @@ export class HorrorDirectorAudioController {
     }
 
     let spatialGain = 1;
+    let spatialDistance = 0;
     let muffleBand = OCCLUSION_MUFFLE_BANDS.CLEAR;
     let lowpassCutoff = 18000;
 
@@ -818,12 +834,19 @@ export class HorrorDirectorAudioController {
         out: this._spatialScratch,
       });
       spatialGain = spatial.gain;
+      spatialDistance = spatial.distance;
       muffleBand = spatial.muffleBand;
       lowpassCutoff = spatial.lowpassCutoff;
     }
 
+    const isSpatiallyAudible =
+      !isPositional ||
+      (Number.isFinite(spatialGain) &&
+        spatialGain > SPATIAL_AUDIBILITY_GAIN_THRESHOLD &&
+        spatialDistance < maxDistance);
+
     const subtitle = resolveHorrorDirectorSubtitle(eventType, meta);
-    if (subtitle && (!isPositional || spatialGain > MIN_AUDIBLE_GAIN)) {
+    if (subtitle && isSpatiallyAudible) {
       const subId =
         eventType === HORROR_DIRECTOR_CUE_TYPES.SCRIPTED_SCARE
           ? `horror:${eventType}:${Number(meta.beat ?? 1)}`
@@ -831,7 +854,7 @@ export class HorrorDirectorAudioController {
       this._emitSubtitle(subId, subtitle.text, subtitle.priority, nowMs, 1800);
     }
 
-    if (isPositional && spatialGain <= MIN_AUDIBLE_GAIN) {
+    if (isPositional && !isSpatiallyAudible) {
       return false;
     }
 

@@ -7782,7 +7782,6 @@ export class NativeSceneSession {
         this._emitElevatorAudioEvent({ action: 'clear_pending' });
       }
       this._emitEnemyAudioEvent({ action: 'stop', immediate: true });
-    this._emitHazardAudioEvent({ action: 'stop', immediate: true });
       this._emitHazardAudioEvent({ action: 'stop', immediate: true });
       this._interruptP05Controllers(
         this._isGameOver ? 'game_over' : 'won',
@@ -9540,6 +9539,7 @@ export class NativeSceneSession {
     this.setWeaponAiming(false);
     this.resetMovementInput();
     this._emitEnemyAudioEvent({ action: 'stop', immediate: true });
+    this._emitHazardAudioEvent({ action: 'stop', immediate: true });
   }
 
   /**

@@ -390,6 +390,7 @@ export function AudioEngineProvider({
           ambience: audioSettingsRef.current.ambience,
           effects: audioSettingsRef.current.effects,
           muted: audioSettingsRef.current.muted,
+          subtitles: audioSettingsRef.current.subtitles,
         },
         {
           onSubtitle: emitAudioSubtitle,
@@ -541,6 +542,7 @@ export function AudioEngineProvider({
         ambience: nextMix.ambience,
         effects: nextMix.effects,
         muted: nextMix.muted,
+        subtitles: nextMix.subtitles,
       });
     }
     if (adaptiveMusicRef.current) {
@@ -754,12 +756,16 @@ export function AudioEngineProvider({
   const updateAudioSettings = useCallback(
     (partialSettings) => {
       const controller = getController();
+      const prevMix = audioSettingsRef.current;
       const nextMix = normalizeAudioMixSettings({
-        ...audioSettingsRef.current,
+        ...prevMix,
         ...(partialSettings || {}),
       });
 
       audioSettingsRef.current = nextMix;
+      if (prevMix.subtitles && !nextMix.subtitles) {
+        clearAudioSubtitles('disabled');
+      }
       controller.updateAudioSettings({
         master: nextMix.master,
         ambience: nextMix.ambience,
@@ -815,12 +821,25 @@ export function AudioEngineProvider({
           spatialAudio: nextMix.spatialAudio,
         });
       }
+      if (hazardSfxRef.current) {
+        hazardSfxRef.current.setVolumeSettings({
+          master: nextMix.master,
+          effects: nextMix.effects,
+          muted: nextMix.muted,
+          spatialAudio: nextMix.spatialAudio,
+          subtitles: nextMix.subtitles,
+        });
+        if (prevMix.subtitles && !nextMix.subtitles) {
+          hazardSfxRef.current.clearRecentSubtitles();
+        }
+      }
       if (horrorDirectorAudioRef.current) {
         horrorDirectorAudioRef.current.setVolumeSettings({
           master: nextMix.master,
           ambience: nextMix.ambience,
           effects: nextMix.effects,
           muted: nextMix.muted,
+          subtitles: nextMix.subtitles,
         });
       }
       if (adaptiveMusicRef.current) {
@@ -853,6 +872,9 @@ export function AudioEngineProvider({
         if ('spatialAudio' in partialSettings) {
           audioPatch.spatialAudio = nextMix.spatialAudio;
         }
+        if ('subtitles' in partialSettings) {
+          audioPatch.subtitles = nextMix.subtitles;
+        }
         if (Object.keys(audioPatch).length > 0) {
           settingsContext.updateSettings({ audio: audioPatch });
         }
@@ -860,7 +882,7 @@ export function AudioEngineProvider({
 
       return nextMix;
     },
-    [getController, settingsContext]
+    [clearAudioSubtitles, getController, settingsContext]
   );
 
   const playFlashlightToggleCue = useCallback(
@@ -1119,6 +1141,7 @@ export function AudioEngineProvider({
         ambience: audioSettingsRef.current.ambience,
         effects: audioSettingsRef.current.effects,
         muted: audioSettingsRef.current.muted,
+        subtitles: audioSettingsRef.current.subtitles,
       });
       return ctrl.playCue(cuePayload);
     },
