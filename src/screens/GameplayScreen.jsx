@@ -3010,7 +3010,13 @@ export default function GameplayScreen({
       const action = {
         type: 'DAMAGE_PLAYER',
         damage,
+        damageSource: payload.damageSource || (payload.hazardId || payload.hazardType ? 'hazard' : 'enemy'),
         enemyId: payload.enemyId || null,
+        enemyType: payload.enemyType || null,
+        hazardId: payload.hazardId || null,
+        hazardType: payload.hazardType || null,
+        row: Number.isInteger(payload.row) ? payload.row : null,
+        col: Number.isInteger(payload.col) ? payload.col : null,
       };
       const current = flushPendingAbilityTick();
       const nextProgress = gameReducer(current, action);

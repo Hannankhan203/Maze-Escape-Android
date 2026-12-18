@@ -2825,6 +2825,19 @@ export function gameReducer(state, action) {
       const damage = Math.max(0, Number(action.damage) || 0);
       if (damage <= 0) return state;
 
+      const damageSource =
+        action.damageSource ||
+        (action.hazardId || action.hazardType ? 'hazard' : 'enemy');
+      const damageMeta = {
+        damageSource,
+        enemyId: action.enemyId || null,
+        enemyType: action.enemyType || null,
+        hazardId: action.hazardId || null,
+        hazardType: action.hazardType || null,
+        row: Number.isInteger(action.row) ? action.row : null,
+        col: Number.isInteger(action.col) ? action.col : null,
+      };
+
       const wardingCount = state.activeEffects?.wardingCharmsCount || 0;
       if (wardingCount > 0) {
         const nextActive = {
@@ -2841,7 +2854,9 @@ export function gameReducer(state, action) {
             type: 'warding_charm_absorbed',
             damage,
             remainingHealth: state.health,
+            absorbedByWardingCharm: true,
             message: 'Warding Charm Absorbed Attack!',
+            ...damageMeta,
           },
         };
       }
@@ -2873,8 +2888,10 @@ export function gameReducer(state, action) {
           damage,
           damageTaken: nextDamageTaken,
           hitsTaken: nextHitsTaken,
-          enemyId: action.enemyId || null,
           remainingHealth: nextHealth,
+          absorbedByWardingCharm: false,
+          isGameOver,
+          ...damageMeta,
         },
       };
     }

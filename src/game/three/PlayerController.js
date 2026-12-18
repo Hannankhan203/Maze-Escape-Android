@@ -1,8 +1,11 @@
 import {
+  DEFAULT_MAX_STEP_HEIGHT,
   DEFAULT_MAX_SUBSTEP,
   moveWithSubsteps,
   resolveSafeSpawnPosition,
+  sampleTraversableObstacleHeight,
 } from '../world/gridCollision';
+import { FALLING_PIPES_CONSTANTS } from '../generation/hazardPlacement';
 import { PLAYER_RADIUS, worldToGrid } from '../world/worldCoords';
 import { getElevatorFloorHeightAtWorld } from './buildElevatorScenery';
 import { FRAME_LOOP_DEFAULTS } from './renderConfig';
@@ -42,11 +45,17 @@ export const DEFAULT_PLAYER_MOVEMENT_CONFIG = Object.freeze({
   maxDeltaSec: FRAME_LOOP_DEFAULTS.maxDeltaSec,
   inputDeadzone: 1e-4,
   rotationMode: PLAYER_ROTATION_MODES.FREE_LOOK,
+  maxStepHeight: DEFAULT_MAX_STEP_HEIGHT,
 });
 
 const TWO_PI = Math.PI * 2;
 const DIR_EPSILON = 1e-6;
 const MOVE_EPSILON = 1e-6;
+const PLAYER_STEP_UP_SPEED = 6.0;
+const PLAYER_STEP_DOWN_SPEED = 6.0;
+const PLAYER_TRAVERSAL_GRAVITY = 24.0;
+const PLAYER_MAX_FALL_SPEED = 12.0;
+const PLAYER_RAMP_SNAP_DROP = 0.18;
 
 function clamp(value, min, max) {
   return value < min ? min : value > max ? max : value;
@@ -189,6 +198,12 @@ export class PlayerController {
         resolvedOptions.rotationMode,
         DEFAULT_PLAYER_MOVEMENT_CONFIG.rotationMode
       ),
+      maxStepHeight: clampFinite(
+        resolvedOptions.maxStepHeight,
+        0,
+        2,
+        DEFAULT_PLAYER_MOVEMENT_CONFIG.maxStepHeight
+      ),
     };
 
     if (
@@ -226,7 +241,31 @@ export class PlayerController {
     this._turnSpeed = this.config.freeLookTurnSpeed;
     this._movementLocked = Boolean(resolvedOptions.movementLocked);
 
+    // Hazard slowdown & step-over vertical traversal state
+    this._hazardSpeedMultiplier = 1;
+    this._hazardSlowdownTimer = 0;
+    this._playerGrounded = true;
+    this._playerVerticalVelocity = 0;
+    this._isTraversingPipe = false;
+    this._activeTraversalColliderId = null;
+    this._stepOverHeight = 0;
+
     // Pre-allocated scratch buffers for zero-allocation update() calls.
+    this._traversalSampleScratch = {
+      height: 0,
+      onObstacle: false,
+      onCrest: false,
+      colliderId: null,
+      stepHeight: 0,
+      localZ: 0,
+    };
+    this._traversalStateScratch = {
+      grounded: true,
+      verticalVelocity: 0,
+      isTraversingPipe: false,
+      activeColliderId: null,
+      stepOverHeight: 0,
+    };
     this._basisScratch = {
       fwdX: 0,
       fwdZ: -1,
@@ -242,6 +281,7 @@ export class PlayerController {
       collided: false,
       hitBoundary: false,
       hitProp: false,
+      steppedOverProp: false,
       hitX: false,
       hitZ: false,
       blockingCells: this._blockingCellsScratch,
@@ -256,6 +296,8 @@ export class PlayerController {
       passes: 3,
       propColliders: null,
       ignorePropColliders: false,
+      allowStepOver: true,
+      maxStepHeight: this.config.maxStepHeight,
       blockingCells: this._blockingCellsScratch,
       out: this._collisionOutScratch,
     };
@@ -362,6 +404,8 @@ export class PlayerController {
 
     this._syncCurrentCell();
     this.resetInput();
+    this.resetHazardModifiers();
+    this.resetVerticalState();
     this._stamina = clampFinite(
       options?.initialStamina,
       0,
@@ -474,7 +518,79 @@ export class PlayerController {
   setMaze(maze) {
     if (this._disposed) return;
     this._maze = maze || null;
+    this.resetHazardModifiers();
+    this.resetVerticalState();
     this._syncCurrentCell();
+  }
+
+  applyHazardSlowdown(multiplier = 1, duration = 0) {
+    if (this._disposed) return 1;
+    const clampedMult = clampFinite(multiplier, 0.5, 1.0, 1.0);
+    const clampedDuration = clampFinite(duration, 0, 2.5, 0);
+    if (clampedDuration <= 0 || clampedMult >= 1.0) {
+      return this.getMovementSpeedMultiplier();
+    }
+    if (this._hazardSlowdownTimer > 0) {
+      this._hazardSpeedMultiplier = Math.min(
+        this._hazardSpeedMultiplier,
+        clampedMult
+      );
+      this._hazardSlowdownTimer = Math.max(
+        this._hazardSlowdownTimer,
+        clampedDuration
+      );
+    } else {
+      this._hazardSpeedMultiplier = clampedMult;
+      this._hazardSlowdownTimer = clampedDuration;
+    }
+    return this.getMovementSpeedMultiplier();
+  }
+
+  getMovementSpeedMultiplier() {
+    if (this._disposed || this._hazardSlowdownTimer <= 0) {
+      return 1;
+    }
+    return clampFinite(this._hazardSpeedMultiplier, 0.5, 1.0, 1.0);
+  }
+
+  resetHazardModifiers() {
+    this._hazardSpeedMultiplier = 1;
+    this._hazardSlowdownTimer = 0;
+  }
+
+  resetVerticalState() {
+    this._playerGrounded = true;
+    this._playerVerticalVelocity = 0;
+    this._isTraversingPipe = false;
+    this._activeTraversalColliderId = null;
+    this._stepOverHeight = 0;
+    if (this._traversalSampleScratch) {
+      this._traversalSampleScratch.height = 0;
+      this._traversalSampleScratch.onObstacle = false;
+      this._traversalSampleScratch.onCrest = false;
+      this._traversalSampleScratch.colliderId = null;
+      this._traversalSampleScratch.stepHeight = 0;
+      this._traversalSampleScratch.localZ = 0;
+    }
+  }
+
+  getTraversalState(target = null) {
+    const out =
+      target && typeof target === 'object'
+        ? target
+        : {
+            grounded: true,
+            verticalVelocity: 0,
+            isTraversingPipe: false,
+            activeColliderId: null,
+            stepOverHeight: 0,
+          };
+    out.grounded = Boolean(this._playerGrounded);
+    out.verticalVelocity = this._playerVerticalVelocity;
+    out.isTraversingPipe = Boolean(this._isTraversingPipe);
+    out.activeColliderId = this._activeTraversalColliderId;
+    out.stepOverHeight = this._stepOverHeight;
+    return out;
   }
 
   setSceneryState(sceneryState, { syncFloorHeight = true } = {}) {
@@ -589,17 +705,89 @@ export class PlayerController {
     return this._movementLocked;
   }
 
+  _stepTraversalElevation(x, z, dt) {
+    if (this._disposed || this._verticalGroundingSuppressed) {
+      return this._position.y;
+    }
+    const baseFloorY =
+      this._useElevatorFloorHeight && this._sceneryState
+        ? getElevatorFloorHeightAtWorld(x, z, this._sceneryState)
+        : 0;
+    const activeProps = this._propColliders || this._maze?.propColliders || null;
+    const sample = sampleTraversableObstacleHeight(
+      x,
+      z,
+      this.config.radius,
+      activeProps,
+      this.config.maxStepHeight,
+      this._traversalSampleScratch
+    );
+
+    const targetHeight = sample.onObstacle ? sample.height : 0;
+    this._isTraversingPipe = Boolean(sample.onObstacle);
+    this._activeTraversalColliderId = sample.onObstacle
+      ? sample.colliderId || null
+      : null;
+
+    if (dt > 0) {
+      if (targetHeight > this._stepOverHeight) {
+        this._stepOverHeight = Math.min(
+          targetHeight,
+          this._stepOverHeight + PLAYER_STEP_UP_SPEED * dt
+        );
+        this._playerVerticalVelocity = 0;
+        this._playerGrounded = true;
+      } else if (targetHeight < this._stepOverHeight) {
+        const dropGap = this._stepOverHeight - targetHeight;
+        if (dropGap <= PLAYER_RAMP_SNAP_DROP) {
+          this._stepOverHeight = Math.max(
+            targetHeight,
+            this._stepOverHeight - PLAYER_STEP_DOWN_SPEED * dt
+          );
+          this._playerVerticalVelocity = 0;
+          this._playerGrounded = true;
+        } else {
+          this._playerVerticalVelocity = Math.min(
+            PLAYER_MAX_FALL_SPEED,
+            this._playerVerticalVelocity + PLAYER_TRAVERSAL_GRAVITY * dt
+          );
+          this._stepOverHeight = Math.max(
+            targetHeight,
+            this._stepOverHeight - this._playerVerticalVelocity * dt
+          );
+          if (this._stepOverHeight <= targetHeight + 1e-4) {
+            this._stepOverHeight = targetHeight;
+            this._playerVerticalVelocity = 0;
+            this._playerGrounded = true;
+          } else {
+            this._playerGrounded = false;
+          }
+        }
+      } else {
+        this._playerVerticalVelocity = 0;
+        this._playerGrounded = true;
+      }
+    }
+
+    const nextY = baseFloorY + this._stepOverHeight;
+    this._position.y = nextY;
+    if (this._playerGroup?.position) {
+      this._playerGroup.position.y = nextY;
+    }
+    return nextY;
+  }
+
   setPosition(x, y = undefined, z = this._position.z) {
     if (this._disposed) return this._position;
     if (Number.isFinite(x)) this._position.x = x;
     if (Number.isFinite(z)) this._position.z = z;
     if (Number.isFinite(y)) {
       this._position.y = y;
+      this.resetVerticalState();
     } else if (y === null) {
-      this._position.y = this._resolveFloorHeightAt(
-        this._position.x,
-        this._position.z
-      );
+      this._position.y =
+        this._resolveFloorHeightAt(this._position.x, this._position.z) +
+        this._stepOverHeight;
     }
     if (this._playerGroup?.position) {
       this._playerGroup.position.set(
@@ -783,6 +971,13 @@ export class PlayerController {
       return this._populateUpdateResult(false, false);
     }
 
+    if (this._hazardSlowdownTimer > 0) {
+      this._hazardSlowdownTimer = Math.max(0, this._hazardSlowdownTimer - dt);
+      if (this._hazardSlowdownTimer <= 0) {
+        this._hazardSpeedMultiplier = 1;
+      }
+    }
+
     if (this._movementLocked || options?.movementLocked) {
       this._moved = false;
       this._isSprinting = false;
@@ -790,6 +985,7 @@ export class PlayerController {
       this._hasMidPosition = false;
       this._moveDirection.x = 0;
       this._moveDirection.z = 0;
+      this._stepTraversalElevation(this._position.x, this._position.z, dt);
       this._stepStaminaRegen(dt);
       return this._populateUpdateResult(false, false);
     }
@@ -817,6 +1013,7 @@ export class PlayerController {
       this._actualSpeed = 0;
       this._moveDirection.x = 0;
       this._moveDirection.z = 0;
+      this._stepTraversalElevation(this._position.x, this._position.z, dt);
 
       if (
         activeRotationMode === PLAYER_ROTATION_MODES.FOLLOW &&
@@ -840,6 +1037,7 @@ export class PlayerController {
       this._actualSpeed = 0;
       this._moveDirection.x = 0;
       this._moveDirection.z = 0;
+      this._stepTraversalElevation(this._position.x, this._position.z, dt);
       this._stepStaminaRegen(dt);
       return this._populateUpdateResult(false, false);
     }
@@ -859,11 +1057,29 @@ export class PlayerController {
       this._isExhausted = false;
     }
 
+    const activePropColliders =
+      this._propColliders || this._maze?.propColliders || null;
+    const preSample = !this._verticalGroundingSuppressed
+      ? sampleTraversableObstacleHeight(
+          this._position.x,
+          this._position.z,
+          this.config.radius,
+          activePropColliders,
+          this.config.maxStepHeight,
+          this._traversalSampleScratch
+        )
+      : null;
+    const pipeSpeedScale = preSample?.onObstacle
+      ? FALLING_PIPES_CONSTANTS?.traversalSpeedScale ?? 0.78
+      : 1.0;
+
     const canAttemptSprint =
       wantsSprint && !this._isExhausted && analogScale > 0.1;
     const targetSpeed =
       (canAttemptSprint ? this.config.sprintSpeed : this.config.walkSpeed) *
-      analogScale;
+      analogScale *
+      this.getMovementSpeedMultiplier() *
+      pipeSpeedScale;
     const stepDist = Math.max(0, targetSpeed) * dt;
     const deltaX = dirX * stepDist;
     const deltaZ = dirZ * stepDist;
@@ -879,11 +1095,13 @@ export class PlayerController {
     this._hasMidPosition = false;
 
     if (this._maze?.grid) {
-      this._collisionOptionsScratch.propColliders = this._propColliders;
+      this._collisionOptionsScratch.propColliders = activePropColliders;
       this._collisionOptionsScratch.ignorePropColliders =
         typeof options?.ignorePropColliders === 'boolean'
           ? options.ignorePropColliders
           : this._ignorePropColliders;
+      this._collisionOptionsScratch.allowStepOver = !this._verticalGroundingSuppressed;
+      this._collisionOptionsScratch.maxStepHeight = this.config.maxStepHeight;
       const moveRes = moveWithSubsteps(
         startX,
         startZ,
@@ -907,7 +1125,7 @@ export class PlayerController {
                 moveRes.midX,
                 moveRes.midZ,
                 this._sceneryState
-              )
+              ) + this._stepOverHeight
             : this._position.y;
         this._midPositionScratch.z = moveRes.midZ;
       }
@@ -919,17 +1137,7 @@ export class PlayerController {
 
     this._position.x = nextX;
     this._position.z = nextZ;
-    if (
-      this._useElevatorFloorHeight &&
-      this._sceneryState &&
-      !this._verticalGroundingSuppressed
-    ) {
-      this._position.y = getElevatorFloorHeightAtWorld(
-        nextX,
-        nextZ,
-        this._sceneryState
-      );
-    }
+    this._stepTraversalElevation(nextX, nextZ, dt);
     this._moved = moved;
     this._actualSpeed = actualSpeed;
 
@@ -1115,6 +1323,8 @@ export class PlayerController {
       this._playerGroup.rotation.y = this._yaw;
     }
 
+    this.resetHazardModifiers();
+    this.resetVerticalState();
     this._syncCurrentCell();
     return this.getSnapshot();
   }
@@ -1127,6 +1337,8 @@ export class PlayerController {
     if (this._disposed) return;
 
     this.resetInput();
+    this.resetHazardModifiers();
+    this.resetVerticalState();
     this._movementLocked = false;
     this._verticalGroundingSuppressed = false;
     this._stamina = this.config.maxStamina;
@@ -1169,6 +1381,8 @@ export class PlayerController {
     this._initialized = false;
     this._movementLocked = false;
     this.resetInput();
+    this.resetHazardModifiers();
+    this.resetVerticalState();
     this._playerGroup = null;
     this._maze = null;
     this._sceneryState = null;

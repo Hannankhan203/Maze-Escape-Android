@@ -96,9 +96,10 @@ import {
   buildStaminaHudSnapshot,
   shouldPublishStaminaHudSnapshot,
 } from './staminaHudUtils';
-import { worldToGrid } from '../world/worldCoords';
+import { PLAYER_RADIUS, worldToGrid } from '../world/worldCoords';
 import {
   hasLineOfSightInMaze,
+  resolveSafePushOut,
   resolveSafeSpawnPosition,
 } from '../world/gridCollision';
 import { hasUnobstructedPropVisionLineOfSight } from '../world/propCollision';
@@ -729,6 +730,23 @@ export class NativeSceneSession {
       playerMoved: false,
       isSprinting: false,
     };
+    this._hazardVelocityScratch = { x: 0, z: 0 };
+    this._hazardMoveDirScratch = { x: 0, z: 0 };
+    this._hazardTraversalScratch = {
+      grounded: true,
+      verticalVelocity: 0,
+      isTraversingPipe: false,
+      activeColliderId: null,
+      stepOverHeight: 0,
+    };
+    this._hazardPlayerContextScratch = {
+      playerWorldPos: null,
+      prevPlayerPos: null,
+      playerVelocity: this._hazardVelocityScratch,
+      playerMoveDir: this._hazardMoveDirScratch,
+      playerGridCell: null,
+      playerRadius: PLAYER_RADIUS,
+    };
     this._fpWeaponPayloadScratch = {
       weaponState: WEAPON_STATES.EMPTY_HANDS,
       transitionProgress: 0,
@@ -1052,6 +1070,7 @@ export class NativeSceneSession {
           ? PLAYER_ROTATION_MODES.FREE_LOOK
           : PLAYER_ROTATION_MODES.FOLLOW,
     });
+    this._syncHazardColliders({ allowPushOut: false });
 
     const startYaw = Number.isFinite(initialOrientation?.yaw)
       ? initialOrientation.yaw
@@ -2187,6 +2206,8 @@ export class NativeSceneSession {
     if (!started) {
       this._elevatorExitSequence.cancel?.();
       this.playerController?.setIgnorePropColliders?.(false);
+      this.playerController?.resetHazardModifiers?.();
+      this.playerController?.resetVerticalState?.();
       this._syncMovementLockToController();
       this._emitSpawnSequenceChange(true);
       return false;
@@ -3254,6 +3275,53 @@ export class NativeSceneSession {
     return this._externalEnemyManager || this.mazeController?.enemyManager || null;
   }
 
+  get hazardManager() {
+    return this.mazeController?.hazardManager || null;
+  }
+
+  _syncHazardColliders({ allowPushOut = false } = {}) {
+    if (this.isDisposed || !this.mazeController?.syncHazardColliders) {
+      return null;
+    }
+    const syncRes = this.mazeController.syncHazardColliders();
+    if (
+      allowPushOut &&
+      syncRes?.changed &&
+      !this._isGameOver &&
+      !this._hasWon &&
+      !this.isSequenceProtected() &&
+      !this._hidingCoordinator?.isActive?.() &&
+      this.playerController &&
+      !this.playerController.isDisposed &&
+      this.mazeSceneData?.maze?.grid
+    ) {
+      const pos = this.playerController.getPosition(this._currPlayerPosScratch);
+      const traversalState = this.playerController.getTraversalState?.(
+        this._hazardTraversalScratch
+      );
+      const pushed = resolveSafePushOut(
+        pos.x,
+        pos.z,
+        this.mazeSceneData.maze,
+        {
+          radius: this.playerController.config?.radius ?? PLAYER_RADIUS,
+          propColliders: this.mazeController?.propColliders || null,
+          ignoreTraversable: Boolean(
+            !this.playerController.isVerticalGroundingSuppressed ||
+              traversalState?.isTraversingPipe
+          ),
+        }
+      );
+      if (pushed?.pushed) {
+        this.playerController.setPosition(pushed.x, null, pushed.z);
+        this._syncPlayerAnchorToCameraRig();
+        this.cameraRig?.update?.(0, { immediate: true });
+        this._minimapDirty = true;
+      }
+    }
+    return syncRes;
+  }
+
   setEnemyManager(enemyManager = null) {
     if (this.isDisposed) return false;
     this._externalEnemyManager = enemyManager || null;
@@ -4152,6 +4220,22 @@ export class NativeSceneSession {
     const dmg = Math.max(0, Number(amount) || 0);
     if (dmg <= 0) return false;
 
+    const damageSource =
+      meta?.damageSource ||
+      (meta?.hazardId || meta?.hazardType
+        ? 'hazard'
+        : meta?.enemyId || meta?.enemyType
+          ? 'enemy'
+          : null);
+    const resolvedHazardType =
+      meta?.hazardType || (damageSource === 'hazard' ? meta?.type || null : null);
+    const resolvedEnemyType =
+      meta?.enemyType || (damageSource === 'enemy' ? meta?.type || null : null);
+    const resolvedType =
+      meta?.type || resolvedHazardType || resolvedEnemyType || null;
+    const resolvedRow = Number.isInteger(meta?.row) ? meta.row : null;
+    const resolvedCol = Number.isInteger(meta?.col) ? meta.col : null;
+
     const activeEffects = this._gameplayState?.activeEffects || null;
     const wardingCount = activeEffects?.wardingCharmsCount || 0;
     if (wardingCount > 0) {
@@ -4169,10 +4253,14 @@ export class NativeSceneSession {
             damage: dmg,
             health: currentHealth,
             maxHealth,
+            damageSource,
+            type: resolvedType,
             enemyId: meta?.enemyId || null,
-            enemyType: meta?.enemyType || null,
+            enemyType: resolvedEnemyType,
             hazardId: meta?.hazardId || null,
-            hazardType: meta?.hazardType || null,
+            hazardType: resolvedHazardType,
+            row: resolvedRow,
+            col: resolvedCol,
             isGameOver: false,
             absorbedByWardingCharm: true,
           });
@@ -4206,10 +4294,14 @@ export class NativeSceneSession {
           damage: dmg,
           health: nextHealth,
           maxHealth,
+          damageSource,
+          type: resolvedType,
           enemyId: meta?.enemyId || null,
-          enemyType: meta?.enemyType || null,
+          enemyType: resolvedEnemyType,
           hazardId: meta?.hazardId || null,
-          hazardType: meta?.hazardType || null,
+          hazardType: resolvedHazardType,
+          row: resolvedRow,
+          col: resolvedCol,
           isGameOver,
           absorbedByWardingCharm: false,
         });
@@ -7768,12 +7860,110 @@ export class NativeSceneSession {
     );
     this.mazeController.update(dt, this._elapsedSec, mazeUpdateOpts);
 
+    const hazardManager = this.hazardManager;
     const enemyManager = this.enemyManager;
     const mazeForAudio = this.mazeSceneData?.maze ?? null;
     const playerWorldPosForAudio =
       moveResult?.position ||
       this.playerController?.getPosition?.(this._currPlayerPosScratch) ||
       null;
+
+    if (
+      hazardManager &&
+      !hazardManager.isDisposed &&
+      !this._isGameOver &&
+      !this._hasWon &&
+      !sequenceProtected
+    ) {
+      const hCtx = this._hazardPlayerContextScratch;
+      const hGridCell =
+        playerWorldPosForAudio && mazeForAudio
+          ? worldToGrid(
+              playerWorldPosForAudio.x,
+              playerWorldPosForAudio.z,
+              mazeForAudio,
+              this._currCellScratch
+            )
+          : null;
+      const invDt = dt > 1e-4 ? 1 / dt : 0;
+      if (playerWorldPosForAudio && invDt > 0) {
+        this._hazardVelocityScratch.x =
+          (playerWorldPosForAudio.x - this._prevPlayerPosScratch.x) * invDt;
+        this._hazardVelocityScratch.z =
+          (playerWorldPosForAudio.z - this._prevPlayerPosScratch.z) * invDt;
+      } else {
+        this._hazardVelocityScratch.x = 0;
+        this._hazardVelocityScratch.z = 0;
+      }
+      if (this.playerController?.getMoveDirection) {
+        this.playerController.getMoveDirection(this._hazardMoveDirScratch);
+      } else {
+        this._hazardMoveDirScratch.x = 0;
+        this._hazardMoveDirScratch.z = 0;
+      }
+      hCtx.playerWorldPos = playerWorldPosForAudio;
+      hCtx.prevPlayerPos = this._prevPlayerPosScratch;
+      hCtx.playerVelocity = this._hazardVelocityScratch;
+      hCtx.playerMoveDir = this._hazardMoveDirScratch;
+      hCtx.playerGridCell = hGridCell;
+      hCtx.playerRadius = this.playerController?.config?.radius ?? PLAYER_RADIUS;
+
+      const hazardResult = hazardManager.update(dt, hCtx);
+      if (hazardResult?.collidersDirty) {
+        this._syncHazardColliders({ allowPushOut: true });
+      }
+      if (
+        Array.isArray(hazardResult?.triggeredHazards) &&
+        hazardResult.triggeredHazards.length > 0
+      ) {
+        for (let i = 0; i < hazardResult.triggeredHazards.length; i += 1) {
+          const trigHaz = hazardResult.triggeredHazards[i];
+          const soundPos =
+            trigHaz?.dangerWorldPos ||
+            trigHaz?.getPosition?.() ||
+            playerWorldPosForAudio;
+          const soundRange = Number(trigHaz?.config?.activationSoundRange) || 11.5;
+          this.emitSound(soundPos, soundRange, 0.55, {
+            hazardId: trigHaz?.id || null,
+            hazardType: trigHaz?.type || null,
+            row: Number.isInteger(trigHaz?.row) ? trigHaz.row : null,
+            col: Number.isInteger(trigHaz?.col) ? trigHaz.col : null,
+          });
+        }
+      }
+      if (hazardResult?.movementEffects) {
+        this.playerController?.applyHazardSlowdown?.(
+          hazardResult.movementEffects.speedMultiplier,
+          hazardResult.movementEffects.duration
+        );
+      }
+      if (
+        Array.isArray(hazardResult?.hazardHits) &&
+        hazardResult.hazardHits.length > 0
+      ) {
+        for (let i = 0; i < hazardResult.hazardHits.length; i += 1) {
+          const hit = hazardResult.hazardHits[i];
+          this.applyDamage(hit.damage, {
+            damageSource: 'hazard',
+            hazardId: hit.hazardId ?? null,
+            hazardType: hit.type ?? hit.hazardType ?? null,
+            type: hit.type ?? hit.hazardType ?? null,
+            row: Number.isInteger(hit.row) ? hit.row : null,
+            col: Number.isInteger(hit.col) ? hit.col : null,
+          });
+        }
+      }
+    } else if (
+      hazardManager &&
+      !hazardManager.isDisposed &&
+      !this._isGameOver &&
+      !this._hasWon &&
+      sequenceProtected
+    ) {
+      hazardManager.update(dt, null);
+      this._syncHazardColliders({ allowPushOut: false });
+    }
+
     let enemyResult = null;
     if (
       enemyManager &&
@@ -8330,6 +8520,7 @@ export class NativeSceneSession {
         })
       );
       this.playerController = nextPlayerController;
+      this._syncHazardColliders({ allowPushOut: false });
 
       try {
         // Restore scene.fog & background after oldMazeController.dispose() cleared scene.fog.
@@ -9176,6 +9367,17 @@ export class NativeSceneSession {
     this._hidingInteraction = null;
     this._resetHidingExposureState();
     this._hazardInteraction = null;
+    if (this._hazardPlayerContextScratch) {
+      this._hazardPlayerContextScratch.playerWorldPos = null;
+      this._hazardPlayerContextScratch.prevPlayerPos = null;
+      this._hazardPlayerContextScratch.playerVelocity = null;
+      this._hazardPlayerContextScratch.playerMoveDir = null;
+      this._hazardPlayerContextScratch.playerGridCell = null;
+      this._hazardPlayerContextScratch = null;
+    }
+    this._hazardVelocityScratch = null;
+    this._hazardMoveDirScratch = null;
+    this._hazardTraversalScratch = null;
     this._arrivalInteraction = null;
     this._stealthState = null;
     this._queuedCameraMode = null;

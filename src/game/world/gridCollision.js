@@ -25,6 +25,7 @@ import {
 
 export const DEFAULT_MAX_SUBSTEP = 0.25;
 export const DEFAULT_COLLISION_PASSES = 3;
+export const DEFAULT_MAX_STEP_HEIGHT = 0.38;
 
 const MAX_COLLISION_PASSES = 8;
 const MAX_SUBSTEPS = 512;
@@ -49,6 +50,7 @@ function createCollisionScratchFrame() {
     },
     candidates: [],
     propCandidates: [],
+    steppedOverInGather: false,
     resolveOut: {
       x: 0,
       z: 0,
@@ -62,6 +64,7 @@ function createCollisionScratchFrame() {
       collided: false,
       hitBoundary: false,
       hitProp: false,
+      steppedOverProp: false,
       hitX: false,
       hitZ: false,
     },
@@ -167,6 +170,314 @@ function populateCollisionBounds(maze, radius, outBounds) {
   return true;
 }
 
+function testPropColliderOverlapCircle(x, z, rSq, safeRadius, pCol, options) {
+  if (!pCol || pCol.enabled === false) return false;
+  const includeEnemyOnly =
+    options?.includeEnemyOnly === true || options?.actorType === 'enemy';
+  if (pCol.enemyOnly && !includeEnemyOnly) return false;
+  if (options?.ignoreTraversable && pCol.traversable === true) return false;
+  if (
+    typeof options?.shouldIgnorePropCollider === 'function' &&
+    options.shouldIgnorePropCollider(pCol)
+  ) {
+    return false;
+  }
+  const ignoreKinds = options?.ignorePropKinds;
+  if (ignoreKinds) {
+    if (ignoreKinds instanceof Set && ignoreKinds.has(pCol.kind)) return false;
+    if (Array.isArray(ignoreKinds) && ignoreKinds.includes(pCol.kind)) {
+      return false;
+    }
+  }
+
+  if (isCirclePropDescriptor(pCol)) {
+    const px = Number.isFinite(pCol.cx) ? pCol.cx : pCol.x || 0;
+    const pz = Number.isFinite(pCol.cz) ? pCol.cz : pCol.z || 0;
+    const minDist = Math.max(0, safeRadius + Math.max(0, pCol.radius) - CLEARANCE_EPSILON);
+    const dx = x - px;
+    const dz = z - pz;
+    return dx * dx + dz * dz < minDist * minDist;
+  }
+
+  const minX = Number.isFinite(pCol.minX) ? pCol.minX : (pCol.cx || 0) - (pCol.halfW || 0);
+  const maxX = Number.isFinite(pCol.maxX) ? pCol.maxX : (pCol.cx || 0) + (pCol.halfW || 0);
+  const minZ = Number.isFinite(pCol.minZ) ? pCol.minZ : (pCol.cz || 0) - (pCol.halfD || 0);
+  const maxZ = Number.isFinite(pCol.maxZ) ? pCol.maxZ : (pCol.cz || 0) + (pCol.halfD || 0);
+  if (
+    maxX < x - safeRadius ||
+    minX > x + safeRadius ||
+    maxZ < z - safeRadius ||
+    minZ > z + safeRadius
+  ) {
+    return false;
+  }
+
+  const { hw, hd, ux, uz, vx, vz } = resolvePropLocalExtents(pCol);
+  const dx = x - (pCol.cx || 0);
+  const dz = z - (pCol.cz || 0);
+  const localX = dx * ux + dz * uz;
+  const localZ = dx * vx + dz * vz;
+  const nearestX = clamp(localX, -hw, hw);
+  const nearestZ = clamp(localZ, -hd, hd);
+  const lx = localX - nearestX;
+  const lz = localZ - nearestZ;
+  return lx * lx + lz * lz < rSq;
+}
+
+/**
+ * Returns true if circle `(x, z, radius)` overlaps any active prop/hazard
+ * collider in `propColliders` (spatial index or descriptor array).
+ */
+export function overlapsAnyActivePropCollider(
+  x,
+  z,
+  radius = PLAYER_RADIUS,
+  propColliders = null,
+  ignoreTraversableOrOptions = false,
+  includeEnemyOnlyArg = false
+) {
+  if (!Number.isFinite(x) || !Number.isFinite(z) || !propColliders) {
+    return false;
+  }
+
+  const options =
+    ignoreTraversableOrOptions && typeof ignoreTraversableOrOptions === 'object'
+      ? ignoreTraversableOrOptions
+      : {
+          ignoreTraversable: Boolean(ignoreTraversableOrOptions),
+          includeEnemyOnly: Boolean(includeEnemyOnlyArg),
+        };
+
+  const safeRadius = Number.isFinite(radius)
+    ? Math.max(0.05, radius)
+    : PLAYER_RADIUS;
+  const effRadius = Math.max(0, safeRadius - CLEARANCE_EPSILON);
+  const rSq = effRadius * effRadius;
+
+  if (propColliders.isPropCollisionIndex) {
+    if (propColliders.buckets && propColliders.rows > 0 && propColliders.cols > 0) {
+      propColliders.visitSeq = (propColliders.visitSeq || 0) + 1;
+      const stamp = propColliders.visitSeq;
+      const minCol = clamp(
+        Math.floor((x - safeRadius - propColliders.originX) / CELL_SIZE),
+        0,
+        propColliders.cols - 1
+      );
+      const maxCol = clamp(
+        Math.floor((x + safeRadius - propColliders.originX) / CELL_SIZE),
+        0,
+        propColliders.cols - 1
+      );
+      const minRow = clamp(
+        Math.floor((z - safeRadius - propColliders.originZ) / CELL_SIZE),
+        0,
+        propColliders.rows - 1
+      );
+      const maxRow = clamp(
+        Math.floor((z + safeRadius - propColliders.originZ) / CELL_SIZE),
+        0,
+        propColliders.rows - 1
+      );
+
+      for (let r = minRow; r <= maxRow; r += 1) {
+        const rowOffset = r * propColliders.cols;
+        for (let c = minCol; c <= maxCol; c += 1) {
+          const bucket = propColliders.buckets[rowOffset + c];
+          if (!bucket || bucket.length === 0) continue;
+          for (let i = 0; i < bucket.length; i += 1) {
+            const pCol = bucket[i];
+            if (!pCol || pCol._visitStamp === stamp) continue;
+            pCol._visitStamp = stamp;
+            if (testPropColliderOverlapCircle(x, z, rSq, safeRadius, pCol, options)) {
+              return true;
+            }
+          }
+        }
+      }
+
+      const overflow = propColliders.overflow;
+      if (Array.isArray(overflow)) {
+        for (let i = 0; i < overflow.length; i += 1) {
+          const pCol = overflow[i];
+          if (!pCol || pCol._visitStamp === stamp) continue;
+          pCol._visitStamp = stamp;
+          if (testPropColliderOverlapCircle(x, z, rSq, safeRadius, pCol, options)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    const fallback = propColliders.descriptors || propColliders.overflow || [];
+    for (let i = 0; i < fallback.length; i += 1) {
+      if (testPropColliderOverlapCircle(x, z, rSq, safeRadius, fallback[i], options)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  if (Array.isArray(propColliders)) {
+    for (let i = 0; i < propColliders.length; i += 1) {
+      if (testPropColliderOverlapCircle(x, z, rSq, safeRadius, propColliders[i], options)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+const PUSH_OUT_DIRS = [
+  [1, 0],
+  [-1, 0],
+  [0, 1],
+  [0, -1],
+  [0.70710678, 0.70710678],
+  [-0.70710678, 0.70710678],
+  [0.70710678, -0.70710678],
+  [-0.70710678, -0.70710678],
+];
+const PUSH_OUT_RINGS = [0.38, 0.78, 1.18, 1.58];
+
+/**
+ * Safely ejects a player or entity overlapped by a newly activated dynamic
+ * collider while guaranteeing wall-priority safety (never pushes through walls
+ * or out of bounds).
+ */
+export function resolveSafePushOut(x, z, maze, options = {}) {
+  const safeX = Number.isFinite(x) ? x : 0;
+  const safeZ = Number.isFinite(z) ? z : 0;
+  const radius = Number.isFinite(options?.radius)
+    ? Math.max(0.05, options.radius)
+    : PLAYER_RADIUS;
+  const propColliders = options?.propColliders || maze?.propColliders || null;
+  const ignoreTraversable = Boolean(options?.ignoreTraversable);
+  const includeEnemyOnly =
+    options?.includeEnemyOnly === true || options?.actorType === 'enemy';
+
+  if (!maze?.grid || !propColliders) {
+    return { x: safeX, z: safeZ, pushed: false, safe: true, distanceMoved: 0 };
+  }
+
+  const overlapOpts = {
+    ignoreTraversable,
+    includeEnemyOnly,
+    ignorePropKinds: options?.ignorePropKinds || null,
+    shouldIgnorePropCollider: options?.shouldIgnorePropCollider || null,
+  };
+
+  if (!overlapsAnyActivePropCollider(safeX, safeZ, radius, propColliders, overlapOpts)) {
+    return { x: safeX, z: safeZ, pushed: false, safe: true, distanceMoved: 0 };
+  }
+
+  const primary = resolveGridCollision(safeX, safeZ, maze, {
+    radius,
+    propColliders,
+    passes: 4,
+    allowStepOver: ignoreTraversable,
+    maxStepHeight: options?.maxStepHeight ?? DEFAULT_MAX_STEP_HEIGHT,
+    includeEnemyOnly,
+    ignorePropKinds: options?.ignorePropKinds || null,
+    shouldIgnorePropCollider: options?.shouldIgnorePropCollider || null,
+  });
+
+  const grid = maze.grid;
+  const rows = grid.length;
+  const cols = grid[0]?.length || 0;
+  if (rows <= 0 || cols <= 0) {
+    return { x: safeX, z: safeZ, pushed: false, safe: false, distanceMoved: 0 };
+  }
+  const originX = -(cols * CELL_SIZE) / 2;
+  const originZ = -(rows * CELL_SIZE) / 2;
+
+  const isPositionSafeAndClear = (px, pz) => {
+    const col = Math.floor((px - originX) / CELL_SIZE);
+    const row = Math.floor((pz - originZ) / CELL_SIZE);
+    if (!isCellWalkable(row, col, maze)) return false;
+    if (overlapsAnyActivePropCollider(px, pz, radius, propColliders, overlapOpts)) {
+      return false;
+    }
+    const wallCheck = resolveGridCollision(px, pz, maze, {
+      radius,
+      propColliders: null,
+      passes: 2,
+    });
+    return Math.hypot(wallCheck.x - px, wallCheck.z - pz) <= 1e-3;
+  };
+
+  if (
+    isPositionSafeAndClear(primary.x, primary.z) &&
+    hasLineOfSightInMaze(safeX, safeZ, primary.x, primary.z, maze)
+  ) {
+    const dist = Math.hypot(primary.x - safeX, primary.z - safeZ);
+    return {
+      x: primary.x,
+      z: primary.z,
+      pushed: dist > 1e-4,
+      safe: true,
+      distanceMoved: dist,
+    };
+  }
+
+  let bestX = primary.x;
+  let bestZ = primary.z;
+  let bestDist = Infinity;
+  let foundClean = false;
+
+  for (let rIdx = 0; rIdx < PUSH_OUT_RINGS.length; rIdx += 1) {
+    const ring = PUSH_OUT_RINGS[rIdx];
+    for (let dIdx = 0; dIdx < PUSH_OUT_DIRS.length; dIdx += 1) {
+      const candX = safeX + PUSH_OUT_DIRS[dIdx][0] * ring;
+      const candZ = safeZ + PUSH_OUT_DIRS[dIdx][1] * ring;
+      const resolved = resolveGridCollision(candX, candZ, maze, {
+        radius,
+        propColliders,
+        passes: 4,
+        allowStepOver: ignoreTraversable,
+        maxStepHeight: options?.maxStepHeight ?? DEFAULT_MAX_STEP_HEIGHT,
+        includeEnemyOnly,
+        ignorePropKinds: options?.ignorePropKinds || null,
+        shouldIgnorePropCollider: options?.shouldIgnorePropCollider || null,
+      });
+      if (
+        isPositionSafeAndClear(resolved.x, resolved.z) &&
+        hasLineOfSightInMaze(safeX, safeZ, resolved.x, resolved.z, maze)
+      ) {
+        const dist = Math.hypot(resolved.x - safeX, resolved.z - safeZ);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestX = resolved.x;
+          bestZ = resolved.z;
+          foundClean = true;
+        }
+      }
+    }
+    if (foundClean) break;
+  }
+
+  if (!foundClean) {
+    const wallOnly = resolveGridCollision(primary.x, primary.z, maze, {
+      radius,
+      propColliders: null,
+      passes: 3,
+    });
+    bestX = wallOnly.x;
+    bestZ = wallOnly.z;
+  }
+
+  const distanceMoved = Math.hypot(bestX - safeX, bestZ - safeZ);
+  return {
+    x: bestX,
+    z: bestZ,
+    pushed: distanceMoved > 1e-4,
+    safe: foundClean,
+    distanceMoved,
+  };
+}
+
+
 function distanceSqToBoxBounds(x, z, minX, maxX, minZ, maxZ) {
   const nearestX = clamp(x, minX, maxX);
   const nearestZ = clamp(z, minZ, maxZ);
@@ -247,9 +558,17 @@ function resolveCircleBoxInto(x, z, radius, minX, maxX, minZ, maxZ, out) {
   out.normalZ = 1;
 }
 
+function isCirclePropDescriptor(prop) {
+  return Boolean(
+    prop &&
+      (prop.shape === 'circle' || prop.kind === 'circle') &&
+      Number.isFinite(prop.radius)
+  );
+}
+
 function distanceSqToPropDescriptor(x, z, prop) {
   if (!prop) return Infinity;
-  if (prop.shape === 'circle' && Number.isFinite(prop.radius)) {
+  if (isCirclePropDescriptor(prop)) {
     const px = Number.isFinite(prop.cx) ? prop.cx : prop.x || 0;
     const pz = Number.isFinite(prop.cz) ? prop.cz : prop.z || 0;
     const d = Math.max(0, Math.hypot(x - px, z - pz) - Math.max(0, prop.radius));
@@ -295,7 +614,7 @@ function resolveCirclePropInto(x, z, radius, prop, out) {
     return;
   }
 
-  if (prop.shape === 'circle' && Number.isFinite(prop.radius)) {
+  if (isCirclePropDescriptor(prop)) {
     const px = Number.isFinite(prop.cx) ? prop.cx : prop.x || 0;
     const pz = Number.isFinite(prop.cz) ? prop.cz : prop.z || 0;
     const combined = radius + Math.max(0, prop.radius);
@@ -405,7 +724,7 @@ export function buildPropCollisionIndex(descriptors, maze = null) {
     let maxX;
     let minZ;
     let maxZ;
-    if (desc.shape === 'circle' && Number.isFinite(desc.radius)) {
+    if (isCirclePropDescriptor(desc)) {
       const px = Number.isFinite(desc.cx) ? desc.cx : desc.x || 0;
       const pz = Number.isFinite(desc.cz) ? desc.cz : desc.z || 0;
       minX = px - desc.radius;
@@ -476,6 +795,255 @@ export function buildPropCollisionIndex(descriptors, maze = null) {
   };
 }
 
+export function isColliderTraversableForStep(
+  prop,
+  maxStepHeight = DEFAULT_MAX_STEP_HEIGHT
+) {
+  if (
+    !prop ||
+    prop.enabled === false ||
+    isCirclePropDescriptor(prop) ||
+    prop.traversable !== true
+  ) {
+    return false;
+  }
+  const limit =
+    Number.isFinite(maxStepHeight) && maxStepHeight > 0
+      ? maxStepHeight
+      : DEFAULT_MAX_STEP_HEIGHT;
+  const stepHeight = Number.isFinite(prop.stepHeight) ? prop.stepHeight : 0;
+  return stepHeight > 0 && stepHeight <= limit;
+}
+
+function resolvePropLocalExtents(pCol) {
+  const hw = Number.isFinite(pCol.localHalfW)
+    ? pCol.localHalfW
+    : Number(pCol.halfW) || 0;
+  const hd = Number.isFinite(pCol.localHalfD)
+    ? pCol.localHalfD
+    : Number(pCol.halfD) || 0;
+  const ux = Number.isFinite(pCol.ux) ? pCol.ux : 1;
+  const uz = Number.isFinite(pCol.uz) ? pCol.uz : 0;
+  const vx = Number.isFinite(pCol.vx) ? pCol.vx : 0;
+  const vz = Number.isFinite(pCol.vz) ? pCol.vz : 1;
+  return { hw, hd, ux, uz, vx, vz };
+}
+
+function sampleSingleTraversableProp(
+  x,
+  z,
+  pCol,
+  safeMaxStep,
+  queryMargin,
+  rampWidth,
+  crestMargin,
+  result
+) {
+  if (!isColliderTraversableForStep(pCol, safeMaxStep)) return;
+  const minX = Number.isFinite(pCol.minX) ? pCol.minX : (pCol.cx || 0) - (pCol.halfW || 0);
+  const maxX = Number.isFinite(pCol.maxX) ? pCol.maxX : (pCol.cx || 0) + (pCol.halfW || 0);
+  const minZ = Number.isFinite(pCol.minZ) ? pCol.minZ : (pCol.cz || 0) - (pCol.halfD || 0);
+  const maxZ = Number.isFinite(pCol.maxZ) ? pCol.maxZ : (pCol.cz || 0) + (pCol.halfD || 0);
+  if (
+    maxX < x - queryMargin ||
+    minX > x + queryMargin ||
+    maxZ < z - queryMargin ||
+    minZ > z + queryMargin
+  ) {
+    return;
+  }
+
+  const { hw, hd, ux, uz, vx, vz } = resolvePropLocalExtents(pCol);
+  const dx = x - (pCol.cx || 0);
+  const dz = z - (pCol.cz || 0);
+  const localX = dx * ux + dz * uz;
+  const localZ = dx * vx + dz * vz;
+  const crestHalfD = hd + crestMargin;
+  const excessX = Math.max(0, Math.abs(localX) - hw);
+  const excessZ = Math.max(0, Math.abs(localZ) - crestHalfD);
+
+  if (excessX >= rampWidth || excessZ >= rampWidth) {
+    return;
+  }
+
+  const distFromCrest =
+    excessX === 0
+      ? excessZ
+      : excessZ === 0
+        ? excessX
+        : Math.hypot(excessX, excessZ);
+  if (distFromCrest >= rampWidth) {
+    return;
+  }
+
+  let sampledHeight = pCol.stepHeight;
+  let onCrest = true;
+  if (distFromCrest > 1e-5) {
+    const t = 1 - distFromCrest / rampWidth;
+    sampledHeight = pCol.stepHeight * (t * t * (3 - 2 * t));
+    onCrest = false;
+  }
+
+  if (sampledHeight > result.height) {
+    result.height = sampledHeight;
+    result.onObstacle = sampledHeight > 1e-4;
+    result.onCrest = onCrest;
+    result.colliderId = pCol.id ?? null;
+    result.stepHeight = pCol.stepHeight;
+    result.localZ = localZ;
+  }
+}
+
+/**
+ * Samples the smooth C1 step-over elevation profile of any active traversable
+ * obstacle (such as a fallen transverse pipe) overlapping `(x, z)` in O(1) via
+ * `propColliders` spatial buckets or descriptor array. Reuses `out` when provided.
+ */
+export function sampleTraversableObstacleHeight(
+  x,
+  z,
+  radius = PLAYER_RADIUS,
+  propColliders = null,
+  maxStepHeight = DEFAULT_MAX_STEP_HEIGHT,
+  out = null
+) {
+  const result =
+    out && typeof out === 'object'
+      ? out
+      : {
+          height: 0,
+          onObstacle: false,
+          onCrest: false,
+          colliderId: null,
+          stepHeight: 0,
+          localZ: 0,
+        };
+  result.height = 0;
+  result.onObstacle = false;
+  result.onCrest = false;
+  result.colliderId = null;
+  result.stepHeight = 0;
+  result.localZ = 0;
+
+  if (!Number.isFinite(x) || !Number.isFinite(z) || !propColliders) {
+    return result;
+  }
+
+  const safeRadius = Number.isFinite(radius) ? Math.max(0.1, radius) : PLAYER_RADIUS;
+  const safeMaxStep = Number.isFinite(maxStepHeight)
+    ? Math.max(0, maxStepHeight)
+    : DEFAULT_MAX_STEP_HEIGHT;
+  if (safeMaxStep <= 0) {
+    return result;
+  }
+
+  const crestMargin = 0.04;
+  const rampWidth = Math.max(0.24, Math.min(safeRadius, 0.64) - crestMargin);
+  const queryMargin = crestMargin + rampWidth + 0.05;
+
+  if (propColliders.isPropCollisionIndex) {
+    if (propColliders.buckets && propColliders.rows > 0 && propColliders.cols > 0) {
+      propColliders.visitSeq = (propColliders.visitSeq || 0) + 1;
+      const stamp = propColliders.visitSeq;
+      const c0 = clamp(
+        Math.floor((x - queryMargin - propColliders.originX) / CELL_SIZE),
+        0,
+        propColliders.cols - 1
+      );
+      const c1 = clamp(
+        Math.floor((x + queryMargin - propColliders.originX) / CELL_SIZE),
+        0,
+        propColliders.cols - 1
+      );
+      const r0 = clamp(
+        Math.floor((z - queryMargin - propColliders.originZ) / CELL_SIZE),
+        0,
+        propColliders.rows - 1
+      );
+      const r1 = clamp(
+        Math.floor((z + queryMargin - propColliders.originZ) / CELL_SIZE),
+        0,
+        propColliders.rows - 1
+      );
+
+      for (let r = r0; r <= r1; r += 1) {
+        const rowOffset = r * propColliders.cols;
+        for (let c = c0; c <= c1; c += 1) {
+          const bucket = propColliders.buckets[rowOffset + c];
+          if (!bucket) continue;
+          for (let i = 0; i < bucket.length; i += 1) {
+            const pCol = bucket[i];
+            if (!pCol || pCol._visitStamp === stamp) continue;
+            pCol._visitStamp = stamp;
+            sampleSingleTraversableProp(
+              x,
+              z,
+              pCol,
+              safeMaxStep,
+              queryMargin,
+              rampWidth,
+              crestMargin,
+              result
+            );
+          }
+        }
+      }
+
+      const overflow = propColliders.overflow;
+      if (Array.isArray(overflow)) {
+        for (let i = 0; i < overflow.length; i += 1) {
+          const pCol = overflow[i];
+          if (!pCol || pCol._visitStamp === stamp) continue;
+          pCol._visitStamp = stamp;
+          sampleSingleTraversableProp(
+            x,
+            z,
+            pCol,
+            safeMaxStep,
+            queryMargin,
+            rampWidth,
+            crestMargin,
+            result
+          );
+        }
+      }
+      return result;
+    }
+
+    const fallbackList = propColliders.descriptors || propColliders.overflow || [];
+    for (let i = 0; i < fallbackList.length; i += 1) {
+      sampleSingleTraversableProp(
+        x,
+        z,
+        fallbackList[i],
+        safeMaxStep,
+        queryMargin,
+        rampWidth,
+        crestMargin,
+        result
+      );
+    }
+    return result;
+  }
+
+  if (Array.isArray(propColliders)) {
+    for (let i = 0; i < propColliders.length; i += 1) {
+      sampleSingleTraversableProp(
+        x,
+        z,
+        propColliders[i],
+        safeMaxStep,
+        queryMargin,
+        rampWidth,
+        crestMargin,
+        result
+      );
+    }
+  }
+
+  return result;
+}
+
 function shouldSkipPropCollider(prop, options) {
   if (!prop || prop.enabled === false) return true;
   if (
@@ -502,26 +1070,41 @@ function shouldSkipPropCollider(prop, options) {
 
 function gatherPropCandidates(curX, curZ, radius, propColliders, options, frame) {
   const propCandidates = frame.propCandidates;
+  frame.steppedOverInGather = false;
   if (!propColliders || options?.ignorePropColliders) return 0;
 
   const paddedRadius = radius + 0.05;
   const paddedSq = paddedRadius * paddedRadius;
+  const exactSq = radius * radius;
+  const allowStepOver = options?.allowStepOver === true;
+  const maxStepHeight = Number.isFinite(options?.maxStepHeight)
+    ? Math.max(0, options.maxStepHeight)
+    : DEFAULT_MAX_STEP_HEIGHT;
   let count = 0;
+
+  const evaluateProp = (prop) => {
+    if (shouldSkipPropCollider(prop, options)) return;
+    const dSq = distanceSqToPropDescriptor(curX, curZ, prop);
+    if (allowStepOver && isColliderTraversableForStep(prop, maxStepHeight)) {
+      if (dSq < exactSq) {
+        frame.steppedOverInGather = true;
+      }
+      return;
+    }
+    if (dSq < paddedSq) {
+      const slot = acquirePropCandidateSlot(propCandidates, count);
+      slot.prop = prop;
+      slot.distSq = dSq;
+      count += 1;
+    }
+  };
 
   if (propColliders.isPropCollisionIndex) {
     const index = propColliders;
     if (!index.buckets) {
       const list = index.overflow;
       for (let i = 0; i < list.length; i += 1) {
-        const prop = list[i];
-        if (shouldSkipPropCollider(prop, options)) continue;
-        const dSq = distanceSqToPropDescriptor(curX, curZ, prop);
-        if (dSq < paddedSq) {
-          const slot = acquirePropCandidateSlot(propCandidates, count);
-          slot.prop = prop;
-          slot.distSq = dSq;
-          count += 1;
-        }
+        evaluateProp(list[i]);
       }
       return count;
     }
@@ -558,14 +1141,7 @@ function gatherPropCandidates(curX, curZ, radius, propColliders, options, frame)
           const prop = bucket[b];
           if (prop._visitStamp === stamp) continue;
           prop._visitStamp = stamp;
-          if (shouldSkipPropCollider(prop, options)) continue;
-          const dSq = distanceSqToPropDescriptor(curX, curZ, prop);
-          if (dSq < paddedSq) {
-            const slot = acquirePropCandidateSlot(propCandidates, count);
-            slot.prop = prop;
-            slot.distSq = dSq;
-            count += 1;
-          }
+          evaluateProp(prop);
         }
       }
     }
@@ -575,29 +1151,14 @@ function gatherPropCandidates(curX, curZ, radius, propColliders, options, frame)
       const prop = overflow[i];
       if (prop._visitStamp === stamp) continue;
       prop._visitStamp = stamp;
-      if (shouldSkipPropCollider(prop, options)) continue;
-      const dSq = distanceSqToPropDescriptor(curX, curZ, prop);
-      if (dSq < paddedSq) {
-        const slot = acquirePropCandidateSlot(propCandidates, count);
-        slot.prop = prop;
-        slot.distSq = dSq;
-        count += 1;
-      }
+      evaluateProp(prop);
     }
     return count;
   }
 
   if (Array.isArray(propColliders)) {
     for (let i = 0; i < propColliders.length; i += 1) {
-      const prop = propColliders[i];
-      if (shouldSkipPropCollider(prop, options)) continue;
-      const dSq = distanceSqToPropDescriptor(curX, curZ, prop);
-      if (dSq < paddedSq) {
-        const slot = acquirePropCandidateSlot(propCandidates, count);
-        slot.prop = prop;
-        slot.distSq = dSq;
-        count += 1;
-      }
+      evaluateProp(propColliders[i]);
     }
   }
 
@@ -724,6 +1285,7 @@ function runCollisionStep(
   const hasProps = Boolean(propColliders && !options?.ignorePropColliders);
   let hitWall = false;
   let hitProp = false;
+  let steppedOverProp = false;
   let lastPassHitProp = false;
 
   for (let pass = 0; pass < passes; pass += 1) {
@@ -748,6 +1310,9 @@ function runCollisionStep(
         options,
         frame
       );
+      if (frame.steppedOverInGather) {
+        steppedOverProp = true;
+      }
       if (propCount > 0) {
         sortCandidatesByDistSq(propCandidates, propCount);
         for (let i = 0; i < propCount; i += 1) {
@@ -808,6 +1373,7 @@ function runCollisionStep(
   stateOut.collided = hitBoundary || hitWall || hitProp;
   stateOut.hitBoundary = hitBoundary;
   stateOut.hitProp = hitProp;
+  stateOut.steppedOverProp = steppedOverProp;
   stateOut.hitX = hitX;
   stateOut.hitZ = hitZ;
 }
@@ -978,6 +1544,7 @@ export function resolveGridCollision(x, z, maze, options = {}) {
       out.collided = false;
       out.hitBoundary = false;
       out.hitProp = false;
+      out.steppedOverProp = false;
       out.hitX = false;
       out.hitZ = false;
       out.blockingCells = blockingCells;
@@ -1004,6 +1571,7 @@ export function resolveGridCollision(x, z, maze, options = {}) {
     out.collided = stepState.collided;
     out.hitBoundary = stepState.hitBoundary;
     out.hitProp = stepState.hitProp;
+    out.steppedOverProp = stepState.steppedOverProp;
     out.hitX = stepState.hitX;
     out.hitZ = stepState.hitZ;
     out.blockingCells = blockingCells;
@@ -1059,6 +1627,7 @@ export function moveWithSubsteps(
     out.collided = false;
     out.hitBoundary = false;
     out.hitProp = false;
+    out.steppedOverProp = false;
     out.hitX = false;
     out.hitZ = false;
     out.blockingCells = blockingCells;
@@ -1104,6 +1673,7 @@ export function moveWithSubsteps(
       out.collided = false;
       out.hitBoundary = false;
       out.hitProp = false;
+      out.steppedOverProp = false;
       out.hitX = false;
       out.hitZ = false;
       out.blockingCells = blockingCells;
@@ -1119,6 +1689,7 @@ export function moveWithSubsteps(
     let collided = false;
     let hitBoundary = false;
     let hitProp = false;
+    let steppedOverProp = false;
     let hitX = false;
     let hitZ = false;
     const stepState = frame.stepState;
@@ -1152,6 +1723,7 @@ export function moveWithSubsteps(
       if (stepState.collided) collided = true;
       if (stepState.hitBoundary) hitBoundary = true;
       if (stepState.hitProp) hitProp = true;
+      if (stepState.steppedOverProp) steppedOverProp = true;
       if (stepState.hitX) hitX = true;
       if (stepState.hitZ) hitZ = true;
     }
@@ -1161,6 +1733,7 @@ export function moveWithSubsteps(
     out.collided = collided;
     out.hitBoundary = hitBoundary;
     out.hitProp = hitProp;
+    out.steppedOverProp = steppedOverProp;
     out.hitX = hitX;
     out.hitZ = hitZ;
     out.blockingCells = blockingCells;

@@ -28,6 +28,7 @@ import { buildPropCollisionIndex } from './gridCollision';
 
 export const COLLIDER_KIND_OBB = 'obb';
 export const COLLIDER_KIND_CIRCLE = 'circle';
+export const MIN_HAZARD_NAVIGABLE_CLEARANCE = 1.6;
 
 export const NON_BLOCKING_PROP_TYPES = Object.freeze(
   new Set(['electrical_panel', 'debris_pile'])
@@ -601,11 +602,20 @@ export function updateDynamicCollider(index, id, patch) {
   if (Number.isFinite(patch.height)) {
     desc.height = patch.height > 0 ? patch.height : null;
   }
+  if (Number.isInteger(patch.row)) desc.row = patch.row;
+  if (Number.isInteger(patch.col)) desc.col = patch.col;
+  if (patch.kind === COLLIDER_KIND_CIRCLE || patch.kind === COLLIDER_KIND_OBB) {
+    desc.kind = patch.kind;
+    desc.shape = patch.kind;
+  }
   if (typeof patch.propType === 'string') desc.propType = patch.propType;
   if (typeof patch.category === 'string') desc.category = patch.category;
   if (typeof patch.enabled === 'boolean') desc.enabled = patch.enabled;
   if (typeof patch.enemyOnly === 'boolean') desc.enemyOnly = patch.enemyOnly;
   if (typeof patch.blocksVision === 'boolean') desc.blocksVision = patch.blocksVision;
+  if (typeof patch.allowCorridorBlock === 'boolean') {
+    desc.allowCorridorBlock = patch.allowCorridorBlock;
+  }
   if (typeof patch.traversable === 'boolean') desc.traversable = patch.traversable;
   if (Number.isFinite(patch.stepHeight)) desc.stepHeight = patch.stepHeight;
 
@@ -1090,7 +1100,269 @@ export function validatePropColliderPlacement(maze, spec, options = {}) {
   return { valid: true, reason: null };
 }
 
-export const validateHazardColliderPlacement = validatePropColliderPlacement;
+function isWalkableCell(grid, row, col) {
+  return (
+    row >= 0 &&
+    col >= 0 &&
+    row < grid.length &&
+    Array.isArray(grid[row]) &&
+    col < grid[row].length &&
+    grid[row][col] === CELL_TYPES.PATH
+  );
+}
+
+function computeHazardColliderAabb(spec) {
+  if (!spec || typeof spec !== 'object') return null;
+  const cx = Number(spec.cx);
+  const cz = Number(spec.cz);
+  if (!Number.isFinite(cx) || !Number.isFinite(cz)) return null;
+  const isCircle =
+    spec.kind === COLLIDER_KIND_CIRCLE || spec.shape === COLLIDER_KIND_CIRCLE;
+  if (isCircle) {
+    const r = Math.max(0.02, Number(spec.radius) || 0.25);
+    return {
+      cx,
+      cz,
+      minX: cx - r,
+      maxX: cx + r,
+      minZ: cz - r,
+      maxZ: cz + r,
+    };
+  }
+  const halfW = Math.max(
+    0.02,
+    Number.isFinite(spec.localHalfW) ? spec.localHalfW : Number(spec.halfW) || 0.25
+  );
+  const halfD = Math.max(
+    0.02,
+    Number.isFinite(spec.localHalfD) ? spec.localHalfD : Number(spec.halfD) || 0.25
+  );
+  const yaw = Number(spec.yaw) || 0;
+  const ux = Math.cos(yaw);
+  const uz = -Math.sin(yaw);
+  const vx = Math.sin(yaw);
+  const vz = Math.cos(yaw);
+  const envX = Math.abs(ux) * halfW + Math.abs(vx) * halfD;
+  const envZ = Math.abs(uz) * halfW + Math.abs(vz) * halfD;
+  return {
+    cx,
+    cz,
+    minX: cx - envX,
+    maxX: cx + envX,
+    minZ: cz - envZ,
+    maxZ: cz + envZ,
+  };
+}
+
+function computeLargestFreeInterval(spanMin, spanMax, intervals) {
+  if (spanMax <= spanMin) return 0;
+  if (!Array.isArray(intervals) || intervals.length === 0) {
+    return spanMax - spanMin;
+  }
+
+  intervals.sort((a, b) => a[0] - b[0]);
+  let cursor = spanMin;
+  let maxGap = 0;
+  for (let i = 0; i < intervals.length; i += 1) {
+    const start = clamp(intervals[i][0], spanMin, spanMax);
+    const end = clamp(intervals[i][1], spanMin, spanMax);
+    if (start > cursor) {
+      const gap = start - cursor;
+      if (gap > maxGap) maxGap = gap;
+    }
+    if (end > cursor) {
+      cursor = end;
+    }
+  }
+  if (spanMax > cursor) {
+    const gap = spanMax - cursor;
+    if (gap > maxGap) maxGap = gap;
+  }
+  return maxGap;
+}
+
+/**
+ * Validates that a candidate hazard collider sits inside a walkable corridor
+ * cell without adjacent wall violations and preserves at least `minClearance`
+ * (default 1.6m) of navigable passage unless `colliderSpec.allowCorridorBlock`
+ * is explicitly set (e.g. traversable step-over falling pipes or clearable rubble).
+ */
+export function validateHazardColliderPlacement(maze, colliderSpec, options = {}) {
+  const archetypeMinClearance =
+    Number.isFinite(options?.enemyNavigationRadius) && options.enemyNavigationRadius > 0
+      ? options.enemyNavigationRadius * 2 + 0.1
+      : 0;
+  const minClearance = Math.max(
+    PLAYER_RADIUS * 2 + 0.1,
+    MIN_HAZARD_NAVIGABLE_CLEARANCE,
+    archetypeMinClearance,
+    Number.isFinite(options?.minClearance)
+      ? options.minClearance
+      : MIN_HAZARD_NAVIGABLE_CLEARANCE
+  );
+
+  const grid = maze?.grid;
+  if (!Array.isArray(grid) || grid.length === 0 || !Array.isArray(grid[0]) || !colliderSpec) {
+    return { valid: false, clearance: 0, minClearance, reason: 'invalid_maze_or_spec', cell: null };
+  }
+
+  const bounds = getMazeWorldBounds(maze);
+  if (!bounds) {
+    return { valid: false, clearance: 0, minClearance, reason: 'invalid_bounds', cell: null };
+  }
+
+  const geom = computeHazardColliderAabb(colliderSpec);
+  if (!geom) {
+    return { valid: false, clearance: 0, minClearance, reason: 'invalid_geometry', cell: null };
+  }
+
+  const { cols, originX, originZ, maxX: mazeMaxX, maxZ: mazeMaxZ } = bounds;
+  const { cx, cz, minX, maxX, minZ, maxZ } = geom;
+  if (cx < originX || cx > mazeMaxX || cz < originZ || cz > mazeMaxZ) {
+    return { valid: false, clearance: 0, minClearance, reason: 'out_of_bounds', cell: null };
+  }
+
+  const col = Number.isInteger(colliderSpec.col)
+    ? colliderSpec.col
+    : Math.floor((cx - originX) / CELL_SIZE);
+  const row = Number.isInteger(colliderSpec.row)
+    ? colliderSpec.row
+    : Math.floor((cz - originZ) / CELL_SIZE);
+
+  if (!isWalkableCell(grid, row, col)) {
+    return { valid: false, clearance: 0, minClearance, reason: 'non_walkable_cell', cell: { row, col } };
+  }
+
+  const cellMinX = originX + col * CELL_SIZE;
+  const cellMaxX = cellMinX + CELL_SIZE;
+  const cellMinZ = originZ + row * CELL_SIZE;
+  const cellMaxZ = cellMinZ + CELL_SIZE;
+
+  const openN = isWalkableCell(grid, row - 1, col);
+  const openS = isWalkableCell(grid, row + 1, col);
+  const openW = isWalkableCell(grid, row, col - 1);
+  const openE = isWalkableCell(grid, row, col + 1);
+
+  const wallPenetrationTolerance = 0.08;
+  if (!openW && minX < cellMinX - wallPenetrationTolerance) {
+    return { valid: false, clearance: 0, minClearance, reason: 'wall_overlap_west', cell: { row, col } };
+  }
+  if (!openE && maxX > cellMaxX + wallPenetrationTolerance) {
+    return { valid: false, clearance: 0, minClearance, reason: 'wall_overlap_east', cell: { row, col } };
+  }
+  if (!openN && minZ < cellMinZ - wallPenetrationTolerance) {
+    return { valid: false, clearance: 0, minClearance, reason: 'wall_overlap_north', cell: { row, col } };
+  }
+  if (!openS && maxZ > cellMaxZ + wallPenetrationTolerance) {
+    return { valid: false, clearance: 0, minClearance, reason: 'wall_overlap_south', cell: { row, col } };
+  }
+
+  const xIntervals = [[minX, maxX]];
+  const zIntervals = [[minZ, maxZ]];
+  const index = options?.index || null;
+  const ignoreId = colliderSpec.id ?? null;
+  const ignoreOwnerId = options?.ignoreOwnerId ?? colliderSpec.ownerId ?? null;
+
+  const appendOther = (other) => {
+    if (!other || other.enabled === false) return;
+    if (ignoreId && other.id === ignoreId) return;
+    if (ignoreOwnerId && (other.ownerId === ignoreOwnerId || other.propId === ignoreOwnerId)) return;
+    if (other.maxZ > minZ && other.minZ < maxZ) {
+      xIntervals.push([other.minX, other.maxX]);
+    }
+    if (other.maxX > minX && other.minX < maxX) {
+      zIntervals.push([other.minZ, other.maxZ]);
+    }
+  };
+
+  if (index && Array.isArray(index.buckets)) {
+    const bucket = index.buckets[row * cols + col];
+    if (Array.isArray(bucket)) {
+      for (let i = 0; i < bucket.length; i += 1) {
+        appendOther(bucket[i]);
+      }
+    }
+    if (Array.isArray(index.overflow)) {
+      for (let i = 0; i < index.overflow.length; i += 1) {
+        appendOther(index.overflow[i]);
+      }
+    }
+  }
+
+  const clearanceX = computeLargestFreeInterval(cellMinX, cellMaxX, xIntervals);
+  const clearanceZ = computeLargestFreeInterval(cellMinZ, cellMaxZ, zIntervals);
+
+  let minBlockX = cellMaxX;
+  let maxBlockX = cellMinX;
+  for (let i = 0; i < xIntervals.length; i += 1) {
+    const s = clamp(xIntervals[i][0], cellMinX, cellMaxX);
+    const e = clamp(xIntervals[i][1], cellMinX, cellMaxX);
+    if (s < minBlockX) minBlockX = s;
+    if (e > maxBlockX) maxBlockX = e;
+  }
+  let minBlockZ = cellMaxZ;
+  let maxBlockZ = cellMinZ;
+  for (let i = 0; i < zIntervals.length; i += 1) {
+    const s = clamp(zIntervals[i][0], cellMinZ, cellMaxZ);
+    const e = clamp(zIntervals[i][1], cellMinZ, cellMaxZ);
+    if (s < minBlockZ) minBlockZ = s;
+    if (e > maxBlockZ) maxBlockZ = e;
+  }
+  const gapNorth = Math.max(0, minBlockZ - cellMinZ);
+  const gapSouth = Math.max(0, cellMaxZ - maxBlockZ);
+  const gapWest = Math.max(0, minBlockX - cellMinX);
+  const gapEast = Math.max(0, cellMaxX - maxBlockX);
+
+  const openCount = (openN ? 1 : 0) + (openS ? 1 : 0) + (openW ? 1 : 0) + (openE ? 1 : 0);
+  let effectiveClearance = Math.max(clearanceX, clearanceZ);
+
+  if (openCount === 1) {
+    const openExitGap = openN
+      ? gapNorth
+      : openS
+        ? gapSouth
+        : openW
+          ? gapWest
+          : gapEast;
+    const sideAxisClearance = openN || openS ? clearanceX : clearanceZ;
+    effectiveClearance = Math.max(openExitGap, sideAxisClearance);
+  } else if ((openN || openS) && !openE && !openW) {
+    effectiveClearance = clearanceX;
+  } else if ((openE || openW) && !openN && !openS) {
+    effectiveClearance = clearanceZ;
+  } else if (openCount === 2) {
+    const openZGap = openN ? gapNorth : gapSouth;
+    const openXGap = openW ? gapWest : gapEast;
+    effectiveClearance = Math.max(openZGap, openXGap, Math.min(clearanceX, clearanceZ));
+  } else if (openCount === 3) {
+    let closedWallOppositeGap = 0;
+    if (!openN) closedWallOppositeGap = gapSouth;
+    else if (!openS) closedWallOppositeGap = gapNorth;
+    else if (!openW) closedWallOppositeGap = gapEast;
+    else if (!openE) closedWallOppositeGap = gapWest;
+    effectiveClearance = Math.max(closedWallOppositeGap, Math.min(clearanceX, clearanceZ));
+  } else if (openCount === 4) {
+    effectiveClearance = Math.min(clearanceX, clearanceZ);
+  }
+
+  if (!colliderSpec.allowCorridorBlock && effectiveClearance + 1e-4 < minClearance) {
+    return {
+      valid: false,
+      clearance: effectiveClearance,
+      minClearance,
+      reason: 'insufficient_corridor_clearance',
+      cell: { row, col },
+    };
+  }
+
+  return {
+    valid: true,
+    clearance: effectiveClearance,
+    minClearance,
+    reason: null,
+    cell: { row, col },
+  };
+}
 
 function segmentIntersectsOBB(x0, z0, x1, z1, col) {
   const ux = Number.isFinite(col.ux) ? col.ux : 1;

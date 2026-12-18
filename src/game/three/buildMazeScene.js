@@ -63,6 +63,7 @@ import {
   pruneUnusedHazardPools,
   syncHazardsQuality,
 } from './hazards/buildHazards';
+import { HazardManager } from './hazards/HazardManager';
 import {
   buildElevatorScenery,
   disposeElevatorScenery,
@@ -559,6 +560,14 @@ function disposePartialSceneSubsystems(parts, scene) {
     }
     parts.ceilingVentsGroup = null;
   }
+  if (parts.hazardManager) {
+    try {
+      parts.hazardManager.dispose();
+    } catch {
+      // Ignore partial teardown errors.
+    }
+    parts.hazardManager = null;
+  }
   if (parts.hazardsGroup) {
     try {
       disposeHazards(parts.hazardsGroup);
@@ -692,9 +701,11 @@ function createMazeSceneController({
     ? getElevatorColliderDescriptors(parts.elevatorSceneryGroup)
     : [];
   const hasHidingSpots = Boolean(parts.hidingSpotManager?.getCount?.() > 0);
+  const hasHazards = Boolean(parts.hazardManager?.getCount?.() > 0);
   let propCollisionIndex = initialMaze
     ? mergeAndBuildPropCollisionIndex(initialMaze, elevatorColliders, {
-        allowEmpty: hasHidingSpots || Boolean(initialMaze?.sandboxConfig),
+        allowEmpty:
+          hasHidingSpots || hasHazards || Boolean(initialMaze?.sandboxConfig),
       })
     : null;
   if (initialMaze && propCollisionIndex) {
@@ -702,6 +713,9 @@ function createMazeSceneController({
   }
   if (propCollisionIndex && parts.hidingSpotManager && !parts.hidingSpotManager.isDisposed) {
     parts.hidingSpotManager.syncCollidersToIndex(propCollisionIndex);
+  }
+  if (propCollisionIndex && parts.hazardManager && !parts.hazardManager.isDisposed) {
+    parts.hazardManager.syncCollidersToIndex(propCollisionIndex, initialMaze);
   }
 
   const environmentalFurnitureController =
@@ -1054,6 +1068,9 @@ function createMazeSceneController({
           reducedMotion: Boolean(activeConfig?.reducedMotion),
         });
       }
+      if (parts.hazardManager && !parts.hazardManager.isDisposed) {
+        parts.hazardManager.qualityPreset = nextPreset;
+      }
       if (parts.playerGroup) {
         syncPlayerQuality(parts.playerGroup, nextPreset);
       }
@@ -1222,6 +1239,7 @@ function createMazeSceneController({
     elevatorShaftsGroup: parts.elevatorShaftsGroup,
     environmentalPropsGroup: parts.environmentalPropsGroup,
     hazardsGroup: parts.hazardsGroup,
+    hazardManager: parts.hazardManager,
     hazardDecoysGroup: parts.hazardDecoysGroup,
     environmentalFurnitureController,
     propColliders: propCollisionIndex,
@@ -1535,6 +1553,31 @@ function createMazeSceneController({
         return;
       }
       parts.hidingSpotManager.resetStates();
+    },
+    resetHazards() {
+      if (
+        disposed ||
+        !parts.hazardManager ||
+        parts.hazardManager.isDisposed
+      ) {
+        return false;
+      }
+      parts.hazardManager.resetHazardStates(propCollisionIndex);
+      return true;
+    },
+    syncHazardColliders() {
+      if (
+        disposed ||
+        !parts.hazardManager ||
+        parts.hazardManager.isDisposed ||
+        !propCollisionIndex
+      ) {
+        return { changed: false, updated: 0 };
+      }
+      return parts.hazardManager.syncCollidersToIndex(
+        propCollisionIndex,
+        activeMaze
+      );
     },
     syncHidingSpotColliders() {
       if (
@@ -1898,6 +1941,7 @@ export function buildMazeScene(
     elevatorShaftsGroup: null,
     environmentalPropsGroup: null,
     hazardsGroup: null,
+    hazardManager: null,
     hazardDecoysGroup: null,
     ceilingVentsGroup: null,
     ceilingLightsGroup: null,
@@ -2003,7 +2047,7 @@ export function buildMazeScene(
       }
     }
 
-    // 4c. Procedural Active Facility Hazard Geometry (P03, all 10 archetypes)
+    // 4c. Procedural Active Facility Hazard Geometry (P03) & Runtime Manager (P04)
     if (maze) {
       parts.hazardsGroup = buildHazards(maze, {
         qualityPreset: activeQualityPreset,
@@ -2013,6 +2057,15 @@ export function buildMazeScene(
       if (parts.hazardsGroup) {
         root.add(parts.hazardsGroup);
       }
+      parts.hazardManager = new HazardManager({
+        scene: root,
+        hazardsGroup: parts.hazardsGroup,
+        qualityPreset: activeQualityPreset,
+      });
+      parts.hazardManager.setMaze(maze, {
+        hazardsGroup: parts.hazardsGroup,
+        qualityPreset: activeQualityPreset,
+      });
     }
 
     // 5. Industrial Ceiling Light Fixtures & Strictly Preset-Budgeted PointLight Pool
@@ -2189,6 +2242,7 @@ export async function buildMazeSceneAsync(
     elevatorShaftsGroup: null,
     environmentalPropsGroup: null,
     hazardsGroup: null,
+    hazardManager: null,
     hazardDecoysGroup: null,
     ceilingVentsGroup: null,
     ceilingLightsGroup: null,
@@ -2418,7 +2472,7 @@ export async function buildMazeSceneAsync(
       }
     }
 
-    // 4c. Procedural Active Facility Hazard Geometry (P03, all 10 archetypes)
+    // 4c. Procedural Active Facility Hazard Geometry (P03) & Runtime Manager (P04)
     if (maze) {
       if (!(await checkpoint())) return null;
       parts.hazardsGroup = buildHazards(maze, {
@@ -2429,6 +2483,15 @@ export async function buildMazeSceneAsync(
       if (parts.hazardsGroup) {
         root.add(parts.hazardsGroup);
       }
+      parts.hazardManager = new HazardManager({
+        scene: root,
+        hazardsGroup: parts.hazardsGroup,
+        qualityPreset: activeQualityPreset,
+      });
+      parts.hazardManager.setMaze(maze, {
+        hazardsGroup: parts.hazardsGroup,
+        qualityPreset: activeQualityPreset,
+      });
     }
 
     // 5. Industrial Ceiling Light Fixtures & Preset-Budgeted PointLight Pool
