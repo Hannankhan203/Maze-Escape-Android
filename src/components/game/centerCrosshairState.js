@@ -199,6 +199,8 @@ export function resolveCrosshairFeedbackState(
       progress: electricalWiringProgress,
       hintKey: null,
       hintText:
+        electricalWiringPhase === 'operate' ||
+        electricalWiringPhase === 'withdraw' ||
         electricalWiringPhase === 'pull_lever' ||
         electricalWiringPhase === 'neutralizing'
           ? 'Pulling breaker…'

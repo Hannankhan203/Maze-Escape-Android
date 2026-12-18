@@ -4450,13 +4450,25 @@ export default function GameplayScreen({
       triggerPickupHaptic(touchHapticsEnabled);
       return result;
     }
-    if (result?.reason === 'invalid_placement' || result?.placementValid === false) {
+    const failReason = result?.reason || result?.result?.reason || null;
+    if (
+      result?.placementValid === false ||
+      failReason === 'invalid_placement' ||
+      failReason === 'no_valid_placement' ||
+      failReason === 'wall_blocked' ||
+      failReason === 'prop_blocked' ||
+      failReason === 'outside_bounds'
+    ) {
       triggerRejectedHaptic(touchHapticsEnabled);
+      const blockedMsg =
+        result?.action === 'pipes_release'
+          ? 'Cannot place pipes here — move to clear floor'
+          : 'Cannot place rubble here — move to clear floor';
       pushToast(
-        'Cannot place rubble here — move to clear floor',
+        blockedMsg,
         'warning',
         1800,
-        'hazard_secondary_invalid_place'
+        `hazard_secondary_invalid_place:${result?.action || 'unknown'}`
       );
     }
     return result;
@@ -4664,8 +4676,16 @@ export default function GameplayScreen({
         isFurnitureSecondaryVisible ||
         isPipesSecondaryVisible)
   );
-  const isHazardSecondaryInvalid = Boolean(
+  const isPipesPlaceInvalid = Boolean(
+    isPipesSecondaryVisible &&
+      stealthSnap?.pipesState === 'handling' &&
+      stealthSnap?.pipesCanPlaceValid === false
+  );
+  const isRubblePlaceInvalid = Boolean(
     isRubbleSecondaryVisible && stealthSnap?.rubblePlacementValid === false
+  );
+  const isHazardSecondaryInvalid = Boolean(
+    isRubblePlaceInvalid || isPipesPlaceInvalid
   );
   const isHazardSecondaryDisabled = Boolean(isGameplayInputLocked);
   let hazardSecondaryLabel = 'DROP';
@@ -4674,11 +4694,15 @@ export default function GameplayScreen({
     hazardSecondaryLabel = 'RELEASE';
     hazardSecondarySubLabel = 'SHELF';
   } else if (isPipesSecondaryVisible) {
-    hazardSecondaryLabel = stealthSnap?.pipesIsHandling ? 'RELEASE' : 'DROP';
-    hazardSecondarySubLabel = 'PIPES';
+    hazardSecondaryLabel = isPipesPlaceInvalid
+      ? 'BLOCKED'
+      : stealthSnap?.pipesIsHandling
+        ? 'RELEASE'
+        : 'DROP';
+    hazardSecondarySubLabel = isPipesPlaceInvalid ? 'FLOOR' : 'PIPES';
   } else if (isRubbleSecondaryVisible) {
-    hazardSecondaryLabel = isHazardSecondaryInvalid ? 'BLOCKED' : 'PLACE';
-    hazardSecondarySubLabel = isHazardSecondaryInvalid ? 'FLOOR' : 'RUBBLE';
+    hazardSecondaryLabel = isRubblePlaceInvalid ? 'BLOCKED' : 'PLACE';
+    hazardSecondarySubLabel = isRubblePlaceInvalid ? 'FLOOR' : 'RUBBLE';
   }
   const hazardSecondaryAccessibilityLabel = hazardSecondarySubLabel
     ? `${hazardSecondaryLabel} ${hazardSecondarySubLabel}`

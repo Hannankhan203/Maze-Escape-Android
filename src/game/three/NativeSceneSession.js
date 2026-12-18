@@ -3011,6 +3011,7 @@ export class NativeSceneSession {
       pipesGripAttached: Boolean(pipesSnap?.gripAttached),
       pipesTargetedHazardId: pipesSnap?.targetedHazardId || null,
       pipesActiveHazardId: pipesSnap?.activeHazardId || null,
+      pipesCanPlaceValid: Boolean(pipesSnap?.canPlaceValid),
       pipesFeedback: pipesSnap?.feedbackMessage || null,
       steamRepairState: steamRepairSnap?.state || 'idle',
       steamRepairActive: Boolean(steamRepairSnap?.isRepairing),
@@ -3877,6 +3878,7 @@ export class NativeSceneSession {
       return {
         handled: Boolean(furnRes?.handled),
         action: 'furniture_release',
+        reason: furnRes?.reason || null,
         result: furnRes,
       };
     }
@@ -3891,6 +3893,8 @@ export class NativeSceneSession {
       return {
         handled: Boolean(pipesRes?.handled),
         action: 'pipes_release',
+        reason: pipesRes?.reason || null,
+        placementValid: Boolean(pipesRes?.handled),
         result: pipesRes,
       };
     }
@@ -3902,6 +3906,8 @@ export class NativeSceneSession {
       return {
         handled: Boolean(rubbleRes?.handled),
         action: 'rubble_place',
+        reason: rubbleRes?.reason || null,
+        placementValid: Boolean(rubbleRes?.handled),
         result: rubbleRes,
       };
     }
