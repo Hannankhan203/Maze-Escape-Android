@@ -17,7 +17,6 @@ import SaveLoadView from '../saves/SaveLoadView';
 import SettingsView from '../settings/SettingsView';
 import AbilitiesContent from './AbilitiesContent';
 import { AboutContent } from './AboutView';
-import { EnemyCodexContent } from './EnemyCodexView';
 import { HowToPlayContent } from './HowToPlayView';
 import { useKeyboardMetrics } from '../../hooks/useKeyboardMetrics';
 import { MAX_FLARE_AMMO } from '../../game/mechanics/flareGunConfig';
@@ -52,7 +51,6 @@ export const PAUSE_VIEWS = Object.freeze({
   SAVE_GAME: 'save-game',
   LOAD_GAME: 'load-game',
   ABILITIES: 'abilities',
-  ENEMY_CODEX: 'enemy-codex',
   SETTINGS: 'settings',
   HOW_TO_PLAY: 'how-to-play',
   ABOUT: 'about',
@@ -70,10 +68,6 @@ const PAUSE_PAGE_META = Object.freeze({
   [PAUSE_VIEWS.ABILITIES]: Object.freeze({
     title: 'ABILITIES REFERENCE',
     subtitle: 'Collectibles, active effects & equipment overview',
-  }),
-  [PAUSE_VIEWS.ENEMY_CODEX]: Object.freeze({
-    title: 'ENEMY CODEX',
-    subtitle: 'Field Reference — Wraith, Phantom & Revenant',
   }),
   [PAUSE_VIEWS.SETTINGS]: Object.freeze({
     title: 'SETTINGS',
@@ -476,12 +470,6 @@ function PauseScreen({
       label: 'Abilities',
       onPress: () => handleOpenSubView(PAUSE_VIEWS.ABILITIES),
       testID: 'pause-abilities-btn',
-    },
-    {
-      key: 'enemy-codex',
-      label: 'Enemy Codex',
-      onPress: () => handleOpenSubView(PAUSE_VIEWS.ENEMY_CODEX),
-      testID: 'pause-enemy-codex-btn',
     },
     {
       key: 'settings',
@@ -896,10 +884,6 @@ function PauseScreen({
                     maxFlareAmmo={maxFlareAmmo}
                     objectivesEnabled={objectivesEnabled}
                   />
-                ) : null}
-
-                {activeView === PAUSE_VIEWS.ENEMY_CODEX ? (
-                  <EnemyCodexContent compact={isSubPageCompactHeight} />
                 ) : null}
 
                 {activeView === PAUSE_VIEWS.HOW_TO_PLAY ? (

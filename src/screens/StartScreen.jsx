@@ -319,7 +319,6 @@ function StartScreen({
   onLoadGame = noop,
   onOpenSettings = noop,
   onOpenHowToPlay = noop,
-  onOpenEnemyCodex = noop,
   onOpenAbout = noop,
   onOpenDeveloperSandbox = noop,
   isDeveloperUnlocked: controlledDeveloperUnlocked,
@@ -898,18 +897,6 @@ function StartScreen({
                       </Button>
                     </View>
                   </View>
-
-                  <Button
-                    variant="secondary"
-                    size="lg"
-                    fullWidth
-                    onPress={onOpenEnemyCodex}
-                    surfaceStyle={metrics.secondaryButtonSurfaceStyle}
-                    textStyle={metrics.secondaryButtonTextStyle}
-                    testID="start-enemy-codex-btn"
-                  >
-                    Enemy Codex
-                  </Button>
 
                   {isDeveloperUnlocked ? (
                     <View style={styles.sandboxEntryGroup}>

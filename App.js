@@ -58,7 +58,6 @@ import AuthModal from './src/components/auth/AuthModal';
 import SaveLoadView from './src/components/saves/SaveLoadView';
 import SettingsView from './src/components/settings/SettingsView';
 import AboutView from './src/components/game/AboutView';
-import EnemyCodexView from './src/components/game/EnemyCodexView';
 import HowToPlayView from './src/components/game/HowToPlayView';
 import StartTransitionOverlay from './src/components/game/StartTransitionOverlay';
 import DeveloperSandboxView from './src/screens/DeveloperSandboxView';
@@ -130,7 +129,6 @@ function StartLaunchCoordinator({
     mode: 'load',
   });
   const [isHowToPlayOpen, setIsHowToPlayOpen] = useState(false);
-  const [isEnemyCodexOpen, setIsEnemyCodexOpen] = useState(false);
   const [isAboutOpen, setIsAboutOpen] = useState(false);
   const [isPendingStartLaunch, setIsPendingStartLaunch] = useState(false);
   const [authModalState, setAuthModalState] = useState({
@@ -263,7 +261,6 @@ function StartLaunchCoordinator({
       setSandboxLaunchError(null);
       setSaveLoadState({ open: false, mode: 'load' });
       setIsHowToPlayOpen(false);
-      setIsEnemyCodexOpen(false);
       setIsAboutOpen(false);
       setAuthModalState({
         open: false,
@@ -494,7 +491,6 @@ function StartLaunchCoordinator({
     setIsSettingsOpen(false);
     setSaveLoadState({ open: false, mode: 'load' });
     setIsHowToPlayOpen(false);
-    setIsEnemyCodexOpen(false);
     setIsAboutOpen(false);
     setAuthModalState((prev) =>
       prev.open ? { open: false, initialMode: 'sign_in', isLaunchGate: false } : prev
@@ -518,7 +514,6 @@ function StartLaunchCoordinator({
     setIsPendingStartLaunch(false);
     setSaveLoadState({ open: false, mode: 'load' });
     setIsHowToPlayOpen(false);
-    setIsEnemyCodexOpen(false);
     setIsAboutOpen(false);
     setAuthModalState((prev) =>
       prev.open ? { open: false, initialMode: 'sign_in', isLaunchGate: false } : prev
@@ -538,7 +533,6 @@ function StartLaunchCoordinator({
     setIsSettingsOpen(false);
     setIsSandboxConfigOpen(false);
     setIsHowToPlayOpen(false);
-    setIsEnemyCodexOpen(false);
     setIsAboutOpen(false);
     setAuthModalState((prev) =>
       prev.open ? { open: false, initialMode: 'sign_in', isLaunchGate: false } : prev
@@ -564,7 +558,6 @@ function StartLaunchCoordinator({
     setIsSettingsOpen(false);
     setIsSandboxConfigOpen(false);
     setSaveLoadState({ open: false, mode: 'load' });
-    setIsEnemyCodexOpen(false);
     setIsAboutOpen(false);
     setAuthModalState((prev) =>
       prev.open ? { open: false, initialMode: 'sign_in', isLaunchGate: false } : prev
@@ -576,25 +569,6 @@ function StartLaunchCoordinator({
     setIsHowToPlayOpen(false);
   }, []);
 
-  const handleOpenEnemyCodex = useCallback(() => {
-    if (isTransitioningRef.current) return;
-    pendingStartLaunchRef.current = false;
-    setIsPendingStartLaunch(false);
-    setIsSettingsOpen(false);
-    setIsSandboxConfigOpen(false);
-    setSaveLoadState({ open: false, mode: 'load' });
-    setIsHowToPlayOpen(false);
-    setIsAboutOpen(false);
-    setAuthModalState((prev) =>
-      prev.open ? { open: false, initialMode: 'sign_in', isLaunchGate: false } : prev
-    );
-    setIsEnemyCodexOpen(true);
-  }, []);
-
-  const handleCloseEnemyCodex = useCallback(() => {
-    setIsEnemyCodexOpen(false);
-  }, []);
-
   const handleOpenAbout = useCallback(() => {
     if (isTransitioningRef.current) return;
     pendingStartLaunchRef.current = false;
@@ -603,7 +577,6 @@ function StartLaunchCoordinator({
     setIsSandboxConfigOpen(false);
     setSaveLoadState({ open: false, mode: 'load' });
     setIsHowToPlayOpen(false);
-    setIsEnemyCodexOpen(false);
     setAuthModalState((prev) =>
       prev.open ? { open: false, initialMode: 'sign_in', isLaunchGate: false } : prev
     );
@@ -675,7 +648,6 @@ function StartLaunchCoordinator({
       setSandboxLaunchError(null);
       setSaveLoadState({ open: false, mode: 'load' });
       setIsHowToPlayOpen(false);
-      setIsEnemyCodexOpen(false);
       setIsAboutOpen(false);
       setAuthModalState({
         open: false,
@@ -771,7 +743,6 @@ function StartLaunchCoordinator({
     isSettingsOpen ||
       saveLoadState.open ||
       isHowToPlayOpen ||
-      isEnemyCodexOpen ||
       isAboutOpen
   );
 
@@ -823,7 +794,6 @@ function StartLaunchCoordinator({
             onLoadGame={handleOpenLoadGame}
             onOpenSettings={handleOpenSettings}
             onOpenHowToPlay={handleOpenHowToPlay}
-            onOpenEnemyCodex={handleOpenEnemyCodex}
             onOpenAbout={handleOpenAbout}
             onOpenDeveloperSandbox={handleOpenDeveloperSandbox}
             isDeveloperUnlocked={isDeveloperUnlocked}
@@ -866,10 +836,6 @@ function StartLaunchCoordinator({
       <HowToPlayView
         visible={isHowToPlayOpen && !isTransitioning}
         onClose={handleCloseHowToPlay}
-      />
-      <EnemyCodexView
-        visible={isEnemyCodexOpen && !isTransitioning}
-        onClose={handleCloseEnemyCodex}
       />
       <AboutView
         visible={isAboutOpen && !isTransitioning}
