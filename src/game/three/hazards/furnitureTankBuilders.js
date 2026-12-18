@@ -214,13 +214,14 @@ export function buildRottenFurnitureMesh(root, hazardData = {}, context = {}) {
   );
 
   const cargoSpecs = [
-    { geo: crateGeo, mat: crateMat, key: 'furnitureCrate', shelfX: bayCenterXs[0] - 0.08, shelfY: 0.93, shelfZ: -0.23, ry: 0.14 },
-    { geo: lockerBoxGeo, mat: lockerMat, key: 'env:lockerBlue', shelfX: bayCenterXs[1] + 0.06, shelfY: 1.58, shelfZ: -0.22, ry: -0.18 },
-    { geo: canisterGeo, mat: yellowMat, key: 'env:warningYellow', shelfX: bayCenterXs[2] - 0.18, shelfY: 2.24, shelfZ: -0.22, ry: 0.08 },
-    { geo: crateGeo, mat: crateMat, key: 'furnitureCrate', shelfX: bayCenterXs[2] + 0.08, shelfY: 1.58, shelfZ: -0.23, ry: -0.08 },
-    { geo: paperGeo, mat: paperMat, key: 'env:paperWhite', shelfX: bayCenterXs[1] - 0.12, shelfY: 0.79, shelfZ: -0.2, ry: 0.22 },
+    { geo: crateGeo, mat: crateMat, key: 'furnitureCrate', shelfX: bayCenterXs[0] - 0.08, shelfY: 0.93, shelfZ: -0.23, ry: 0.14, halfX: 0.23, halfY: 0.15, halfZ: 0.17, slideStart: 0.18, slideEnd: 0.85, arcHeight: 0.12 },
+    { geo: lockerBoxGeo, mat: lockerMat, key: 'env:lockerBlue', shelfX: bayCenterXs[1] + 0.06, shelfY: 1.58, shelfZ: -0.22, ry: -0.18, halfX: 0.18, halfY: 0.14, halfZ: 0.16, slideStart: 0.14, slideEnd: 0.88, arcHeight: 0.18 },
+    { geo: canisterGeo, mat: yellowMat, key: 'env:warningYellow', shelfX: bayCenterXs[2] - 0.18, shelfY: 2.24, shelfZ: -0.22, ry: 0.08, halfX: 0.095, halfY: 0.155, halfZ: 0.095, slideStart: 0.1, slideEnd: 0.92, arcHeight: 0.22 },
+    { geo: crateGeo, mat: crateMat, key: 'furnitureCrate', shelfX: bayCenterXs[2] + 0.08, shelfY: 1.58, shelfZ: -0.23, ry: -0.08, halfX: 0.23, halfY: 0.15, halfZ: 0.17, slideStart: 0.16, slideEnd: 0.88, arcHeight: 0.15 },
+    { geo: paperGeo, mat: paperMat, key: 'env:paperWhite', shelfX: bayCenterXs[1] - 0.12, shelfY: 0.79, shelfZ: -0.2, ry: 0.22, halfX: 0.12, halfY: 0.018, halfZ: 0.1, slideStart: 0.22, slideEnd: 0.9, arcHeight: 0.1 },
   ];
   const looseCargoMeshes = [];
+  const looseCargoConfigs = [];
   for (let i = 0; i < cargoSpecs.length; i += 1) {
     const c = cargoSpecs[i];
     const m = setSharedKey(new THREE.Mesh(c.geo, c.mat), c.key);
@@ -238,8 +239,54 @@ export function buildRottenFurnitureMesh(root, hazardData = {}, context = {}) {
     m.rotation.set(dormantPitch, c.ry, dormantRoll);
     m.castShadow = true;
     m.receiveShadow = true;
+    m.userData = {
+      ...(m.userData || {}),
+      baseMaterial: c.mat,
+    };
     looseCargoGroup.add(m);
     looseCargoMeshes.push(m);
+
+    const restRotX = i === 2 ? Math.PI * 0.5 : 0.08;
+    const restRotY = c.ry * 1.4;
+    const restRotZ = i === 2 ? 0.25 : 0.04;
+    const restMinY = computeMinGroundedCenterY(
+      c.halfX,
+      c.halfY,
+      c.halfZ,
+      restRotX,
+      restRotY,
+      restRotZ
+    );
+    const restZ = Math.min(1.62, fallenPivotZ + c.shelfY * 0.94 + 0.18 + (i % 2) * 0.16);
+    const clearedMinY = computeMinGroundedCenterY(
+      c.halfX,
+      c.halfY,
+      c.halfZ,
+      0.016,
+      c.ry * 0.5,
+      -0.005
+    );
+    looseCargoConfigs.push({
+      shelfX: c.shelfX,
+      shelfY: c.shelfY,
+      shelfZRel: c.shelfZ,
+      halfX: c.halfX,
+      halfY: c.halfY,
+      halfZ: c.halfZ,
+      dormantRotY: c.ry,
+      restX: pivotX + c.shelfX + ((i % 2 === 0 ? -1 : 1) * 0.12),
+      restY: restMinY,
+      restZ,
+      restRotX,
+      restRotY,
+      restRotZ,
+      clearedX: pivotX + c.shelfX * 0.92,
+      clearedY: clearedMinY,
+      clearedZ: Math.max(-1.86 + c.halfZ, clearedPivotZ - c.halfZ * 0.4),
+      slideStart: c.slideStart,
+      slideEnd: c.slideEnd,
+      arcHeight: c.arcHeight,
+    });
   }
   wallAnchorGroup.add(looseCargoGroup);
 
@@ -257,14 +304,27 @@ export function buildRottenFurnitureMesh(root, hazardData = {}, context = {}) {
     () => new THREE.BoxGeometry(0.056, 0.018, 0.026)
   );
   const furnitureWarnSplinters = [];
+  const furnitureWarnSplinterConfigs = [];
   for (let i = 0; i < 6; i += 1) {
+    const spMat = i % 2 === 0 ? rustyMat : woodMat;
     const sp = setSharedKey(
-      new THREE.Mesh(splinterGeo, i % 2 === 0 ? rustyMat : woodMat),
+      new THREE.Mesh(splinterGeo, spMat),
       i % 2 === 0 ? 'env:rustyMetal' : 'woodRotten'
     );
-    sp.position.set(pivotX + (i - 2.5) * 0.48, 1.4 + (i % 3) * 0.4, pivotZ - 0.1);
+    const sx = pivotX + (i - 2.5) * 0.48;
+    const sy = 1.4 + (i % 3) * 0.4;
+    const sz = pivotZ - 0.1;
+    sp.position.set(sx, sy, sz);
     furnitureWarnSplinterGroup.add(sp);
     furnitureWarnSplinters.push(sp);
+    furnitureWarnSplinterConfigs.push({
+      x: sx,
+      startY: sy,
+      z: sz,
+      speed: 1.6 + (i % 3) * 0.35,
+      phase: i / 6,
+      rotSpeed: 4.5 + (i % 2) * 2.2,
+    });
   }
   wallAnchorGroup.add(furnitureWarnSplinterGroup);
 
@@ -281,11 +341,22 @@ export function buildRottenFurnitureMesh(root, hazardData = {}, context = {}) {
     () => new THREE.DodecahedronGeometry(0.28, 0)
   );
   const furnitureDustMeshes = [];
+  const furnitureDustConfigs = [];
   for (let i = 0; i < 6; i += 1) {
     const puff = new THREE.Mesh(dustGeo, furnitureDustMat);
-    puff.position.set(pivotX + (i - 2.5) * 0.42, 0.18, -0.25);
+    const bx = pivotX + (i - 2.5) * 0.42;
+    const bz = -0.25;
+    puff.position.set(bx, 0.18, bz);
     furnitureDustGroup.add(puff);
     furnitureDustMeshes.push(puff);
+    furnitureDustConfigs.push({
+      baseX: bx,
+      baseZ: bz,
+      dx: (i - 2.5) * 0.18,
+      dz: 0.45 + (i % 2) * 0.25,
+      lift: 0.26 + (i % 3) * 0.08,
+      baseScale: 0.8 + (i % 3) * 0.15,
+    });
   }
   wallAnchorGroup.add(furnitureDustGroup);
 
@@ -294,6 +365,7 @@ export function buildRottenFurnitureMesh(root, hazardData = {}, context = {}) {
     if (child?.isMesh) {
       child.userData = {
         ...child.userData,
+        baseMaterial: child.material,
         isRottenFurniturePiece: true,
       };
       furnitureInteractiveMeshes.push(child);
@@ -302,6 +374,7 @@ export function buildRottenFurnitureMesh(root, hazardData = {}, context = {}) {
   for (let i = 0; i < looseCargoMeshes.length; i += 1) {
     looseCargoMeshes[i].userData = {
       ...looseCargoMeshes[i].userData,
+      baseMaterial: looseCargoMeshes[i].material,
       isRottenFurniturePiece: true,
     };
     furnitureInteractiveMeshes.push(looseCargoMeshes[i]);
@@ -310,19 +383,27 @@ export function buildRottenFurnitureMesh(root, hazardData = {}, context = {}) {
   root.userData = {
     hazardType: HAZARD_TYPES.ROTTEN_FURNITURE_COLLAPSE,
     qualityPreset,
+    particlesEnabled: Boolean(particlesEnabled),
+    reducedMotion: Boolean(reducedMotion),
     wallAnchorGroup,
     wallRemnantGroup,
     furnitureGroup,
     furnitureInteractiveMeshes,
     looseCargoGroup,
     looseCargoMeshes,
+    looseCargoConfigs,
     furnitureWarnSplinterGroup,
     furnitureWarnSplinters,
+    furnitureWarnSplinterConfigs,
     furnitureDustGroup,
     furnitureDustMeshes,
+    furnitureDustConfigs,
     furnitureDustMat,
+    highlightFurnitureMat: bundle.highlightFurniture,
     wallYaw,
     lateralOffset,
+    minLocalX: pivotX - spanHalfW,
+    maxLocalX: pivotX + spanHalfW,
     pivotX,
     pivotZ,
     spanHalfW,
@@ -330,6 +411,16 @@ export function buildRottenFurnitureMesh(root, hazardData = {}, context = {}) {
     rackDepth,
     fallenPivotZ,
     clearedPivotZ,
+    dormantPitch,
+    dormantRoll,
+    warnEndPitch: 0.095,
+    warnEndRoll: -0.015,
+    collapsedPitch: Math.PI * 0.5,
+    collapsedRoll: 0,
+    fallenYaw: 0.014,
+    clearedPitch: 0.016,
+    clearedYaw: -0.006,
+    clearedRoll: -0.005,
   };
 
   return root;

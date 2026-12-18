@@ -1,3 +1,4 @@
+import * as THREE from 'three';
 import {
   CEILING_COLLAPSE_CONSTANTS,
   ELECTRICAL_WIRING_CONSTANTS,
@@ -25,7 +26,13 @@ import { hasLineOfSightInMaze } from '../../world/gridCollision';
 import { hasUnobstructedPropLineOfSight } from '../../world/propCollision';
 import { CELL_SIZE, PLAYER_RADIUS, gridToWorld, worldToGrid } from '../../world/worldCoords';
 import { DEFAULT_RENDER_QUALITY_PRESET } from '../renderConfig';
-import { buildHazardMesh, disposeHazardMesh } from './buildHazards';
+import { buildHazardMesh, disposeHazardMesh, updateHazardVisualState } from './buildHazards';
+import {
+  FALLING_PIPES_HANDLING_LIMITS,
+  ROTTEN_FURNITURE_HANDLING_LIMITS,
+  computeFallingPipesPose,
+  computeRottenFurniturePose,
+} from './hazardGeometryHelpers';
 import {
   HAZARD_PROXIMITY_CONFIG,
   PROXIMITY_CLASSIFICATIONS,
@@ -357,6 +364,28 @@ export class HazardAgent {
     this.breakerLeverProgress = 0;
     this.grateSecureProgress = 0;
     this.pipesHandlingState = 'idle';
+    this.priorPipesHandlingState = 'idle';
+    this.pipesDispLocalX = 0;
+    this.pipesDispLocalZ = 0;
+    this.carriedWorldPos = null;
+    this.carriedYaw = 0;
+    this.placedWorldPos = null;
+    this.placedYaw = 0;
+    this.isPipesHighlighted = false;
+    this._pipesHighlightMatMap = new Map();
+    this.furnitureDispLocalX = 0;
+    this.furnitureDispLocalZ = 0;
+    this.isFurnitureHighlighted = false;
+    this._furnitureHighlightMatMap = new Map();
+    this._rubblePieces = [];
+    this._rubblePieceById = new Map();
+    this._smallRubbleFragments = [];
+    this._pipeTmpPos = new THREE.Vector3();
+    this._pipeTmpParentQuat = new THREE.Quaternion();
+    this._pipeTmpTargetQuat = new THREE.Quaternion();
+    this._pipeTmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+    this.engine = options?.engine || null;
+    this._visualSyncedState = null;
     this._customColliderSpecs = Array.isArray(spec.colliders) ? spec.colliders : null;
     this._interactionHandler =
       spec.interaction && typeof spec.interaction === 'object' ? spec.interaction : null;
@@ -383,6 +412,9 @@ export class HazardAgent {
     };
 
     this._normalizeMountSpec(spec);
+    if (!this._interactionHandler) {
+      this._interactionHandler = this._buildDefaultInteractionHandler();
+    }
 
     this.state = HAZARD_STATES.DORMANT;
     this.timer = 0;
@@ -408,9 +440,28 @@ export class HazardAgent {
     }
 
     this._resolveWorldAnchors();
+    this._initTypeHandling();
     this._rebuildColliderEntries();
     this._syncColliderStates(0);
     this._syncMeshMetadata(0);
+    updateHazardVisualState(this.mesh, this.state, 0);
+  }
+
+  attachEngine(engine) {
+    if (this.isDisposed) return false;
+    this.engine = engine || null;
+    return true;
+  }
+
+  _initTypeHandling() {
+    if (!this.mesh) return;
+    if (this.type === HAZARD_TYPES.CEILING_COLLAPSE) {
+      this._initCeilingRubblePieces();
+    } else if (this.type === HAZARD_TYPES.ROTTEN_FURNITURE_COLLAPSE) {
+      this._initRottenFurnitureHandling();
+    } else if (this.type === HAZARD_TYPES.FALLING_PIPES_FIXTURES) {
+      this._initPipesHandling();
+    }
   }
 
   _normalizeMountSpec(spec) {
@@ -1095,7 +1146,14 @@ export class HazardAgent {
           ? this.config.activeDuration
           : this.config.warningDuration;
       const progress = dur > 0 ? Math.min(1, this.timer / dur) : 0;
+      this._initTypeHandling();
+      this._rebuildColliderEntries();
+      this._syncColliderStates(
+        this.state === HAZARD_STATES.DISABLED || this.isPermanentlyCollapsed ? 1 : progress
+      );
       this._syncMeshMetadata(progress);
+      updateHazardVisualState(this.mesh, this.state, progress);
+      this._visualSyncedState = this.state;
     }
     return Boolean(this.mesh);
   }
@@ -1114,6 +1172,1062 @@ export class HazardAgent {
 
   getPosition() {
     return this.dangerWorldPos || this.worldPos || this.cellWorldPos;
+  }
+
+  _initRottenFurnitureHandling() {
+    this.furnitureDispLocalX = 0;
+    this.furnitureDispLocalZ = 0;
+    this.isFurnitureHighlighted = false;
+    const meshes = this.mesh?.userData?.furnitureInteractiveMeshes;
+    if (Array.isArray(meshes)) {
+      for (let i = 0; i < meshes.length; i += 1) {
+        const m = meshes[i];
+        if (m && m.userData) {
+          m.userData.hazardId = this.id;
+          m.userData.isRottenFurniturePiece = true;
+          if (!m.userData.baseMaterial) {
+            m.userData.baseMaterial = m.material;
+          }
+        }
+      }
+    }
+  }
+
+  isCollapsedForFurnitureHandling() {
+    return Boolean(
+      this.type === HAZARD_TYPES.ROTTEN_FURNITURE_COLLAPSE &&
+        !this.isDisposed &&
+        (this.isPermanentlyCollapsed || this.state === HAZARD_STATES.DISABLED)
+    );
+  }
+
+  getFurnitureInteractiveMeshes() {
+    if (this.type !== HAZARD_TYPES.ROTTEN_FURNITURE_COLLAPSE || this.isDisposed) {
+      return [];
+    }
+    return this.mesh?.userData?.furnitureInteractiveMeshes || [];
+  }
+
+  getFurniturePose(
+    overrideDispX = this.furnitureDispLocalX,
+    overrideDispZ = this.furnitureDispLocalZ
+  ) {
+    if (this.type !== HAZARD_TYPES.ROTTEN_FURNITURE_COLLAPSE) return null;
+    const data = this.mesh?.userData || {};
+    const params = {
+      pivotX: Number.isFinite(data.pivotX) ? data.pivotX : this.lateralOffset || 0,
+      spanHalfW: Number.isFinite(data.spanHalfW)
+        ? data.spanHalfW
+        : this.uprightHalfW ?? ROTTEN_FURNITURE_CONSTANTS.halfSpanOpen,
+      rackHeight: Number.isFinite(data.rackHeight)
+        ? data.rackHeight
+        : ROTTEN_FURNITURE_CONSTANTS.rackHeight,
+      rackDepth: Number.isFinite(data.rackDepth)
+        ? data.rackDepth
+        : ROTTEN_FURNITURE_CONSTANTS.rackDepth,
+      fallenPivotZ: Number.isFinite(data.fallenPivotZ)
+        ? data.fallenPivotZ
+        : ROTTEN_FURNITURE_CONSTANTS.fallenPivotZ,
+      clearedPivotZ: Number.isFinite(data.clearedPivotZ)
+        ? data.clearedPivotZ
+        : ROTTEN_FURNITURE_CONSTANTS.clearedPivotZ,
+      collapsedPitch: Number.isFinite(data.collapsedPitch)
+        ? data.collapsedPitch
+        : Math.PI * 0.5,
+      fallenYaw: Number.isFinite(data.fallenYaw) ? data.fallenYaw : 0.014,
+      clearedPitch: Number.isFinite(data.clearedPitch) ? data.clearedPitch : 0.016,
+      clearedYaw: Number.isFinite(data.clearedYaw) ? data.clearedYaw : -0.006,
+      clearedRoll: Number.isFinite(data.clearedRoll) ? data.clearedRoll : -0.005,
+    };
+    const pose = computeRottenFurniturePose(params, overrideDispX, overrideDispZ);
+    const baseX = this.cellWorldPos ? this.cellWorldPos.x : this.worldPos?.x || 0;
+    const baseZ = this.cellWorldPos ? this.cellWorldPos.z : this.worldPos?.z || 0;
+    const wallYaw = Number.isFinite(this.wallYaw) ? this.wallYaw : 0;
+    const cosY = Math.cos(wallYaw);
+    const sinY = Math.sin(wallYaw);
+    pose.baseX = baseX;
+    pose.baseZ = baseZ;
+    pose.wallYaw = wallYaw;
+    pose.cosYaw = cosY;
+    pose.sinYaw = sinY;
+    pose.worldCx = baseX + pose.centerLocalX * cosY + pose.centerLocalZ * sinY;
+    pose.worldCz = baseZ - pose.centerLocalX * sinY + pose.centerLocalZ * cosY;
+    return pose;
+  }
+
+  setFurnitureDisplacement(dispLocalX = 0, dispLocalZ = 0) {
+    if (this.isDisposed || this.type !== HAZARD_TYPES.ROTTEN_FURNITURE_COLLAPSE) {
+      return null;
+    }
+    const allowedMinX = Number.isFinite(this.minLocalX) ? this.minLocalX : -2.6;
+    const allowedMaxX = Number.isFinite(this.maxLocalX) ? this.maxLocalX : 2.6;
+    const halfW = this.uprightHalfW ?? ROTTEN_FURNITURE_CONSTANTS.halfSpanOpen;
+    const baseLat = Number.isFinite(this.lateralOffset) ? this.lateralOffset : 0;
+    const minDispX = allowedMinX + halfW - baseLat - 0.15;
+    const maxDispX = allowedMaxX - halfW - baseLat + 0.15;
+    const clampedDispX = Math.max(
+      Math.min(minDispX, -0.45),
+      Math.min(Math.max(maxDispX, 0.45), Number(dispLocalX) || 0)
+    );
+    const clampedDispZ = Math.max(
+      ROTTEN_FURNITURE_HANDLING_LIMITS.minDispZ,
+      Math.min(ROTTEN_FURNITURE_HANDLING_LIMITS.maxDispZ, Number(dispLocalZ) || 0)
+    );
+
+    this.furnitureDispLocalX = clampedDispX;
+    this.furnitureDispLocalZ = clampedDispZ;
+    const pose = this.getFurniturePose(clampedDispX, clampedDispZ);
+    const isWallFlushCleared =
+      clampedDispZ <= ROTTEN_FURNITURE_HANDLING_LIMITS.clearedThresholdDispZ;
+    this.isAftermathCleared = isWallFlushCleared;
+
+    if (this.mesh?.userData) {
+      this.mesh.userData.furnitureDispLocalX = pose.dispLocalX;
+      this.mesh.userData.furnitureDispLocalZ = pose.dispLocalZ;
+      this.mesh.userData.isAftermathCleared = isWallFlushCleared;
+      updateHazardVisualState(this.mesh, this.state, 1);
+      this.mesh.updateMatrixWorld(true);
+    }
+
+    const activeProgress =
+      this.state === HAZARD_STATES.ACTIVE && this.config.activeDuration > 0
+        ? Math.min(1, this.timer / this.config.activeDuration)
+        : this.state === HAZARD_STATES.DISABLED || this.isPermanentlyCollapsed
+          ? 1
+          : 0;
+
+    const cell = this.maze
+      ? worldToGrid(pose.worldCx, pose.worldCz, this.maze)
+      : null;
+    const colRow = cell ? cell.row : this.row;
+    const colCol = cell ? cell.col : this.col;
+
+    for (let i = 0; i < this._colliderEntries.length; i += 1) {
+      const entry = this._colliderEntries[i];
+      if (entry.phase === 'aftermath' || entry.phase === 'cleared') {
+        entry.cx = pose.worldCx;
+        entry.cz = pose.worldCz;
+        entry.halfW = pose.halfW;
+        entry.halfD = pose.halfD;
+        entry.yaw = pose.wallYaw;
+        entry.row = colRow;
+        entry.col = colCol;
+        entry.allowCorridorBlock =
+          !isWallFlushCleared || pose.corridorClearance < 1.65;
+      }
+      entry.enabled = this._shouldColliderBeEnabled(entry, activeProgress);
+    }
+
+    this._colliderVersion += 1;
+    return pose;
+  }
+
+  setFurnitureHighlighted(highlighted = false) {
+    if (this.isDisposed || this.type !== HAZARD_TYPES.ROTTEN_FURNITURE_COLLAPSE) {
+      return false;
+    }
+    const next = Boolean(highlighted);
+    if (this.isFurnitureHighlighted === next) return next;
+    this.isFurnitureHighlighted = next;
+
+    const meshes = this.getFurnitureInteractiveMeshes();
+    for (let i = 0; i < meshes.length; i += 1) {
+      const m = meshes[i];
+      if (!m || !m.isMesh) continue;
+      const baseMat = m.userData?.baseMaterial || m.material;
+      if (!baseMat) continue;
+      if (!next) {
+        m.material = baseMat;
+      } else {
+        let hiMat = this._furnitureHighlightMatMap.get(baseMat);
+        if (!hiMat && typeof baseMat.clone === 'function') {
+          hiMat = baseMat.clone();
+          if (hiMat.emissive && typeof hiMat.emissive.setHex === 'function') {
+            hiMat.emissive.setHex(0x6b5328);
+            hiMat.emissiveIntensity = 0.36;
+          } else if (hiMat.color && typeof hiMat.color.offsetHSL === 'function') {
+            hiMat.color.offsetHSL(0, 0.05, 0.12);
+          }
+          this._furnitureHighlightMatMap.set(baseMat, hiMat);
+        }
+        if (hiMat) {
+          m.material = hiMat;
+        }
+      }
+    }
+    return next;
+  }
+
+  _initPipesHandling() {
+    this.pipesDispLocalX = 0;
+    this.pipesDispLocalZ = 0;
+    this.pipesHandlingState = 'idle';
+    this.priorPipesHandlingState = 'idle';
+    this.carriedWorldPos = null;
+    this.carriedYaw = 0;
+    this.placedWorldPos = null;
+    this.placedYaw = 0;
+    this.isPipesHighlighted = false;
+    const meshes =
+      this.mesh?.userData?.pipeInteractiveMeshes ||
+      this.mesh?.userData?.pipesInteractiveMeshes;
+    if (Array.isArray(meshes)) {
+      for (let i = 0; i < meshes.length; i += 1) {
+        const m = meshes[i];
+        if (m && m.userData) {
+          m.userData.hazardId = this.id;
+          m.userData.isFallingPipePiece = true;
+          if (!m.userData.baseMaterial) {
+            m.userData.baseMaterial = m.material;
+          }
+        }
+      }
+    }
+  }
+
+  isCollapsedForPipesHandling() {
+    return Boolean(
+      this.type === HAZARD_TYPES.FALLING_PIPES_FIXTURES &&
+        !this.isDisposed &&
+        (this.isPermanentlyCollapsed || this.state === HAZARD_STATES.DISABLED)
+    );
+  }
+
+  getPipesInteractiveMeshes() {
+    if (this.type !== HAZARD_TYPES.FALLING_PIPES_FIXTURES || this.isDisposed) {
+      return [];
+    }
+    return (
+      this.mesh?.userData?.pipeInteractiveMeshes ||
+      this.mesh?.userData?.pipesInteractiveMeshes ||
+      []
+    );
+  }
+
+  getPipesPose(
+    overrideDispX = this.pipesDispLocalX,
+    overrideDispZ = this.pipesDispLocalZ
+  ) {
+    if (this.type !== HAZARD_TYPES.FALLING_PIPES_FIXTURES) return null;
+    const data = this.mesh?.userData || {};
+    const halfW = this.aftermathHalfW ?? FALLING_PIPES_CONSTANTS.aftermathHalfW;
+    const halfD = this.aftermathHalfD ?? FALLING_PIPES_CONSTANTS.aftermathHalfD;
+    const restMinY = Number.isFinite(data.restMinY)
+      ? data.restMinY
+      : Number.isFinite(data.pipeRestY)
+        ? data.pipeRestY
+        : FALLING_PIPES_CONSTANTS.pipeRestY;
+    const params = {
+      baseX: Number.isFinite(data.baseX) ? data.baseX : 0,
+      spanHalfW: halfW,
+      pipeRadius: halfD,
+      restMinY,
+      impactZ: Number.isFinite(data.impactZ)
+        ? data.impactZ
+        : FALLING_PIPES_CONSTANTS.impactLocalZ,
+      pipeYaw: Number.isFinite(data.pipeYaw) ? data.pipeYaw : 0,
+    };
+
+    if (this.pipesHandlingState === 'carried' && this.carriedWorldPos) {
+      const yaw = Number.isFinite(this.carriedYaw) ? this.carriedYaw : 0;
+      const cosY = Math.cos(yaw);
+      const sinY = Math.sin(yaw);
+      const dispX = Number(overrideDispX) || 0;
+      const dispZ = Number(overrideDispZ) || 0;
+      return {
+        dispLocalX: dispX,
+        dispLocalZ: dispZ,
+        curPivotX: 0,
+        curPivotY: this.carriedWorldPos.y,
+        curPivotZ: 0,
+        pitch: 0,
+        yaw,
+        roll: 0,
+        compactionT: 0,
+        pushProgress: 0,
+        minLocalX: -halfW,
+        maxLocalX: halfW,
+        minLocalZ: -halfD,
+        maxLocalZ: halfD,
+        centerLocalX: 0,
+        centerLocalZ: 0,
+        halfW,
+        halfD,
+        gripHeightY: Math.max(0.32, this.carriedWorldPos.y),
+        corridorClearance: 2.0 - halfD,
+        maxY: this.carriedWorldPos.y + halfD * 2,
+        baseX: this.carriedWorldPos.x,
+        baseZ: this.carriedWorldPos.z,
+        wallYaw: yaw,
+        cosYaw: cosY,
+        sinYaw: sinY,
+        worldCx: this.carriedWorldPos.x,
+        worldCz: this.carriedWorldPos.z,
+      };
+    }
+
+    if (this.pipesHandlingState === 'placed' && this.placedWorldPos) {
+      const yaw = Number.isFinite(this.placedYaw) ? this.placedYaw : 0;
+      const cosY = Math.cos(yaw);
+      const sinY = Math.sin(yaw);
+      const dispX = Number(overrideDispX) || 0;
+      const dispZ = Number(overrideDispZ) || 0;
+      return {
+        dispLocalX: dispX,
+        dispLocalZ: dispZ,
+        curPivotX: 0,
+        curPivotY: this.placedWorldPos.y,
+        curPivotZ: 0,
+        pitch: 0,
+        yaw,
+        roll: 0,
+        compactionT: 0,
+        pushProgress: 0,
+        minLocalX: -halfW,
+        maxLocalX: halfW,
+        minLocalZ: -halfD,
+        maxLocalZ: halfD,
+        centerLocalX: 0,
+        centerLocalZ: 0,
+        halfW,
+        halfD,
+        gripHeightY: Math.max(0.32, this.placedWorldPos.y),
+        corridorClearance: 2.0 - halfD,
+        maxY: this.placedWorldPos.y + halfD * 2,
+        baseX: this.placedWorldPos.x,
+        baseZ: this.placedWorldPos.z,
+        wallYaw: yaw,
+        cosYaw: cosY,
+        sinYaw: sinY,
+        worldCx: this.placedWorldPos.x,
+        worldCz: this.placedWorldPos.z,
+      };
+    }
+
+    const pose = computeFallingPipesPose(params, overrideDispX, overrideDispZ);
+    const baseX = this.cellWorldPos ? this.cellWorldPos.x : this.worldPos?.x || 0;
+    const baseZ = this.cellWorldPos ? this.cellWorldPos.z : this.worldPos?.z || 0;
+    const pipeYaw = Number.isFinite(this.pipeYaw) ? this.pipeYaw : 0;
+    const cosY = Math.cos(pipeYaw);
+    const sinY = Math.sin(pipeYaw);
+    pose.baseX = baseX;
+    pose.baseZ = baseZ;
+    pose.wallYaw = pipeYaw;
+    pose.cosYaw = cosY;
+    pose.sinYaw = sinY;
+    pose.worldCx = baseX + pose.centerLocalX * cosY + pose.centerLocalZ * sinY;
+    pose.worldCz = baseZ - pose.centerLocalX * sinY + pose.centerLocalZ * cosY;
+    return pose;
+  }
+
+  _getPipeGroup() {
+    return this.mesh?.userData?.pipeGroup || this.mesh?.userData?.pipesBundleGroup || null;
+  }
+
+  _applyPipeGroupWorldPose(worldPos, yaw = 0) {
+    const pipeGroup = this._getPipeGroup();
+    if (!pipeGroup || !worldPos) return;
+    const parent = pipeGroup.parent;
+    if (parent) {
+      parent.updateMatrixWorld(true);
+      this._pipeTmpPos.set(worldPos.x, worldPos.y, worldPos.z);
+      parent.worldToLocal(this._pipeTmpPos);
+      pipeGroup.position.copy(this._pipeTmpPos);
+
+      parent.getWorldQuaternion(this._pipeTmpParentQuat);
+      this._pipeTmpParentQuat.invert();
+      this._pipeTmpEuler.set(0, yaw, 0, 'YXZ');
+      this._pipeTmpTargetQuat.setFromEuler(this._pipeTmpEuler);
+      pipeGroup.quaternion.copy(this._pipeTmpParentQuat).multiply(this._pipeTmpTargetQuat);
+    } else {
+      pipeGroup.position.set(worldPos.x, worldPos.y, worldPos.z);
+      pipeGroup.rotation.set(0, yaw, 0);
+    }
+    pipeGroup.updateMatrixWorld(true);
+  }
+
+  setPipesCarriedPose(worldPos, yaw = 0) {
+    if (this.isDisposed || this.type !== HAZARD_TYPES.FALLING_PIPES_FIXTURES || !worldPos) {
+      return;
+    }
+    if (!this.carriedWorldPos) {
+      this.carriedWorldPos = { x: worldPos.x, y: worldPos.y, z: worldPos.z };
+    } else {
+      this.carriedWorldPos.x = worldPos.x;
+      this.carriedWorldPos.y = worldPos.y;
+      this.carriedWorldPos.z = worldPos.z;
+    }
+    this.carriedYaw = Number.isFinite(yaw) ? yaw : 0;
+  }
+
+  setRepairProgress(progress) {
+    if (this.type !== HAZARD_TYPES.STEAM_PIPE_BURST || this.isDisposed) {
+      return;
+    }
+    const p = Math.max(0, Math.min(1, Number(progress) || 0));
+    this.repairProgress = p;
+    if (!this.mesh?.userData) {
+      return;
+    }
+    const data = this.mesh.userData;
+    data.repairProgress = p;
+    if (p >= 1) {
+      data.repairCompletedByTape = true;
+    } else if (p <= 0) {
+      data.repairCompletedByTape = false;
+    }
+
+    const repairPatchGroup = data.repairPatchGroup;
+    const clampHardwareMeshes = data.clampHardwareMeshes;
+    const tapeWrapBandMeshes = data.tapeWrapBandMeshes;
+
+    if (repairPatchGroup) {
+      const showPatch = p > 0.02 || Boolean(this.isAftermathCleared);
+      repairPatchGroup.visible = showPatch;
+      repairPatchGroup.scale.set(1, 1, 1);
+
+      if (Array.isArray(clampHardwareMeshes)) {
+        const showClamp = Boolean(this.isAftermathCleared && !data.repairCompletedByTape);
+        for (let i = 0; i < clampHardwareMeshes.length; i += 1) {
+          clampHardwareMeshes[i].visible = showClamp;
+        }
+      }
+
+      if (Array.isArray(tapeWrapBandMeshes)) {
+        const bandThresholds = [0.16, 0.28, 0.4, 0.52, 0.64, 0.78];
+        const showCompletedTape = Boolean(this.isAftermathCleared && data.repairCompletedByTape);
+        for (let i = 0; i < tapeWrapBandMeshes.length; i += 1) {
+          const band = tapeWrapBandMeshes[i];
+          const start = bandThresholds[i] ?? 0.2;
+          if (p >= 1 || showCompletedTape) {
+            band.visible = true;
+            band.scale.set(1, 1, 1);
+          } else if (p > start) {
+            const bandProgress = Math.min(1, (p - start) / 0.14);
+            const s = 0.35 + 0.65 * bandProgress;
+            band.visible = true;
+            band.scale.set(s, 1, s);
+          } else {
+            band.visible = false;
+            band.scale.set(1, 1, 1);
+          }
+        }
+      }
+    }
+  }
+
+  setBreakerLeverProgress(progress) {
+    if (this.type !== HAZARD_TYPES.EXPOSED_ELECTRICAL_WIRING || this.isDisposed) {
+      return;
+    }
+    const p = Math.max(0, Math.min(1, Number(progress) || 0));
+    this.breakerLeverProgress = p;
+    if (!this.mesh?.userData) {
+      return;
+    }
+    const data = this.mesh.userData;
+    data.breakerLeverProgress = p;
+    if (data.breakerHandleGroup) {
+      const effectiveP = data.isAftermathCleared ? 1 : p;
+      data.breakerHandleGroup.rotation.x = -0.58 + (0.52 - -0.58) * effectiveP;
+    }
+  }
+
+  setPlacedPipesPose(worldPos, yaw = 0) {
+    if (this.isDisposed || this.type !== HAZARD_TYPES.FALLING_PIPES_FIXTURES || !worldPos) {
+      return;
+    }
+    this.pipesHandlingState = 'placed';
+    this.priorPipesHandlingState = 'placed';
+    this.isAftermathCleared = false;
+    if (!this.placedWorldPos) {
+      this.placedWorldPos = { x: worldPos.x, y: worldPos.y, z: worldPos.z };
+    } else {
+      this.placedWorldPos.x = worldPos.x;
+      this.placedWorldPos.y = worldPos.y;
+      this.placedWorldPos.z = worldPos.z;
+    }
+    this.placedYaw = Number.isFinite(yaw) ? yaw : 0;
+
+    if (this.dangerWorldPos) {
+      this.dangerWorldPos.x = worldPos.x;
+      this.dangerWorldPos.y = worldPos.y;
+      this.dangerWorldPos.z = worldPos.z;
+    } else {
+      this.dangerWorldPos = { x: worldPos.x, y: worldPos.y, z: worldPos.z };
+    }
+
+    const pipeGroup = this._getPipeGroup();
+    if (pipeGroup) {
+      pipeGroup.userData.manualState = 'placed';
+      this._applyPipeGroupWorldPose(this.placedWorldPos, this.placedYaw);
+    }
+    if (this.mesh?.userData) {
+      this.mesh.userData.isAftermathCleared = false;
+    }
+
+    const cell = this.maze ? worldToGrid(worldPos.x, worldPos.z, this.maze) : null;
+    const colRow = cell ? cell.row : this.row;
+    const colCol = cell ? cell.col : this.col;
+    const halfW = this.aftermathHalfW ?? FALLING_PIPES_CONSTANTS.aftermathHalfW;
+    const halfD = this.aftermathHalfD ?? FALLING_PIPES_CONSTANTS.aftermathHalfD;
+
+    for (let i = 0; i < this._colliderEntries.length; i += 1) {
+      const entry = this._colliderEntries[i];
+      if (entry.phase === 'aftermath' || entry.phase === 'cleared') {
+        entry.cx = worldPos.x;
+        entry.cz = worldPos.z;
+        entry.halfW = halfW;
+        entry.halfD = halfD;
+        entry.yaw = this.placedYaw;
+        entry.row = colRow;
+        entry.col = colCol;
+        entry.allowCorridorBlock = true;
+        entry.traversable = true;
+        entry.stepHeight = FALLING_PIPES_CONSTANTS.stepHeight;
+        entry.enabled = true;
+      }
+    }
+    this._colliderVersion += 1;
+  }
+
+  setPipesCarried(carried = false, nextState = null) {
+    if (this.isDisposed || this.type !== HAZARD_TYPES.FALLING_PIPES_FIXTURES) {
+      return;
+    }
+    const pipeGroup = this._getPipeGroup();
+    if (carried) {
+      this.priorPipesHandlingState =
+        this.pipesHandlingState === 'placed' ? 'placed' : 'idle';
+      this.pipesHandlingState = 'carried';
+      if (pipeGroup) {
+        pipeGroup.userData.manualState = 'carried';
+      }
+    } else {
+      const targetState =
+        nextState || (this.placedWorldPos ? 'placed' : 'idle');
+      this.pipesHandlingState = targetState;
+      this.isAftermathCleared = false;
+      if (this.mesh?.userData) {
+        this.mesh.userData.isAftermathCleared = false;
+      }
+      if (targetState === 'placed' && this.placedWorldPos) {
+        if (pipeGroup) {
+          pipeGroup.userData.manualState = 'placed';
+          this._applyPipeGroupWorldPose(this.placedWorldPos, this.placedYaw);
+        }
+      } else if (pipeGroup?.userData) {
+        delete pipeGroup.userData.manualState;
+      }
+    }
+    this._syncColliderStates(1);
+  }
+
+  setPipesDisplacement(dispLocalX = 0, dispLocalZ = 0) {
+    if (this.isDisposed || this.type !== HAZARD_TYPES.FALLING_PIPES_FIXTURES) {
+      return null;
+    }
+    if (this.pipesHandlingState === 'carried') {
+      this.pipesDispLocalX = Number(dispLocalX) || 0;
+      this.pipesDispLocalZ = Number(dispLocalZ) || 0;
+      return this.getPipesPose(this.pipesDispLocalX, this.pipesDispLocalZ);
+    }
+
+    const clampedDispX = Math.max(
+      FALLING_PIPES_HANDLING_LIMITS.minDispX,
+      Math.min(FALLING_PIPES_HANDLING_LIMITS.maxDispX, Number(dispLocalX) || 0)
+    );
+    const clampedDispZ = Math.max(
+      FALLING_PIPES_HANDLING_LIMITS.minDispZ,
+      Math.min(FALLING_PIPES_HANDLING_LIMITS.maxDispZ, Number(dispLocalZ) || 0)
+    );
+
+    this.pipesDispLocalX = clampedDispX;
+    this.pipesDispLocalZ = clampedDispZ;
+    const pose = this.getPipesPose(clampedDispX, clampedDispZ);
+    const isWallFlushCleared = pose.corridorClearance >= 2.8;
+    this.isAftermathCleared = isWallFlushCleared;
+
+    if (this.mesh?.userData) {
+      this.mesh.userData.pipesDispLocalX = pose.dispLocalX;
+      this.mesh.userData.pipesDispLocalZ = pose.dispLocalZ;
+      this.mesh.userData.isAftermathCleared = isWallFlushCleared;
+      updateHazardVisualState(this.mesh, this.state, 1);
+      this.mesh.updateMatrixWorld(true);
+    }
+
+    const activeProgress =
+      this.state === HAZARD_STATES.ACTIVE && this.config.activeDuration > 0
+        ? Math.min(1, this.timer / this.config.activeDuration)
+        : this.state === HAZARD_STATES.DISABLED || this.isPermanentlyCollapsed
+          ? 1
+          : 0;
+
+    const cell = this.maze
+      ? worldToGrid(pose.worldCx, pose.worldCz, this.maze)
+      : null;
+    const colRow = cell ? cell.row : this.row;
+    const colCol = cell ? cell.col : this.col;
+
+    for (let i = 0; i < this._colliderEntries.length; i += 1) {
+      const entry = this._colliderEntries[i];
+      if (entry.phase === 'aftermath' || entry.phase === 'cleared') {
+        entry.cx = pose.worldCx;
+        entry.cz = pose.worldCz;
+        entry.halfW = pose.halfW;
+        entry.halfD = pose.halfD;
+        entry.yaw = pose.wallYaw;
+        entry.row = colRow;
+        entry.col = colCol;
+        entry.allowCorridorBlock = !isWallFlushCleared || pose.corridorClearance < 2.8;
+      }
+      entry.enabled = this._shouldColliderBeEnabled(entry, activeProgress);
+    }
+
+    this._colliderVersion += 1;
+    return pose;
+  }
+
+  setPipesHighlighted(highlighted = false) {
+    if (this.isDisposed || this.type !== HAZARD_TYPES.FALLING_PIPES_FIXTURES) {
+      return false;
+    }
+    const next = Boolean(highlighted);
+    if (this.isPipesHighlighted === next) return next;
+    this.isPipesHighlighted = next;
+
+    const meshes = this.getPipesInteractiveMeshes();
+    for (let i = 0; i < meshes.length; i += 1) {
+      const m = meshes[i];
+      if (!m || !m.isMesh) continue;
+      const baseMat = m.userData?.baseMaterial || m.material;
+      if (!baseMat) continue;
+      if (!next) {
+        m.material = baseMat;
+      } else {
+        let hiMat = this._pipesHighlightMatMap.get(baseMat);
+        if (!hiMat && typeof baseMat.clone === 'function') {
+          hiMat = baseMat.clone();
+          if (hiMat.emissive && typeof hiMat.emissive.setHex === 'function') {
+            hiMat.emissive.setHex(0x5588cc);
+            hiMat.emissiveIntensity = 0.4;
+          } else if (hiMat.color && typeof hiMat.color.offsetHSL === 'function') {
+            hiMat.color.offsetHSL(0, 0.05, 0.12);
+          }
+          this._pipesHighlightMatMap.set(baseMat, hiMat);
+        }
+        if (hiMat) {
+          m.material = hiMat;
+        }
+      }
+    }
+    return next;
+  }
+
+  _initCeilingRubblePieces() {
+    this._rubblePieces = [];
+    this._rubblePieceById.clear();
+    this._smallRubbleFragments = [];
+    const data = this.mesh?.userData;
+    const meshes = data?.ceilingDebrisMeshes;
+    const configs = data?.ceilingDebrisConfigs;
+    if (!Array.isArray(meshes) || !Array.isArray(configs)) return;
+
+    const baseX = this.cellWorldPos ? this.cellWorldPos.x : this.worldPos?.x || 0;
+    const baseZ = this.cellWorldPos ? this.cellWorldPos.z : this.worldPos?.z || 0;
+    const patchX = Number(this.localPatchOffset?.x) || 0;
+    const patchZ = Number(this.localPatchOffset?.z) || 0;
+    const originX = baseX + patchX;
+    const originZ = baseZ + patchZ;
+    const yaw = Number.isFinite(this.collapseYaw) ? this.collapseYaw : 0;
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+
+    for (let i = 0; i < meshes.length; i += 1) {
+      const mesh = meshes[i];
+      const cfg = configs[i];
+      if (!mesh || !cfg) continue;
+      const pieceId = `${this.id}:rubble-${i}`;
+      if (mesh.userData) {
+        mesh.userData.hazardId = this.id;
+        mesh.userData.pieceId = pieceId;
+        mesh.userData.manualState = 'fallen';
+      }
+
+      const wx = originX + cfg.restX * cosY + cfg.restZ * sinY;
+      const wz = originZ - cfg.restX * sinY + cfg.restZ * cosY;
+      const wy = cfg.restY;
+      const worldYaw = yaw + cfg.restRotY;
+      const cell = this.maze ? worldToGrid(wx, wz, this.maze) : null;
+      const pieceRow = cell ? cell.row : this.row;
+      const pieceCol = cell ? cell.col : this.col;
+
+      const entry = {
+        pieceId,
+        colliderId: pieceId,
+        hazardId: this.id,
+        pieceIndex: i,
+        mesh,
+        cfg,
+        isLargeRubble: Boolean(cfg.isLargeRubble),
+        isSmallFragment: Boolean(cfg.isSmallFragment),
+        state: 'fallen',
+        restWorldPos: { x: wx, y: wy, z: wz },
+        restWorldYaw: worldYaw,
+        restRow: pieceRow,
+        restCol: pieceCol,
+        worldPos: { x: wx, y: wy, z: wz },
+        worldYaw,
+        row: pieceRow,
+        col: pieceCol,
+        halfW: cfg.halfX,
+        halfD: cfg.halfZ,
+        halfY: cfg.halfY,
+      };
+
+      if (entry.isLargeRubble) {
+        this._rubblePieces.push(entry);
+        this._rubblePieceById.set(pieceId, entry);
+      } else {
+        this._smallRubbleFragments.push(entry);
+      }
+    }
+  }
+
+  isCollapsedForRubbleHandling() {
+    return Boolean(
+      this.type === HAZARD_TYPES.CEILING_COLLAPSE &&
+        !this.isDisposed &&
+        !this.isAftermathCleared &&
+        (this.isPermanentlyCollapsed || this.state === HAZARD_STATES.DISABLED)
+    );
+  }
+
+  getRubblePieces() {
+    return this._rubblePieces;
+  }
+
+  getRubblePiece(pieceId) {
+    if (!pieceId) return null;
+    return this._rubblePieceById.get(pieceId) || null;
+  }
+
+  setRubblePieceState(pieceId, nextState, worldTransform = null) {
+    if (this.isDisposed || this.type !== HAZARD_TYPES.CEILING_COLLAPSE) return false;
+    const piece = this._rubblePieceById.get(pieceId);
+    if (!piece) return false;
+
+    const prevState = piece.state;
+    piece.state = nextState;
+    if (piece.mesh?.userData) {
+      piece.mesh.userData.manualState = nextState;
+    }
+
+    if (worldTransform) {
+      if (Number.isFinite(worldTransform.x)) piece.worldPos.x = worldTransform.x;
+      if (Number.isFinite(worldTransform.y)) piece.worldPos.y = worldTransform.y;
+      if (Number.isFinite(worldTransform.z)) piece.worldPos.z = worldTransform.z;
+      if (Number.isFinite(worldTransform.yaw)) piece.worldYaw = worldTransform.yaw;
+      if (this.maze) {
+        const cell = worldToGrid(piece.worldPos.x, piece.worldPos.z, this.maze);
+        if (cell) {
+          piece.row = cell.row;
+          piece.col = cell.col;
+        }
+      }
+    }
+
+    if (nextState === 'carried' && prevState !== 'carried' && this._smallRubbleFragments.length > 0) {
+      const refX = piece.worldPos.x;
+      const refZ = piece.worldPos.z;
+      let sweptAny = false;
+      for (let i = 0; i < this._smallRubbleFragments.length; i += 1) {
+        const frag = this._smallRubbleFragments[i];
+        if (!frag || frag.state === 'swept') continue;
+        const dist = Math.hypot(frag.restWorldPos.x - refX, frag.restWorldPos.z - refZ);
+        if (dist <= 1.35) {
+          frag.state = 'swept';
+          if (frag.mesh?.userData) {
+            frag.mesh.userData.manualState = 'swept';
+          }
+          frag.mesh.position.set(frag.cfg.clearedX, frag.cfg.clearedY, frag.cfg.clearedZ);
+          frag.mesh.rotation.set(0.04, frag.cfg.restRotY + 0.6, -0.04);
+          frag.mesh.scale.set(frag.cfg.sx * 0.82, frag.cfg.sy * 0.56, frag.cfg.sz * 0.82);
+          sweptAny = true;
+        }
+      }
+      if (sweptAny && this.mesh) {
+        this.mesh.updateMatrixWorld(true);
+      }
+    }
+
+    const activeProgress =
+      this.state === HAZARD_STATES.ACTIVE && this.config.activeDuration > 0
+        ? Math.min(1, this.timer / this.config.activeDuration)
+        : this.state === HAZARD_STATES.DISABLED || this.isPermanentlyCollapsed
+          ? 1
+          : 0;
+
+    for (let i = 0; i < this._colliderEntries.length; i += 1) {
+      const entry = this._colliderEntries[i];
+      if (entry.pieceId !== pieceId) continue;
+      entry.cx = piece.worldPos.x;
+      entry.cz = piece.worldPos.z;
+      entry.yaw = piece.worldYaw;
+      entry.row = piece.row;
+      entry.col = piece.col;
+      entry.enabled = this._shouldColliderBeEnabled(entry, activeProgress);
+      break;
+    }
+
+    this._colliderVersion += 1;
+    return true;
+  }
+
+  _buildDefaultInteractionHandler() {
+    if (this.type === HAZARD_TYPES.CEILING_COLLAPSE) {
+      return null;
+    }
+    if (this.type === HAZARD_TYPES.ROTTEN_FURNITURE_COLLAPSE) {
+      return null;
+    }
+    if (this.type === HAZARD_TYPES.FALLING_PIPES_FIXTURES) {
+      return {
+        range: 2.25,
+        canInteract: (agent, ctx) => {
+          const collapsed =
+            agent.state === HAZARD_STATES.DISABLED || agent.isPermanentlyCollapsed;
+          if (!collapsed || agent.isAftermathCleared) {
+            return false;
+          }
+          const engine = ctx?.engine || agent.engine || null;
+          if (
+            engine?.isHidingBlockingHazardInteraction?.() ||
+            engine?.hidingSpotManager?.isPlayerHiding?.()
+          ) {
+            return false;
+          }
+          if (!ctx?.playerWorldPos || agent.pipesHandlingState !== 'idle') {
+            return false;
+          }
+          return true;
+        },
+        getPrompt: () => ({
+          action: 'clear_pipe',
+          label: 'Move Fallen Pipe',
+          shortLabel: 'Move',
+        }),
+        onInteract: (agent, ctx) => {
+          const engine = ctx?.engine || agent.engine || null;
+          if (
+            !ctx?.instant &&
+            (engine?.isHidingBlockingHazardInteraction?.() ||
+              engine?.hidingSpotManager?.isPlayerHiding?.())
+          ) {
+            return {
+              handled: false,
+              action: null,
+              reason: 'hiding',
+              clearAftermath: false,
+              emitSoundRange: 0,
+            };
+          }
+          return {
+            handled: true,
+            action: 'clear_pipe',
+            clearAftermath: true,
+            emitSoundRange: 4.5,
+          };
+        },
+      };
+    }
+    if (this.type === HAZARD_TYPES.STEAM_PIPE_BURST) {
+      const shouldUseValveShutoff = (agent, playerPos) => {
+        if (!playerPos || !agent?.valveWorldPos || !agent?.originWorldPos) {
+          return false;
+        }
+        const dValve = Math.hypot(
+          playerPos.x - agent.valveWorldPos.x,
+          playerPos.z - agent.valveWorldPos.z
+        );
+        const dRupture = Math.hypot(
+          playerPos.x - agent.originWorldPos.x,
+          playerPos.z - agent.originWorldPos.z
+        );
+        return dValve < dRupture * 0.9;
+      };
+
+      return {
+        range: 2.35,
+        canInteract: (agent, ctx) => {
+          if (agent.state !== HAZARD_STATES.ACTIVE || agent.isAftermathCleared) {
+            return false;
+          }
+          const engine = agent.engine || ctx?.engine;
+          if (
+            engine?.isHidingBlockingHazardInteraction?.() ||
+            engine?.hidingSpotManager?.isPlayerHiding?.()
+          ) {
+            return false;
+          }
+          if (engine?.steamRepairController?.isRepairing?.()) {
+            return false;
+          }
+          return true;
+        },
+        getPrompt: (agent, ctx) => {
+          const engine = agent.engine || ctx?.engine;
+          const playerPos = ctx?.playerWorldPos || engine?._playerWorldPos;
+          if (shouldUseValveShutoff(agent, playerPos)) {
+            return {
+              action: 'seal_steam_pipe',
+              label: 'Seal Steam Pipe',
+              shortLabel: 'Seal',
+            };
+          }
+          return {
+            action: 'seal_steam_pipe',
+            label: 'Apply Repair Tape',
+            shortLabel: 'Repair',
+          };
+        },
+        onInteract: (agent, ctx) => {
+          if (ctx?.instant) {
+            if (agent.mesh?.userData) {
+              agent.mesh.userData.repairCompletedByTape = false;
+            }
+            return {
+              handled: true,
+              action: 'seal_steam_pipe',
+              disableHazard: true,
+              clearAftermath: true,
+              emitSoundRange: 4.0,
+            };
+          }
+          const engine = agent.engine || ctx?.engine;
+          if (
+            engine?.isHidingBlockingHazardInteraction?.() ||
+            engine?.hidingSpotManager?.isPlayerHiding?.()
+          ) {
+            return {
+              handled: false,
+              action: 'seal_steam_pipe',
+              reason: 'hiding',
+              disableHazard: false,
+              clearAftermath: false,
+              emitSoundRange: 0,
+            };
+          }
+          const playerPos = ctx?.playerWorldPos || engine?._playerWorldPos;
+          if (shouldUseValveShutoff(agent, playerPos)) {
+            if (agent.mesh?.userData) {
+              agent.mesh.userData.repairCompletedByTape = false;
+            }
+            return {
+              handled: true,
+              action: 'seal_steam_pipe',
+              disableHazard: true,
+              clearAftermath: true,
+              emitSoundRange: 4.0,
+            };
+          }
+          if (engine?.steamRepairController) {
+            const startRes = engine.steamRepairController.tryStartRepair(agent);
+            if (startRes.handled) {
+              return {
+                handled: true,
+                action: 'seal_steam_pipe',
+                isRepairing: true,
+                disableHazard: false,
+                clearAftermath: false,
+                emitSoundRange: 0,
+              };
+            }
+            return {
+              handled: false,
+              action: 'seal_steam_pipe',
+              reason: startRes.reason || 'repair_rejected',
+              disableHazard: false,
+              clearAftermath: false,
+              emitSoundRange: 0,
+            };
+          }
+          if (agent.mesh?.userData) {
+            agent.mesh.userData.repairCompletedByTape = false;
+          }
+          return {
+            handled: true,
+            action: 'seal_steam_pipe',
+            disableHazard: true,
+            clearAftermath: true,
+            emitSoundRange: 4.0,
+          };
+        },
+      };
+    }
+    if (this.type === HAZARD_TYPES.EXPOSED_ELECTRICAL_WIRING) {
+      return {
+        range: 3.05,
+        canInteract: (agent, ctx) => {
+          if (agent.state !== HAZARD_STATES.ACTIVE || agent.isAftermathCleared) {
+            return false;
+          }
+          const engine = agent.engine || ctx?.engine;
+          if (engine?.electricalWiringController) {
+            return engine.electricalWiringController.canStartNeutralize(agent, {
+              playerWorldPos: ctx?.playerWorldPos || engine._playerWorldPos,
+            });
+          }
+          return true;
+        },
+        getPrompt: () => ({
+          action: 'insulate_wiring',
+          label: 'Insulate Exposed Wiring',
+          shortLabel: 'Insulate',
+        }),
+        onInteract: (agent, ctx) => {
+          if (ctx?.instant) {
+            return {
+              handled: true,
+              action: 'insulate_wiring',
+              disableHazard: true,
+              clearAftermath: true,
+              emitSoundRange: 4.0,
+            };
+          }
+          const engine = agent.engine || ctx?.engine;
+          if (engine?.electricalWiringController) {
+            const startRes = engine.electricalWiringController.tryStartNeutralize(agent);
+            if (startRes.handled) {
+              return {
+                handled: true,
+                action: 'insulate_wiring',
+                isNeutralizing: true,
+                disableHazard: false,
+                clearAftermath: false,
+                emitSoundRange: 0,
+              };
+            }
+            return {
+              handled: false,
+              action: 'insulate_wiring',
+              reason: startRes.reason || 'neutralize_rejected',
+              disableHazard: false,
+              clearAftermath: false,
+              emitSoundRange: 0,
+            };
+          }
+          return {
+            handled: true,
+            action: 'insulate_wiring',
+            disableHazard: true,
+            clearAftermath: true,
+            emitSoundRange: 4.0,
+          };
+        },
+      };
+    }
+    return null;
   }
 
   getSuspendedMachineryPoseAtProgress(clearProgress = this.machineryClearProgress) {
@@ -1464,6 +2578,23 @@ export class HazardAgent {
 
   _buildDefaultColliderTemplates() {
     if (this.type === HAZARD_TYPES.CEILING_COLLAPSE) {
+      if (Array.isArray(this._rubblePieces) && this._rubblePieces.length > 0) {
+        return this._rubblePieces.map((piece) => ({
+          id: piece.colliderId,
+          pieceId: piece.pieceId,
+          phase: 'rubble_piece',
+          activateProgress: 0.46,
+          kind: 'obb',
+          cx: piece.worldPos.x,
+          cz: piece.worldPos.z,
+          halfW: piece.halfW,
+          halfD: piece.halfD,
+          yaw: piece.worldYaw,
+          row: piece.row,
+          col: piece.col,
+          allowCorridorBlock: true,
+        }));
+      }
       const baseX = this.cellWorldPos ? this.cellWorldPos.x : this.worldPos?.x || 0;
       const baseZ = this.cellWorldPos ? this.cellWorldPos.z : this.worldPos?.z || 0;
       const patchX = Number(this.localPatchOffset?.x) || 0;
@@ -1707,6 +2838,21 @@ export class HazardAgent {
 
   _shouldColliderBeEnabled(entry, activeProgress = 0) {
     if (this.isDisposed) return false;
+    if (entry.phase === 'rubble_piece') {
+      if (this.isAftermathCleared) return false;
+      const piece = entry.pieceId ? this._rubblePieceById.get(entry.pieceId) : null;
+      if (!piece) return false;
+      if (piece.state === 'carried' || piece.state === 'placing') {
+        return false;
+      }
+      if (this.isPermanentlyCollapsed || this.state === HAZARD_STATES.DISABLED) {
+        return true;
+      }
+      if (this.state === HAZARD_STATES.ACTIVE) {
+        return activeProgress >= entry.activateProgress;
+      }
+      return false;
+    }
     if (entry.phase === 'always') {
       return !this.isAftermathCleared;
     }
@@ -1987,9 +3133,13 @@ export class HazardAgent {
       this.lastMovementEffect = null;
       this._syncColliderStates(1);
       this._syncMeshMetadata(1);
+      updateHazardVisualState(this.mesh, HAZARD_STATES.DISABLED, 1);
+      this._visualSyncedState = HAZARD_STATES.DISABLED;
     }
     if (handled && raw?.clearAftermath) {
       this.clearAftermath();
+      updateHazardVisualState(this.mesh, this.state, 1);
+      this._visualSyncedState = this.state;
     }
     return {
       handled,
@@ -2711,6 +3861,7 @@ export class HazardAgent {
     this._applyInitialTimerPhase();
     this._lastObservedPlayerPos = null;
     this._lastProximityEvaluation = null;
+    this._visualSyncedState = null;
     this.repairProgress = 0;
     this.breakerLeverProgress = 0;
     this.grateSecureProgress = 0;
@@ -2718,9 +3869,41 @@ export class HazardAgent {
     this.waterTankClearProgress = 0;
     this.machineryClearProgress = 0;
     this.ductClearProgress = 0;
+    this.furnitureDispLocalX = 0;
+    this.furnitureDispLocalZ = 0;
+    this.setFurnitureHighlighted(false);
+    this.pipesDispLocalX = 0;
+    this.pipesDispLocalZ = 0;
     this.pipesHandlingState = 'idle';
+    this.priorPipesHandlingState = 'idle';
+    this.carriedWorldPos = null;
+    this.carriedYaw = 0;
+    this.placedWorldPos = null;
+    this.placedYaw = 0;
+    this.setPipesHighlighted(false);
+    const pipeGroup = this._getPipeGroup();
+    if (pipeGroup?.userData) {
+      delete pipeGroup.userData.manualState;
+    }
+    if (this.mesh?.userData) {
+      this.mesh.userData.furnitureDispLocalX = 0;
+      this.mesh.userData.furnitureDispLocalZ = 0;
+      this.mesh.userData.pipesDispLocalX = 0;
+      this.mesh.userData.pipesDispLocalZ = 0;
+      this.mesh.userData.repairProgress = 0;
+      this.mesh.userData.repairCompletedByTape = false;
+      this.mesh.userData.breakerLeverProgress = 0;
+    }
+    if (this.type === HAZARD_TYPES.STEAM_PIPE_BURST) {
+      this.setRepairProgress(0);
+    } else if (this.type === HAZARD_TYPES.EXPOSED_ELECTRICAL_WIRING) {
+      this.setBreakerLeverProgress(0);
+    } else if (this.type === HAZARD_TYPES.CEILING_COLLAPSE && this.mesh) {
+      this._initCeilingRubblePieces();
+    }
 
     if (
+      this.type === HAZARD_TYPES.CEILING_COLLAPSE ||
       this.type === HAZARD_TYPES.ROTTEN_FURNITURE_COLLAPSE ||
       this.type === HAZARD_TYPES.FALLING_PIPES_FIXTURES ||
       this.type === HAZARD_TYPES.FALLING_SUSPENDED_MACHINERY ||
@@ -2733,6 +3916,8 @@ export class HazardAgent {
     }
     this._syncColliderStates(0);
     this._syncMeshMetadata(0);
+    updateHazardVisualState(this.mesh, HAZARD_STATES.DORMANT, 0);
+    this._visualSyncedState = HAZARD_STATES.DORMANT;
   }
 
   update(delta = 0, playerContext = null) {
@@ -3222,6 +4407,8 @@ export class HazardAgent {
           this.lastMovementEffect = null;
           this._syncColliderStates(1);
           this._syncMeshMetadata(1);
+          updateHazardVisualState(this.mesh, HAZARD_STATES.DISABLED, 1);
+          this._visualSyncedState = HAZARD_STATES.DISABLED;
           return hit;
         }
       }
@@ -3252,6 +4439,27 @@ export class HazardAgent {
     }
 
     this._syncMeshMetadata(progress);
+
+    let skipDistantDormantVisual = false;
+    if (
+      this.state === HAZARD_STATES.DORMANT &&
+      this._visualSyncedState === HAZARD_STATES.DORMANT &&
+      playerWorldPos
+    ) {
+      const refPos = this.dangerWorldPos || this.worldPos || this.cellWorldPos;
+      if (refPos) {
+        const vdx = playerWorldPos.x - refPos.x;
+        const vdz = playerWorldPos.z - refPos.z;
+        if (vdx * vdx + vdz * vdz > 38 * 38) {
+          skipDistantDormantVisual = true;
+        }
+      }
+    }
+    if (!skipDistantDormantVisual) {
+      updateHazardVisualState(this.mesh, this.state, progress);
+      this._visualSyncedState = this.state;
+    }
+
     return hit;
   }
 
@@ -3262,6 +4470,28 @@ export class HazardAgent {
     this._colliderEntries = [];
     this._customColliderSpecs = null;
     this._interactionHandler = null;
+    if (this._furnitureHighlightMatMap) {
+      this.setFurnitureHighlighted(false);
+      for (const hiMat of this._furnitureHighlightMatMap.values()) {
+        hiMat?.dispose?.();
+      }
+      this._furnitureHighlightMatMap.clear();
+      this._furnitureHighlightMatMap = null;
+    }
+    if (this._pipesHighlightMatMap) {
+      this.setPipesHighlighted(false);
+      for (const hiMat of this._pipesHighlightMatMap.values()) {
+        hiMat?.dispose?.();
+      }
+      this._pipesHighlightMatMap.clear();
+      this._pipesHighlightMatMap = null;
+    }
+    this._rubblePieces = [];
+    this._rubblePieceById?.clear?.();
+    this._smallRubbleFragments = [];
+    this.placedWorldPos = null;
+    this.carriedWorldPos = null;
+    this.engine = null;
     if (this.mesh) {
       if (this._ownsMesh) {
         disposeHazardMesh(this.mesh);

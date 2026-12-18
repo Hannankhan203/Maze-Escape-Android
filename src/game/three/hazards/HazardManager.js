@@ -124,6 +124,7 @@ export class HazardManager {
     this.nearbyInteractable = null;
     this.placementReport = null;
     this.isDisposed = false;
+    this.engine = resolvedOpts.engine || null;
     this._syncedCollisionIndex = null;
     this._syncedHazardVersions = new Map();
     this._registeredIdsByHazard = new Map();
@@ -143,6 +144,15 @@ export class HazardManager {
 
   setScene(scene) {
     this.scene = scene || null;
+  }
+
+  attachEngine(engine) {
+    if (this.isDisposed) return false;
+    this.engine = engine || null;
+    for (const hazard of this.hazards.values()) {
+      hazard.attachEngine?.(this.engine);
+    }
+    return true;
   }
 
   attachVisualGroup(hazardsGroup) {
@@ -243,6 +253,7 @@ export class HazardManager {
       buildMesh: shouldBuildMesh,
       particlesEnabled: options?.particlesEnabled,
       reducedMotion: options?.reducedMotion,
+      engine: options?.engine || this.engine,
     });
 
     if (this.hazards.has(agent.id)) {
@@ -381,6 +392,7 @@ export class HazardManager {
         buildMesh: !matchedMesh && shouldBuildFallbackMeshes,
         particlesEnabled: options?.particlesEnabled,
         reducedMotion: options?.reducedMotion,
+        engine: options?.engine || this.engine,
       });
 
       const mesh = agent.getMesh();
@@ -404,6 +416,10 @@ export class HazardManager {
     if (targetIndex) {
       this.syncCollidersToIndex(targetIndex, this.maze);
     }
+  }
+
+  reset(collisionIndex = null) {
+    this.resetHazardStates(collisionIndex);
   }
 
   /**
@@ -708,6 +724,7 @@ export class HazardManager {
     if (this.isDisposed) return false;
     this.isDisposed = true;
     this.clear();
+    this.engine = null;
     this.hazardsGroup = null;
     this.scene = null;
     this.maze = null;

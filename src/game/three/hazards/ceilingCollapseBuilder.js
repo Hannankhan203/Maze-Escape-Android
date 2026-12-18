@@ -275,27 +275,130 @@ export function buildCeilingCollapseMesh(root, hazardData = {}, context = {}) {
     () => new THREE.BoxGeometry(0.95, 0.09, 0.14)
   );
   const slabSpecs = [
-    { nx: -0.58, nz: -0.18, y: soffitY - 0.12, endY: 0.1, endZ: -0.16, rx: 0.08, ry: 0.18, rz: -0.12, geo: slabGeoA, mat: spallMat, key: 'ceilingSpall' },
-    { nx: 0.56, nz: 0.16, y: soffitY - 0.12, endY: 0.1, endZ: 0.14, rx: -0.1, ry: -0.22, rz: 0.14, geo: slabGeoA, mat: spallMat, key: 'ceilingSpall' },
-    { nx: 0.02, nz: -0.04, y: soffitY - 0.1, endY: 0.16, endZ: -0.02, rx: 0.12, ry: 0.08, rz: 0.06, geo: slabGeoB, mat: soffitMat, key: 'ceilingSoffit' },
-    { nx: -0.34, nz: 0.42, y: soffitY - 0.14, endY: 0.08, endZ: 0.4, rx: 0.06, ry: -0.3, rz: -0.08, geo: chunkGeo, mat: spallMat, key: 'ceilingSpall' },
-    { nx: 0.38, nz: -0.4, y: soffitY - 0.14, endY: 0.08, endZ: -0.38, rx: -0.08, ry: 0.32, rz: 0.1, geo: chunkGeo, mat: spallMat, key: 'ceilingSpall' },
-    { nx: 0.08, nz: 0.12, y: soffitY - 0.16, endY: 0.22, endZ: 0.12, rx: 0.18, ry: -0.16, rz: -0.18, geo: beamGeo, mat: woodMat, key: 'env:weatheredTimber' },
-    { nx: -0.12, nz: -0.32, y: soffitY - 0.14, endY: 0.14, endZ: -0.3, rx: -0.14, ry: 0.48, rz: 0.22, geo: rebarGeo, mat: rustMat, key: 'env:rustyMetal' },
+    { nx: -0.58, nz: -0.18, y: soffitY - 0.12, endY: 0.1, endZ: -0.16, rx: 0.08, ry: 0.18, rz: -0.12, halfX: 0.28, halfY: 0.1, halfZ: 0.22, isLarge: true, castShadow: true, detachDelay: 0.02, v0Down: 1.2, gravity: 13.5, tBounce: 0.22, vBounce: 1.15, maxSag: 0.06, geo: slabGeoA, mat: spallMat, key: 'ceilingSpall' },
+    { nx: 0.56, nz: 0.16, y: soffitY - 0.12, endY: 0.1, endZ: 0.14, rx: -0.1, ry: -0.22, rz: 0.14, halfX: 0.28, halfY: 0.1, halfZ: 0.22, isLarge: true, castShadow: true, detachDelay: 0.06, v0Down: 1.1, gravity: 13.5, tBounce: 0.2, vBounce: 1.05, maxSag: 0.055, geo: slabGeoA, mat: spallMat, key: 'ceilingSpall' },
+    { nx: 0.02, nz: -0.04, y: soffitY - 0.1, endY: 0.16, endZ: -0.02, rx: 0.12, ry: 0.08, rz: 0.06, halfX: 0.23, halfY: 0.08, halfZ: 0.19, isLarge: true, castShadow: true, detachDelay: 0.0, v0Down: 1.35, gravity: 14.0, tBounce: 0.24, vBounce: 1.2, maxSag: 0.075, geo: slabGeoB, mat: soffitMat, key: 'ceilingSoffit' },
+    { nx: -0.34, nz: 0.42, y: soffitY - 0.14, endY: 0.08, endZ: 0.4, rx: 0.06, ry: -0.3, rz: -0.08, halfX: 0.12, halfY: 0.065, halfZ: 0.105, isLarge: false, castShadow: false, detachDelay: 0.08, v0Down: 0.9, gravity: 13.0, tBounce: 0.18, vBounce: 0.95, maxSag: 0.045, geo: chunkGeo, mat: spallMat, key: 'ceilingSpall' },
+    { nx: 0.38, nz: -0.4, y: soffitY - 0.14, endY: 0.08, endZ: -0.38, rx: -0.08, ry: 0.32, rz: 0.1, halfX: 0.12, halfY: 0.065, halfZ: 0.105, isLarge: false, castShadow: false, detachDelay: 0.1, v0Down: 0.85, gravity: 13.0, tBounce: 0.18, vBounce: 0.9, maxSag: 0.045, geo: chunkGeo, mat: spallMat, key: 'ceilingSpall' },
+    { nx: 0.08, nz: 0.12, y: soffitY - 0.16, endY: 0.22, endZ: 0.12, rx: 0.18, ry: -0.16, rz: -0.18, halfX: 0.475, halfY: 0.045, halfZ: 0.07, isLarge: true, castShadow: true, detachDelay: 0.04, v0Down: 1.15, gravity: 13.5, tBounce: 0.22, vBounce: 1.1, maxSag: 0.06, geo: beamGeo, mat: woodMat, key: 'env:weatheredTimber' },
+    { nx: -0.12, nz: -0.32, y: soffitY - 0.14, endY: 0.14, endZ: -0.3, rx: -0.14, ry: 0.48, rz: 0.22, halfX: 0.06, halfY: 0.18 * rebarScaleLen, halfZ: 0.06, isLarge: false, castShadow: false, detachDelay: 0.12, v0Down: 0.8, gravity: 12.8, tBounce: 0.16, vBounce: 0.8, maxSag: 0.04, sy: rebarScaleLen, geo: rebarGeo, mat: rustMat, key: 'env:rustyMetal' },
   ];
   const rubbleSlabs = [];
+  const ceilingDebrisMeshes = [];
+  const ceilingDebrisConfigs = [];
   for (let i = 0; i < slabSpecs.length; i += 1) {
     const s = slabSpecs[i];
     const m = setSharedKey(new THREE.Mesh(s.geo, s.mat), s.key);
     const sx = clampLocalX(s.nx * rubbleHalfW * 0.72, 0.24);
     const sz = clampLocalZ(rubbleCenterLocalZ + s.nz * rubbleHalfD * 0.72, 0.22);
-    m.position.set(sx, s.endY, sz);
+    const restZ = clampLocalZ(rubbleCenterLocalZ + s.endZ * rubbleHalfD * 0.72, 0.22);
+    const clearedX =
+      sx >= 0
+        ? Math.min(rubbleHalfW - 0.2, sx + 0.72)
+        : Math.max(-rubbleHalfW + 0.2, sx - 0.72);
+    const clearedZ = clampLocalZ(
+      restZ + (i % 2 === 0 ? -0.42 : 0.42),
+      0.18
+    );
+    const syScale = Number.isFinite(s.sy) ? s.sy : 1;
+    const sagY = s.y - s.maxSag;
+    const fallDrop = Math.max(0.4, sagY - s.endY);
+    const disc = s.v0Down * s.v0Down + 2 * s.gravity * fallDrop;
+    const tImpact = Math.max(0.18, (-s.v0Down + Math.sqrt(disc)) / s.gravity);
+
+    m.position.set(sx, s.endY, restZ);
     m.rotation.set(s.rx, s.ry, s.rz);
-    m.castShadow = true;
+    if (syScale !== 1) {
+      m.scale.set(1, syScale, 1);
+    }
+    m.castShadow = Boolean(s.castShadow);
     m.receiveShadow = true;
+    m.userData = {
+      ...(m.userData || {}),
+      baseMaterial: s.mat,
+      manualState: 'fallen',
+      isRubblePiece: true,
+      isLargeRubble: Boolean(s.isLarge),
+      isSmallFragment: !s.isLarge,
+      baseRotation: { x: s.rx, y: s.ry, z: s.rz },
+    };
     ceilingRubbleGroup.add(m);
     rubbleSlabs.push({ mesh: m, startX: sx, startY: s.y, startZ: sz, endY: s.endY });
+    ceilingDebrisMeshes.push(m);
+    ceilingDebrisConfigs.push({
+      startX: sx,
+      startY: s.y,
+      startZ: sz,
+      sagY,
+      startRotY: s.ry * 0.4,
+      impactX: (sx + sx) * 0.5,
+      impactZ: (sz + restZ) * 0.5,
+      restX: sx,
+      restY: s.endY,
+      restZ,
+      clearedX,
+      clearedY: Math.max(0.04, s.endY * 0.56),
+      clearedZ,
+      restRotX: s.rx,
+      restRotY: s.ry,
+      restRotZ: s.rz,
+      sx: 1,
+      sy: syScale,
+      sz: 1,
+      dormantSy: syScale * 0.05,
+      halfX: s.halfX,
+      halfY: s.halfY,
+      halfZ: s.halfZ,
+      detachDelay: s.detachDelay,
+      v0Down: s.v0Down,
+      gravity: s.gravity,
+      tImpact,
+      tBounce: s.tBounce,
+      vBounce: s.vBounce,
+      spinX: (i % 2 === 0 ? 1 : -1) * 1.4,
+      spinY: (i % 2 === 0 ? -1 : 1) * 0.9,
+      spinZ: (i % 3 === 0 ? 1 : -1) * 1.1,
+      maxSag: s.maxSag,
+      castShadowEnabled: Boolean(s.castShadow),
+      isLargeRubble: Boolean(s.isLarge),
+      isSmallFragment: !s.isLarge,
+    });
   }
+
+  // 3b. Pre-allocated warning grit / pebbles (gated on particlesEnabled && !reducedMotion)
+  const ceilingWarnPebbleGroup = new THREE.Group();
+  ceilingWarnPebbleGroup.name = 'hazard-ceiling-warn-pebbles';
+  ceilingWarnPebbleGroup.visible = false;
+  ceilingWarnPebbleGroup.userData = {
+    hazardParticleBuffer: true,
+    particlesEnabled: Boolean(particlesEnabled),
+    reducedMotion: Boolean(reducedMotion),
+  };
+  const pebbleGeo = getPooledHazardGeometry(
+    'ceiling_collapse:warn_pebble',
+    () => new THREE.BoxGeometry(0.045, 0.032, 0.045)
+  );
+  const ceilingWarnPebbles = [];
+  const ceilingWarnPebbleConfigs = [];
+  for (let i = 0; i < 6; i += 1) {
+    const pb = setSharedKey(new THREE.Mesh(pebbleGeo, spallMat), 'ceilingSpall');
+    const px = clampLocalX(((i % 3) - 1) * rubbleHalfW * 0.48, 0.1);
+    const pz = clampLocalZ(rubbleCenterLocalZ + (i < 3 ? -0.22 : 0.22) * rubbleHalfD, 0.1);
+    pb.position.set(px, soffitY - 0.08, pz);
+    ceilingWarnPebbleGroup.add(pb);
+    ceilingWarnPebbles.push(pb);
+    ceilingWarnPebbleConfigs.push({
+      x: px,
+      z: pz,
+      startY: soffitY - 0.08,
+      minY: 0.025,
+      driftX: ((i % 2 === 0 ? 1 : -1) * 0.08),
+      driftZ: ((i % 3) - 1) * 0.06,
+      phaseOffset: i / 6,
+      spin: 3.5 + (i % 3) * 1.4,
+    });
+  }
+  ceilingPatchGroup.add(ceilingWarnPebbleGroup);
 
   // 4. Pre-allocated bounded dust burst spheres (hidden & gated on particlesEnabled && !reducedMotion)
   const ceilingDustGroup = new THREE.Group();
@@ -311,22 +414,35 @@ export function buildCeilingCollapseMesh(root, hazardData = {}, context = {}) {
     () => new THREE.DodecahedronGeometry(0.32, 0)
   );
   const dustMeshes = [];
+  const ceilingDustConfigs = [];
   for (let i = 0; i < 6; i += 1) {
     const puff = new THREE.Mesh(dustGeo, ceilingDustMat);
     const ang = (i / 6) * Math.PI * 2;
-    puff.position.set(
-      Math.cos(ang) * 0.36,
-      0.22 + (i % 2) * 0.14,
-      rubbleCenterLocalZ + Math.sin(ang) * 0.32
-    );
+    const warnX = Math.cos(ang) * 0.36;
+    const warnZ = rubbleCenterLocalZ + Math.sin(ang) * 0.32;
+    const spreadX = clampLocalX(Math.cos(ang) * rubbleHalfW * 0.85, 0.25);
+    const spreadZ = clampLocalZ(rubbleCenterLocalZ + Math.sin(ang) * rubbleHalfD * 0.8, 0.25);
+    puff.position.set(warnX, 0.22 + (i % 2) * 0.14, warnZ);
     ceilingDustGroup.add(puff);
     dustMeshes.push(puff);
+    ceilingDustConfigs.push({
+      warnX,
+      warnZ,
+      spreadX,
+      spreadZ,
+      impactHeight: 0.18 + (i % 2) * 0.1,
+      baseScale: 0.72 + (i % 3) * 0.16,
+      phase: i / 6,
+    });
   }
   ceilingPatchGroup.add(ceilingDustGroup);
 
   root.userData = {
     hazardType: HAZARD_TYPES.CEILING_COLLAPSE,
     qualityPreset,
+    particlesEnabled: Boolean(particlesEnabled),
+    reducedMotion: Boolean(reducedMotion),
+    activeDuration: 1.2,
     ceilingPatchGroup,
     ceilingOverheadGroup,
     ceilingSoffitRimMesh,
@@ -335,9 +451,17 @@ export function buildCeilingCollapseMesh(root, hazardData = {}, context = {}) {
     ceilingCrackConfigs,
     ceilingCavityGroup,
     ceilingRubbleGroup,
+    rubbleGroup: ceilingRubbleGroup,
     rubbleSlabs,
+    ceilingDebrisMeshes,
+    ceilingDebrisConfigs,
+    ceilingWarnPebbleGroup,
+    ceilingWarnPebbles,
+    ceilingWarnPebbleConfigs,
     ceilingDustGroup,
     dustMeshes,
+    ceilingDustMeshes: dustMeshes,
+    ceilingDustConfigs,
     ceilingDustMat,
     soffitY,
     collapseYaw,

@@ -19,6 +19,40 @@ export const PLAYER_ANIM_STATES = Object.freeze({
   SPRINT: 'sprint',
 });
 
+export const RUBBLE_ANIM_MODES = Object.freeze({
+  NONE: 'none',
+  PICKUP: 'pickup',
+  CARRY: 'carry',
+  PLACE: 'place',
+});
+
+export const FURNITURE_ANIM_MODES = Object.freeze({
+  NONE: 'none',
+  GRIP: 'grip',
+  PUSH_DRAG: 'push_drag',
+  RELEASE: 'release',
+});
+
+export const PIPES_ANIM_MODES = Object.freeze({
+  NONE: 'none',
+  PICKUP: 'pickup',
+  CARRY: 'carry',
+  PLACE: 'place',
+  PUSH_DRAG: 'push_drag',
+  GRIP: 'pickup',
+  RELEASE: 'place',
+});
+
+export const STEAM_REPAIR_ANIM_MODES = Object.freeze({
+  NONE: 'none',
+  REPAIR: 'repair',
+});
+
+export const ELECTRICAL_WIRING_ANIM_MODES = Object.freeze({
+  NONE: 'none',
+  NEUTRALIZE: 'neutralize',
+});
+
 export const METAL_CUPBOARD_ANIM_MODES = {
   NONE: 'none',
   ENTER_OPEN: 'enter_open',

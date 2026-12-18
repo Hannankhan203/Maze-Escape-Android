@@ -166,17 +166,32 @@ export function buildFallingPipesMesh(root, hazardData = {}, context = {}) {
     () => new THREE.DodecahedronGeometry(0.24, 0)
   );
   const dustMeshes = [];
+  const pipeDustConfigs = [];
   for (let i = 0; i < 4; i += 1) {
     const puff = new THREE.Mesh(dustGeo, pipeDustMat);
-    puff.position.set(lateralOffset + (i - 1.5) * 0.45, 0.16, overheadZ);
+    const px = lateralOffset + (i - 1.5) * 0.45;
+    puff.position.set(px, 0.16, overheadZ);
     pipesDustGroup.add(puff);
     dustMeshes.push(puff);
+    pipeDustConfigs.push({
+      warnX: px,
+      warnY: pipeRestY - 0.04,
+      warnZ: overheadZ,
+      impX: px,
+      impZ: 0,
+      maxScale: 0.95 + (i % 2) * 0.25,
+    });
   }
   mountGroup.add(pipesDustGroup);
 
   const pipesInteractiveMeshes = [];
   pipesBundleGroup.traverse((child) => {
     if (child?.isMesh) {
+      child.userData = {
+        ...(child.userData || {}),
+        baseMaterial: child.material,
+        isFallingPipePiece: true,
+      };
       pipesInteractiveMeshes.push(child);
     }
   });
@@ -184,15 +199,30 @@ export function buildFallingPipesMesh(root, hazardData = {}, context = {}) {
   root.userData = {
     hazardType: HAZARD_TYPES.FALLING_PIPES_FIXTURES,
     qualityPreset,
+    particlesEnabled: Boolean(particlesEnabled),
+    reducedMotion: Boolean(reducedMotion),
     mountType,
     pipeYaw,
     pipeRestY,
     overheadZ,
+    impactZ: 0,
+    clearedX: -1.7,
+    clearedZ: 0,
+    baseX: lateralOffset,
+    spanHalfW: 1.08,
+    pipeRadius: 0.16,
+    restMinY: 0.165,
+    highlightPipesMat: bundle.highlightPipes,
     mountGroup,
     pipesBundleGroup,
+    pipeGroup: pipesBundleGroup,
     pipesInteractiveMeshes,
+    pipeInteractiveMeshes: pipesInteractiveMeshes,
     pipesDustGroup,
+    pipeDustGroup: pipesDustGroup,
     dustMeshes,
+    pipeDustMeshes: dustMeshes,
+    pipeDustConfigs,
     pipeDustMat,
   };
 
@@ -400,6 +430,25 @@ export function buildSteamPipeBurstMesh(root, hazardData = {}, context = {}) {
     bolt.position.set(0, Math.cos(ang) * 0.082, Math.sin(ang) * 0.082);
     ruptureFlangeGroup.add(bolt);
   }
+  // Pooled emergency repair tape wrap sleeve + bands around the rupture union flange
+  const repairPatchGroup = new THREE.Group();
+  repairPatchGroup.name = 'hazard-steam-repair-patch';
+  repairPatchGroup.visible = false;
+  const tapeBandGeo = getPooledHazardGeometry(
+    'steam_pipe:repair_tape_band',
+    () => new THREE.CylinderGeometry(0.112, 0.112, 0.028, 12)
+  );
+  const tapeWrapBandMeshes = [];
+  for (let i = 0; i < 6; i += 1) {
+    const band = setSharedKey(new THREE.Mesh(tapeBandGeo, insulMat), 'steamInsul');
+    band.rotation.z = Math.PI * 0.5;
+    band.position.x = -0.075 + i * 0.03;
+    band.visible = false;
+    repairPatchGroup.add(band);
+    tapeWrapBandMeshes.push(band);
+  }
+  ruptureFlangeGroup.add(repairPatchGroup);
+
   pipeGroup.add(ruptureFlangeGroup);
   steamMountGroup.add(pipeGroup);
 
@@ -417,11 +466,21 @@ export function buildSteamPipeBurstMesh(root, hazardData = {}, context = {}) {
     () => new THREE.BoxGeometry(0.022, 0.042, 0.022)
   );
   const condensationDrops = [];
+  const condensationConfigs = [];
   for (let i = 0; i < 5; i += 1) {
     const drop = new THREE.Mesh(dropGeo, condensationMat);
-    drop.position.set(0.11 + i * 0.015, pipeMainY - 0.12 - i * 0.12, lineZ + 0.09);
+    const dx = 0.11 + i * 0.015;
+    const dz = lineZ + 0.09;
+    drop.position.set(dx, pipeMainY - 0.12 - i * 0.12, dz);
     condensationGroup.add(drop);
     condensationDrops.push(drop);
+    condensationConfigs.push({
+      x: dx,
+      z: dz,
+      speed: 1.4 + (i % 3) * 0.35,
+      phase: i / 5,
+      dropDist: 1.15,
+    });
   }
   steamMountGroup.add(condensationGroup);
 
@@ -438,31 +497,62 @@ export function buildSteamPipeBurstMesh(root, hazardData = {}, context = {}) {
     () => new THREE.SphereGeometry(0.45, 10, 10)
   );
   const plumeLobeMeshes = [];
+  const plumeLobeConfigs = [];
   for (let i = 0; i < 8; i += 1) {
     const lobe = new THREE.Mesh(cloudGeo, steamMat);
-    lobe.position.set(0.14, pipeMainY, lineZ + 0.25 + i * 0.22);
-    lobe.scale.set(0.4, 0.4, 0.4);
+    const startX = 0.14;
+    const startY = pipeMainY;
+    const startZ = lineZ + 0.18 + i * 0.05;
+    const steadyX = 0.12 + ((i % 3) - 1) * 0.24;
+    const steadyY = pipeMainY - 0.08 + ((i % 2 === 0 ? 1 : -1) * 0.16);
+    const steadyZ = lineZ + 0.45 + i * 0.26;
+    lobe.position.set(startX, startY, startZ);
+    lobe.scale.set(0.32, 0.32, 0.32);
     steamPlumeGroup.add(lobe);
     plumeLobeMeshes.push(lobe);
+    plumeLobeConfigs.push({
+      startX,
+      startY,
+      startZ,
+      startScale: 0.32,
+      steadyX,
+      steadyY,
+      steadyZ,
+      steadyScaleX: 0.72 + (i % 3) * 0.18,
+      steadyScaleY: 0.68 + (i % 2) * 0.18,
+      steadyScaleZ: 0.76 + (i % 4) * 0.14,
+    });
   }
   steamMountGroup.add(steamPlumeGroup);
 
   root.userData = {
     hazardType: HAZARD_TYPES.STEAM_PIPE_BURST,
     qualityPreset,
+    particlesEnabled: Boolean(particlesEnabled),
+    reducedMotion: Boolean(reducedMotion),
     mountType,
     steamYaw,
     pipeMainY,
     lineZ,
     steamMountGroup,
     pipeGroup,
+    steamGroup: pipeGroup,
     valveWheelGroup,
+    valveWheelMesh: valveWheelGroup,
     gaugeGroup,
     ruptureFlangeGroup,
+    leftUnionPlate: leftPlate,
+    rightUnionPlate: rightPlate,
+    gasketRing: gasket,
+    repairPatchGroup,
+    tapeWrapBandMeshes,
     condensationGroup,
     condensationDrops,
+    condensationConfigs,
     steamPlumeGroup,
+    steamCloud: steamPlumeGroup,
     plumeLobeMeshes,
+    plumeLobeConfigs,
     steamMat,
     condensationMat,
   };
@@ -610,6 +700,37 @@ export function buildExposedElectricalMesh(root, hazardData = {}, context = {}) 
     () => new THREE.CylinderGeometry(0.026, 0.026, 0.045, 8)
   );
 
+  const tipMat = createHazardInstanceMaterial(
+    {
+      color: HAZARD_PALETTE.copperWire,
+      roughness: 0.35,
+      metalness: 0.82,
+      emissive: 0x000000,
+      emissiveIntensity: 0,
+    },
+    { qualityPreset, materialKey: 'electricalTip' }
+  );
+  const glowMat = createHazardInstanceMaterial(
+    {
+      color: HAZARD_PALETTE.sparkYellow,
+      emissive: HAZARD_PALETTE.sparkYellow,
+      emissiveIntensity: 0.9,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    },
+    { qualityPreset, materialKey: 'electricalGlow' }
+  );
+
+  // Protective insulation caps / shroud shown after breaker shutoff & wire safe insulation
+  const insulationGroup = new THREE.Group();
+  insulationGroup.name = 'hazard-electrical-insulation';
+  insulationGroup.visible = false;
+  const insulCapGeo = getPooledHazardGeometry(
+    'electrical:insulation_cap',
+    () => new THREE.CylinderGeometry(0.024, 0.024, 0.11, 8)
+  );
+
   for (let i = 0; i < cableCurves.length; i += 1) {
     const pts = cableCurves[i];
     const tubeGeo = getPooledHazardGeometry(
@@ -627,10 +748,15 @@ export function buildExposedElectricalMesh(root, hazardData = {}, context = {}) 
     cuff.position.copy(endPt);
     cablesGroup.add(cuff);
 
-    const tip = setSharedKey(new THREE.Mesh(tipGeo, copperMat), 'copperWire');
+    const tip = new THREE.Mesh(tipGeo, tipMat);
     tip.position.set(endPt.x, endPt.y - 0.045, endPt.z + (isCeiling ? 0.03 : 0));
     cablesGroup.add(tip);
+
+    const cap = setSharedKey(new THREE.Mesh(insulCapGeo, cableBlackMat), 'env:cableBlack');
+    cap.position.set(endPt.x, endPt.y - 0.045, endPt.z + (isCeiling ? 0.03 : 0));
+    insulationGroup.add(cap);
   }
+  cablesGroup.add(insulationGroup);
   junctionGroup.add(cablesGroup);
   electricalMountGroup.add(junctionGroup);
 
@@ -665,6 +791,17 @@ export function buildExposedElectricalMesh(root, hazardData = {}, context = {}) 
   breakerLeverGroup.add(leverMesh);
   breakerGroup.add(breakerLeverGroup);
   electricalMountGroup.add(breakerGroup);
+
+  // Pre-allocated subtle emissive glow halo (zero PointLight)
+  const glowGeo = getPooledHazardGeometry(
+    'electrical:glow_halo',
+    () => new THREE.SphereGeometry(0.28, 8, 8)
+  );
+  const glowMesh = new THREE.Mesh(glowGeo, glowMat);
+  glowMesh.name = 'hazard-electrical-glow-halo';
+  glowMesh.position.set(jx, isCeiling ? 2.15 : 0.72, isCeiling ? 0 : -1.05);
+  glowMesh.visible = false;
+  electricalMountGroup.add(glowMesh);
 
   // Pre-allocated bounded arc & spark buffers (hidden in dormant, zero PointLight)
   const arcGroup = new THREE.Group();
@@ -701,29 +838,56 @@ export function buildExposedElectricalMesh(root, hazardData = {}, context = {}) 
     () => new THREE.BoxGeometry(0.024, 0.024, 0.024)
   );
   const sparkMeshes = [];
+  const sparkConfigs = [];
   for (let i = 0; i < 6; i += 1) {
     const sp = new THREE.Mesh(sparkGeo, sparkMat);
-    sp.position.set(jx + (i - 2.5) * 0.1, 0.48 + (i % 3) * 0.14, isCeiling ? 0 : -1.1);
+    const ox = jx + (i - 2.5) * 0.1;
+    const oy = 0.48 + (i % 3) * 0.14;
+    const oz = isCeiling ? 0 : -1.1;
+    sp.position.set(ox, oy, oz);
     sparkGroup.add(sp);
     sparkMeshes.push(sp);
+    sparkConfigs.push({
+      originX: ox,
+      originY: oy,
+      originZ: oz,
+      dx: ((i % 2 === 0 ? 1 : -1) * (0.16 + (i % 3) * 0.08)),
+      dy: 0.24 + (i % 3) * 0.08,
+      dz: isCeiling ? ((i % 2 === 0 ? 1 : -1) * 0.14) : (0.18 + (i % 2) * 0.1),
+      speed: 2.2 + (i % 3) * 0.45,
+      activeSpeed: 2.8 + (i % 3) * 0.5,
+      phase: i / 6,
+    });
   }
   electricalMountGroup.add(sparkGroup);
 
   root.userData = {
     hazardType: HAZARD_TYPES.EXPOSED_ELECTRICAL_WIRING,
     qualityPreset,
+    particlesEnabled: Boolean(particlesEnabled),
+    reducedMotion: Boolean(reducedMotion),
     mountType,
     wallYaw,
+    cableRestY: 0,
     electricalMountGroup,
     junctionGroup,
     doorMesh,
+    junctionDoorGroup: doorMesh,
     cablesGroup,
+    cableGroup: cablesGroup,
+    insulationGroup,
     breakerGroup,
     breakerLeverGroup,
+    breakerHandleGroup: breakerLeverGroup,
+    glowMesh,
+    glowMat,
+    tipMat,
     arcGroup,
     arcMeshes,
+    arcBolts: arcMeshes,
     sparkGroup,
     sparkMeshes,
+    sparkConfigs,
     arcMat,
     sparkMat,
     ceilingDangerMinLocalX: ELECTRICAL_WIRING_CONSTANTS.ceilingDangerMinLocalX,

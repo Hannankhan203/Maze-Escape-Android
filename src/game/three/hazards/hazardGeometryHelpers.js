@@ -179,7 +179,40 @@ export function createFracturedConcreteGeometry(w, h, d, seed = 1) {
  * Computes the world-space minimum grounded center Y for an oriented mesh box
  * with local bounds `(min/max)` rotated by `(rx, ry, rz)` above `floorY`.
  */
-export function computeMinGroundedCenterY(geometry, rx = 0, ry = 0, rz = 0, floorY = 0) {
+export function computeMinGroundedCenterY(
+  geometryOrHalfX,
+  rxOrHalfY = 0,
+  ryOrHalfZ = 0,
+  rzOrRx = 0,
+  floorYOrRy = 0,
+  rzArg = 0,
+  floorYArg = 0
+) {
+  if (typeof geometryOrHalfX === 'number') {
+    const halfX = geometryOrHalfX;
+    const halfY = Number(rxOrHalfY) || 0;
+    const halfZ = Number(ryOrHalfZ) || 0;
+    const rx = Number(rzOrRx) || 0;
+    const ry = Number(floorYOrRy) || 0;
+    const rz = Number(rzArg) || 0;
+    const floorY = Number(floorYArg) || 0;
+    const sinX = Math.sin(rx);
+    const cosX = Math.cos(rx);
+    const sinY = Math.sin(ry);
+    const cosY = Math.cos(ry);
+    const sinZ = Math.sin(rz);
+    const cosZ = Math.cos(rz);
+    const r21 = Math.abs(cosX * sinZ + sinX * sinY * cosZ);
+    const r22 = Math.abs(cosX * cosZ - sinX * sinY * sinZ);
+    const r23 = Math.abs(-sinX * cosY);
+    return floorY + halfX * r21 + halfY * r22 + halfZ * r23 + 0.004;
+  }
+
+  const geometry = geometryOrHalfX;
+  const rx = Number(rxOrHalfY) || 0;
+  const ry = Number(ryOrHalfZ) || 0;
+  const rz = Number(rzOrRx) || 0;
+  const floorY = Number(floorYOrRy) || 0;
   if (!geometry) return floorY;
   if (!geometry.boundingBox) geometry.computeBoundingBox();
   const bb = geometry.boundingBox;
@@ -233,94 +266,240 @@ export function evalFurnitureShelfPoint(
   pivotX,
   pivotY,
   pivotZ,
-  rx
+  rx,
+  roll = 0,
+  out = null
 ) {
-  const c = Math.cos(rx);
-  const s = Math.sin(rx);
-  return {
-    x: pivotX + localX,
-    y: pivotY + localY * c - localZ * s,
-    z: pivotZ + localY * s + localZ * c,
-  };
+  const cosP = Math.cos(rx);
+  const sinP = Math.sin(rx);
+  const cosR = Math.cos(roll);
+  const sinR = Math.sin(roll);
+  const x1 = localX * cosR - localY * sinR;
+  const y1 = localX * sinR + localY * cosR;
+  const z1 = localZ;
+  const target = out || { x: 0, y: 0, z: 0 };
+  target.x = pivotX + x1;
+  target.y = pivotY + y1 * cosP - z1 * sinP;
+  target.z = pivotZ + y1 * sinP + z1 * cosP;
+  return target;
 }
 
 export const ROTTEN_FURNITURE_HANDLING_LIMITS = Object.freeze({
-  minXOffset: -0.34,
-  maxXOffset: 0.34,
-  minZOffset: -0.42,
-  maxZOffset: 0.42,
+  minDispZ: -3.16,
+  maxDispZ: 0.22,
+  wallSlideThresholdZ: -0.64,
+  clearedThresholdDispZ: -2.95,
 });
 
 export function computeRottenFurniturePose(
-  {
-    pivotX = 0.46,
-    spanHalfW = 0.46,
-    rackHeight = 1.88,
-    rackDepth = 0.46,
-    fallenPivotZ = -0.34,
-    clearedPivotZ = -1.28,
-  } = {},
+  params = {},
   dispLocalX = 0,
   dispLocalZ = 0
 ) {
-  const clampedDispX = Math.max(
-    ROTTEN_FURNITURE_HANDLING_LIMITS.minXOffset,
-    Math.min(ROTTEN_FURNITURE_HANDLING_LIMITS.maxXOffset, Number(dispLocalX) || 0)
-  );
+  const pivotX = Number.isFinite(params.pivotX) ? params.pivotX : 0;
+  const spanHalfW = Number.isFinite(params.spanHalfW) ? params.spanHalfW : 1.78;
+  const rackHeight = Number.isFinite(params.rackHeight) ? params.rackHeight : 2.94;
+  const rackDepth = Number.isFinite(params.rackDepth) ? params.rackDepth : 0.46;
+  const fallenPivotZ = Number.isFinite(params.fallenPivotZ) ? params.fallenPivotZ : -1.26;
+  const clearedPivotZ = Number.isFinite(params.clearedPivotZ) ? params.clearedPivotZ : -1.52;
+  const collapsedPitch = Number.isFinite(params.collapsedPitch)
+    ? params.collapsedPitch
+    : Math.PI * 0.5;
+  const fallenYaw = Number.isFinite(params.fallenYaw) ? params.fallenYaw : 0.014;
+  const clearedPitch = Number.isFinite(params.clearedPitch) ? params.clearedPitch : 0.016;
+  const clearedYaw = Number.isFinite(params.clearedYaw) ? params.clearedYaw : -0.006;
+  const clearedRoll = Number.isFinite(params.clearedRoll) ? params.clearedRoll : -0.005;
+
   const clampedDispZ = Math.max(
-    ROTTEN_FURNITURE_HANDLING_LIMITS.minZOffset,
-    Math.min(ROTTEN_FURNITURE_HANDLING_LIMITS.maxZOffset, Number(dispLocalZ) || 0)
+    ROTTEN_FURNITURE_HANDLING_LIMITS.minDispZ,
+    Math.min(ROTTEN_FURNITURE_HANDLING_LIMITS.maxDispZ, Number(dispLocalZ) || 0)
   );
-  const finalX = pivotX + clampedDispX;
-  const finalZ = clearedPivotZ + clampedDispZ;
-  const rx = -Math.PI * 0.5 + 0.04;
+  const clampedDispX = Number.isFinite(dispLocalX) ? dispLocalX : 0;
+  const curPivotX = pivotX + clampedDispX;
+
+  let compactionT = 0;
+  let pitch = collapsedPitch;
+  let yaw = fallenYaw;
+  let roll = 0;
+  let curPivotZ = fallenPivotZ + clampedDispZ;
+
+  if (clampedDispZ < ROTTEN_FURNITURE_HANDLING_LIMITS.wallSlideThresholdZ) {
+    const wallSpan =
+      ROTTEN_FURNITURE_HANDLING_LIMITS.wallSlideThresholdZ -
+      ROTTEN_FURNITURE_HANDLING_LIMITS.minDispZ;
+    compactionT = Math.max(
+      0,
+      Math.min(
+        1,
+        (ROTTEN_FURNITURE_HANDLING_LIMITS.wallSlideThresholdZ - clampedDispZ) / wallSpan
+      )
+    );
+    const sinCleared = Math.sin(clearedPitch);
+    const sinPitch = Math.max(
+      sinCleared,
+      Math.min(1, 1 - compactionT * (1 - sinCleared))
+    );
+    pitch = Math.asin(sinPitch);
+    const cosPitch = Math.cos(pitch);
+    curPivotZ = -1.9 + (clearedPivotZ - -1.9) * cosPitch;
+    yaw = fallenYaw + (clearedYaw - fallenYaw) * compactionT;
+    roll = clearedRoll * compactionT;
+  }
+
+  const sinP = Math.sin(pitch);
+  const cosP = Math.cos(pitch);
+  const curPivotY =
+    spanHalfW *
+      (Math.abs(Math.sin(roll)) * Math.abs(cosP) +
+        Math.abs(Math.sin(yaw)) * Math.abs(sinP)) +
+    0.005 * Math.sin(Math.max(0, Math.min(Math.PI * 0.5, pitch)));
+
+  const minLocalZ = Math.max(-1.98, curPivotZ - rackDepth * cosP);
+  const maxLocalZ = Math.min(1.94, curPivotZ + rackHeight * sinP);
+  const centerLocalZ = 0.5 * (minLocalZ + maxLocalZ);
+  const halfD = Math.max(0.25, 0.5 * (maxLocalZ - minLocalZ));
+  const centerLocalX = curPivotX;
+  const halfW = spanHalfW;
+  const minLocalX = centerLocalX - halfW;
+  const maxLocalX = centerLocalX + halfW;
+  const pushProgress = Math.max(
+    0,
+    Math.min(1, -clampedDispZ / -ROTTEN_FURNITURE_HANDLING_LIMITS.minDispZ)
+  );
+  const gripHeightY = Math.max(0.46, Math.min(1.06, 0.46 + 0.56 * compactionT));
+  const corridorClearance = 2.0 - maxLocalZ;
+  const maxY = curPivotY + rackHeight * cosP + rackDepth * sinP;
+
   return {
-    pivotX: finalX,
-    pivotY: rackDepth * 0.5 + 0.04,
-    pivotZ: finalZ,
-    rx,
+    dispLocalX: clampedDispX,
+    dispLocalZ: clampedDispZ,
+    curPivotX,
+    curPivotY,
+    curPivotZ,
+    pivotX: curPivotX,
+    pivotY: curPivotY,
+    pivotZ: curPivotZ,
+    rx: pitch,
+    pitch,
+    yaw,
+    roll,
+    compactionT,
+    pushProgress,
+    minLocalX,
+    maxLocalX,
+    minLocalZ,
+    maxLocalZ,
+    centerLocalX,
+    centerLocalZ,
+    halfW,
+    halfD,
     spanHalfW,
     rackHeight,
     rackDepth,
     fallenPivotZ,
     clearedPivotZ,
-    dispLocalX: clampedDispX,
-    dispLocalZ: clampedDispZ,
+    gripHeightY,
+    corridorClearance,
+    maxY,
   };
 }
 
 export const FALLING_PIPES_HANDLING_LIMITS = Object.freeze({
-  minXOffset: -0.42,
-  maxXOffset: 0.42,
-  minZOffset: -0.52,
-  maxZOffset: 0.52,
+  minDispX: -1.7,
+  maxDispX: 0.0,
+  minDispZ: -1.65,
+  maxDispZ: 0.0,
+  wallSlideThresholdX: -1.2,
 });
 
 export function computeFallingPipesPose(
-  {
-    restX = 0,
-    restZ = -0.18,
-    fallenY = 0.14,
-  } = {},
+  params = {},
   dispLocalX = 0,
   dispLocalZ = 0
 ) {
+  const spanHalfW = Number.isFinite(params.spanHalfW) ? params.spanHalfW : 1.08;
+  const pipeRadius = Number.isFinite(params.pipeRadius) ? params.pipeRadius : 0.16;
+  const restMinY = Number.isFinite(params.restMinY) ? params.restMinY : 0.16;
+  const baseImpactZ = Number.isFinite(params.impactZ) ? params.impactZ : 0.0;
+  const baseX = Number.isFinite(params.baseX) ? params.baseX : 0.0;
+
   const clampedDispX = Math.max(
-    FALLING_PIPES_HANDLING_LIMITS.minXOffset,
-    Math.min(FALLING_PIPES_HANDLING_LIMITS.maxXOffset, Number(dispLocalX) || 0)
+    FALLING_PIPES_HANDLING_LIMITS.minDispX,
+    Math.min(FALLING_PIPES_HANDLING_LIMITS.maxDispX, Number(dispLocalX) || 0)
   );
   const clampedDispZ = Math.max(
-    FALLING_PIPES_HANDLING_LIMITS.minZOffset,
-    Math.min(FALLING_PIPES_HANDLING_LIMITS.maxZOffset, Number(dispLocalZ) || 0)
+    FALLING_PIPES_HANDLING_LIMITS.minDispZ,
+    Math.min(FALLING_PIPES_HANDLING_LIMITS.maxDispZ, Number(dispLocalZ) || 0)
   );
+
+  const curX = baseX + clampedDispX;
+  const curZ = baseImpactZ + clampedDispZ;
+
+  let compactionT = 0;
+  let yaw = 0;
+  const pitch = 0;
+  const roll = 0;
+
+  if (clampedDispX < FALLING_PIPES_HANDLING_LIMITS.wallSlideThresholdX) {
+    const xSpan =
+      FALLING_PIPES_HANDLING_LIMITS.wallSlideThresholdX -
+      FALLING_PIPES_HANDLING_LIMITS.minDispX;
+    compactionT = Math.max(
+      0,
+      Math.min(
+        1,
+        (FALLING_PIPES_HANDLING_LIMITS.wallSlideThresholdX - clampedDispX) / xSpan
+      )
+    );
+    yaw = (Math.PI * 0.5) * compactionT;
+  }
+
+  const minLocalX = -spanHalfW + curX;
+  const maxLocalX = spanHalfW + curX;
+  const minLocalZ = curZ - pipeRadius;
+  const maxLocalZ = curZ + pipeRadius;
+  const centerLocalX = curX;
+  const centerLocalZ = curZ;
+  const halfW = spanHalfW;
+  const halfD = pipeRadius;
+  const gripHeightY = Math.max(0.35, Math.min(0.95, restMinY + 0.25 * compactionT));
+  const corridorClearance = 2.0 - maxLocalZ;
+  const pushProgress = Math.max(
+    0,
+    Math.min(1, -clampedDispZ / -FALLING_PIPES_HANDLING_LIMITS.minDispZ)
+  );
+
   return {
-    x: restX + clampedDispX,
-    y: fallenY,
-    z: restZ + clampedDispZ,
-    rx: 0.14,
-    ry: 0.08,
-    rz: 0.06,
     dispLocalX: clampedDispX,
     dispLocalZ: clampedDispZ,
+    curPivotX: curX,
+    curPivotY: restMinY,
+    curPivotZ: curZ,
+    x: curX,
+    y: restMinY,
+    z: curZ,
+    rx: pitch,
+    ry: yaw,
+    rz: roll,
+    pitch,
+    yaw,
+    roll,
+    compactionT,
+    pushProgress,
+    minLocalX,
+    maxLocalX,
+    minLocalZ,
+    maxLocalZ,
+    centerLocalX,
+    centerLocalZ,
+    halfW,
+    halfD,
+    gripHeightY,
+    corridorClearance,
+    maxY: restMinY + pipeRadius * 2,
+    baseX,
+    baseZ: baseImpactZ,
+    cosYaw: Math.cos(params.pipeYaw || 0),
+    sinYaw: Math.sin(params.pipeYaw || 0),
   };
 }
