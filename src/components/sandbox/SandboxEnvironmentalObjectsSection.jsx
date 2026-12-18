@@ -869,8 +869,8 @@ export default function SandboxEnvironmentalObjectsSection({
                         ) : item.id ===
                           ENVIRONMENTAL_OBJECT_TYPES.HAZARD_DECOYS ? (
                           <Text style={styles.dependencyHintText}>
-                            Non-lethal visual props only (dynamic hazards are
-                            unsupported on Android)
+                            Non-lethal visual props only (configure active dynamic
+                            hazards in the Hazards tab)
                           </Text>
                         ) : null}
                       </View>

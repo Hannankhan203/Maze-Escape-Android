@@ -599,7 +599,7 @@ export function buildSandboxGenerationValidationReport({
       failed: 0,
       selectedCount: 0,
       excludedCount: 0,
-      supportedOnAndroid: false,
+      supportedOnAndroid: hazardsReport?.supportedOnAndroid !== false,
     },
     collectibles: {
       requested: 0,
@@ -712,8 +712,7 @@ export function buildSandboxGenerationValidationReport({
         continue;
       }
 
-      // Dynamic lethal hazards are not supported in the Android runtime yet.
-      if (catId === 'hazards' && hazardsReport?.supportedOnAndroid !== true) {
+      if (catId === 'hazards' && hazardsReport?.supportedOnAndroid === false) {
         excludedEntities.push({
           categoryId: catId,
           itemId,

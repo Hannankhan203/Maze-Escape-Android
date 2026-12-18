@@ -133,12 +133,6 @@ export const UNSUPPORTED_PLAYER_INTERACTION_FEATURES = Object.freeze([
     reason:
       'Web Sandbox HUD exposes an extra visibility override on MazeSceneEngine; Android NativeSceneSession does not yet provide a brightness override.',
   }),
-  Object.freeze({
-    id: 'hazard_repair',
-    label: 'Interactive Hazard Repairs',
-    reason:
-      'Facility hazards are not yet implemented in the Android runtime (ANDROID_SANDBOX_CAPABILITIES.categories.hazards.supported = false).',
-  }),
 ]);
 
 function formatPerspectiveLabel(cameraMode, thirdPersonMode) {

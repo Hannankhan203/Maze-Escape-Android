@@ -52,10 +52,9 @@ export const PLACEMENT_MODES = Object.freeze({
 export const ANDROID_SANDBOX_CAPABILITIES = Object.freeze({
   categories: Object.freeze({
     [SANDBOX_CATEGORY_IDS.HAZARDS]: Object.freeze({
-      supported: false,
-      runtimeImplemented: false,
-      reason:
-        'Dynamic facility hazards are not yet implemented in the Android runtime.',
+      supported: true,
+      runtimeImplemented: true,
+      reason: null,
     }),
     [SANDBOX_CATEGORY_IDS.COLLECTIBLES]: Object.freeze({
       supported: true,
@@ -302,7 +301,7 @@ function buildHazardItems() {
     description: HAZARD_LABELS[type]?.description || '',
     defaultEnabled: true,
     sourceKey: type,
-    supportedOnAndroid: false,
+    supportedOnAndroid: true,
   }));
 }
 
@@ -439,9 +438,9 @@ export const SANDBOX_CATEGORIES = Object.freeze([
     id: SANDBOX_CATEGORY_IDS.HAZARDS,
     label: 'Hazards',
     shortLabel: 'Hazards',
-    supportedOnAndroid: false,
+    supportedOnAndroid: true,
     description:
-      'Configure which of the 10 facility hazard types can be included in the test level (Android runtime capability pending).',
+      'Configure which of the 10 facility hazard types can be included in the test level.',
     items: SANDBOX_ITEMS_BY_CATEGORY[SANDBOX_CATEGORY_IDS.HAZARDS],
   }),
   Object.freeze({

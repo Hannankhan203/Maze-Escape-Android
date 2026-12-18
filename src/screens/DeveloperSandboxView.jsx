@@ -13,11 +13,11 @@ import SubPageShell from '../components/common/SubPageShell';
 import SandboxCollectiblesConfigSection from '../components/sandbox/SandboxCollectiblesConfigSection';
 import SandboxEnemyConfigSection from '../components/sandbox/SandboxEnemyConfigSection';
 import SandboxEnvironmentalObjectsSection from '../components/sandbox/SandboxEnvironmentalObjectsSection';
+import SandboxHazardsConfigSection from '../components/sandbox/SandboxHazardsConfigSection';
 import SandboxHidingSpotTestingSection from '../components/sandbox/SandboxHidingSpotTestingSection';
 import SandboxPlayerInteractionSection from '../components/sandbox/SandboxPlayerInteractionSection';
 import { useKeyboardMetrics } from '../hooks/useKeyboardMetrics';
 import {
-  ANDROID_SANDBOX_CAPABILITIES,
   SANDBOX_CATEGORIES,
   SANDBOX_CATEGORY_IDS,
   SANDBOX_GLOBAL_LIMITS,
@@ -25,6 +25,7 @@ import {
   applySandboxPreset,
   createDefaultSandboxConfig,
   getSandboxConfigSummary,
+  isSandboxCategorySupportedOnAndroid,
   resetSandboxConfig,
   setSandboxAllowFallback,
   setSandboxSeed,
@@ -84,23 +85,14 @@ const SANDBOX_TABS = Object.freeze([
   Object.freeze({
     id: SANDBOX_CATEGORY_IDS.HAZARDS,
     label: 'Hazards',
-    shortLabel: 'Hazards (N/A)',
-    supported: false,
+    shortLabel: 'Hazards',
+    supported: isSandboxCategorySupportedOnAndroid(
+      SANDBOX_CATEGORY_IDS.HAZARDS
+    ),
   }),
 ]);
 
 const VALID_TAB_ID_SET = new Set(SANDBOX_TABS.map((tab) => tab.id));
-
-const HAZARDS_CATEGORY_META = SANDBOX_CATEGORIES.find(
-  (category) => category.id === SANDBOX_CATEGORY_IDS.HAZARDS
-);
-
-const HAZARDS_CAPABILITY =
-  ANDROID_SANDBOX_CAPABILITIES?.categories?.[SANDBOX_CATEGORY_IDS.HAZARDS] || {
-    supported: false,
-    runtimeImplemented: false,
-    reason: 'Dynamic facility hazards are not yet implemented in the Android runtime.',
-  };
 
 function resolveInitialTab(candidate) {
   return VALID_TAB_ID_SET.has(candidate)
@@ -111,13 +103,13 @@ function resolveInitialTab(candidate) {
 /**
  * Full-Screen Developer Sandbox Configurator for THE ABYSS (Android).
  *
- * Unifies all P01–P08 Sandbox capabilities into the Start Screen SubPageShell
+ * Unifies all P01–P09 Sandbox capabilities into the Start Screen SubPageShell
  * navigation architecture:
  *  - Deterministic seed control + Randomize / Auto modes
  *  - 11 Testing Presets (with replacement confirmation for custom edits)
  *  - Category views for Enemies, Hiding Spots (including isolated launch),
  *    Collectibles, Environmental Objects & Interactive Elements, Player & Controls
- *    (read-only mirror + Settings deep-link), and accurate Hazards unsupported notice
+ *    (read-only mirror + Settings deep-link), and Facility Hazards
  *  - Reset Configuration confirmation + Start / Launch Sandbox session handoff
  */
 export default function DeveloperSandboxView({
@@ -263,17 +255,7 @@ export default function DeveloperSandboxView({
       setPendingPreset(null);
       setIsPresetsModalOpen(false);
       const result = applySandboxPreset(normalizedConfig, preset.id);
-      const extraNotices = [];
-      if (
-        preset.id === 'hazard_stress_test' ||
-        preset.id === 'minimal_hazards' ||
-        preset.id === 'single_entity_test'
-      ) {
-        extraNotices.push(
-          'Note: Dynamic hazards are preserved in schema v1 but inactive on the Android runtime.'
-        );
-      }
-      commitConfigResult(result, extraNotices);
+      commitConfigResult(result);
     },
     [normalizedConfig, commitConfigResult]
   );
@@ -801,67 +783,13 @@ export default function DeveloperSandboxView({
             ) : null}
 
             {activeTab === SANDBOX_CATEGORY_IDS.HAZARDS ? (
-              <View
-                style={styles.hazardsContainer}
-                testID="sandbox-hazards-unsupported-panel"
-              >
-                <View style={[styles.callout, styles.calloutWarning]}>
-                  <Text style={styles.calloutWarningTitle}>
-                    Dynamic Facility Hazards — Not Available on Android
-                  </Text>
-                  <Text style={styles.calloutWarningText}>
-                    {HAZARDS_CAPABILITY.reason} Hazard entries are retained in
-                    Schema v1 for Web JSON import/export compatibility, and no
-                    lethal hazards spawn in the Android 3D engine.
-                  </Text>
-                  <Text style={styles.calloutWarningText}>
-                    To inspect non-lethal floor grates, wiring, ducts, and pipe
-                    fixtures visually, configure Safe Hazard Decoy Fixtures in
-                    the Environment tab.
-                  </Text>
-                  <View style={styles.hazardsActionRow}>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onPress={() =>
-                        setActiveTab(SANDBOX_CATEGORY_IDS.ENVIRONMENTAL_OBJECTS)
-                      }
-                      testID="sandbox-hazards-goto-env-btn"
-                    >
-                      Open Environment Decoys
-                    </Button>
-                  </View>
-                </View>
-
-                <View style={styles.hazardsCatalogCard}>
-                  <Text style={styles.hazardsCatalogTitle}>
-                    Schema v1 Hazard Catalog (Read-Only Reference)
-                  </Text>
-                  <View style={styles.hazardsList}>
-                    {(HAZARDS_CATEGORY_META?.items || []).map((hazard) => (
-                      <View
-                        key={hazard.id}
-                        style={styles.hazardRow}
-                        testID={`sandbox-hazard-readonly-${hazard.id}`}
-                      >
-                        <View style={styles.hazardRowCopy}>
-                          <Text style={styles.hazardRowTitle}>
-                            {hazard.label}
-                          </Text>
-                          <Text style={styles.hazardRowDesc}>
-                            {hazard.description}
-                          </Text>
-                        </View>
-                        <View style={styles.unsupportedTag}>
-                          <Text style={styles.unsupportedTagText}>
-                            Unsupported
-                          </Text>
-                        </View>
-                      </View>
-                    ))}
-                  </View>
-                </View>
-              </View>
+              <SandboxHazardsConfigSection
+                sandboxConfig={normalizedConfig}
+                onChangeConfig={handleChildSectionChange}
+                disabled={isBusy}
+                loading={isLoadingConfig}
+                showFallbackToggle={false}
+              />
             ) : null}
           </View>
         )}
@@ -1452,77 +1380,6 @@ const styles = StyleSheet.create({
     fontFamily: FONT_FAMILIES.body.regular,
     fontSize: 12.5,
     color: COLORS.textSecondary,
-    includeFontPadding: false,
-  },
-  hazardsContainer: {
-    gap: SPACING[3],
-  },
-  hazardsActionRow: {
-    marginTop: 6,
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-  },
-  hazardsCatalogCard: {
-    padding: SPACING[3],
-    borderRadius: RADII.md,
-    borderWidth: 1,
-    borderColor: COLORS.borderStone,
-    backgroundColor: COLORS.bgRecessed,
-    gap: SPACING[3],
-  },
-  hazardsCatalogTitle: {
-    fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: TYPOGRAPHY.sizes.xs,
-    letterSpacing: 0.7,
-    textTransform: 'uppercase',
-    color: COLORS.textSecondary,
-    includeFontPadding: false,
-  },
-  hazardsList: {
-    gap: SPACING[2],
-  },
-  hazardRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: SPACING[3],
-    padding: SPACING[3],
-    borderRadius: RADII.sm,
-    borderWidth: 1,
-    borderColor: COLORS.borderStone,
-    backgroundColor: COLORS.bgChamber,
-  },
-  hazardRowCopy: {
-    flex: 1,
-    minWidth: 0,
-    gap: 3,
-  },
-  hazardRowTitle: {
-    fontFamily: FONT_FAMILIES.body.semiBold,
-    fontSize: 13.5,
-    color: COLORS.textSecondary,
-    includeFontPadding: false,
-  },
-  hazardRowDesc: {
-    fontFamily: FONT_FAMILIES.body.regular,
-    fontSize: 12,
-    lineHeight: 16,
-    color: COLORS.textMuted,
-    includeFontPadding: false,
-  },
-  unsupportedTag: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: RADII.xs,
-    borderWidth: 1,
-    borderColor: COLORS.warningBorder,
-    backgroundColor: COLORS.warningBg,
-    flexShrink: 0,
-  },
-  unsupportedTagText: {
-    fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: 10.5,
-    color: COLORS.warningText,
     includeFontPadding: false,
   },
   summaryFooterCard: {

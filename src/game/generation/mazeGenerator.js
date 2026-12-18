@@ -53,6 +53,7 @@ import {
   placeHazardsWithReport,
   resolveFloorGrateCutouts,
 } from './hazardPlacement';
+import { STANDARD_HAZARD_TYPES } from './hazardTypes';
 import {
   placeAllHazardDecoysWithReport,
   placeSandboxHazardDecoysWithReport,
@@ -339,6 +340,7 @@ export function generateMaze(options = {}) {
     safeOptions.progressionConfig?.enemyProgression ??
     undefined;
 
+  const hazardPerTypeQuantities = {};
   const collectiblePerCategoryQuantities = {};
   const hidingPerTypeQuantities = {};
   const enemyPerArchetypeQuantities = {};
@@ -346,6 +348,7 @@ export function generateMaze(options = {}) {
   const placementPreferences = {};
   const allowFallback = Boolean(sandboxConfig?.allowPreferenceFallback);
 
+  const manualHazardPlacements = [];
   const manualCollectiblePlacements = [];
   const manualFlareAmmoPlacements = [];
   const manualKeycardPlacements = [];
@@ -367,7 +370,9 @@ export function generateMaze(options = {}) {
         if (!entry || typeof entry !== 'object') continue;
         if (entry.quantity !== null && entry.quantity !== undefined) {
           const q = Math.max(0, Math.floor(Number(entry.quantity) || 0));
-          if (
+          if (catId === SANDBOX_CATEGORY_IDS.HAZARDS) {
+            hazardPerTypeQuantities[itemId] = q;
+          } else if (
             catId === SANDBOX_CATEGORY_IDS.COLLECTIBLES &&
             itemId !== COLLECTIBLE_TYPES.FLARE_AMMO
           ) {
@@ -398,7 +403,9 @@ export function generateMaze(options = {}) {
               placementPreference: entry.placementPreference || 'manual',
             };
             const cellKey = `${p.row},${p.col}`;
-            if (catId === SANDBOX_CATEGORY_IDS.COLLECTIBLES) {
+            if (catId === SANDBOX_CATEGORY_IDS.HAZARDS) {
+              manualHazardPlacements.push(manualPayload);
+            } else if (catId === SANDBOX_CATEGORY_IDS.COLLECTIBLES) {
               if (itemId === KEYCARD_COLLECTIBLE_TYPE) {
                 manualKeycardPlacements.push(manualPayload);
                 if (isActiveQty) activeManualKeycardCells.push(cellKey);
@@ -423,6 +430,20 @@ export function generateMaze(options = {}) {
         }
       }
     }
+
+    const enabledHazards = STANDARD_HAZARD_TYPES.filter((type) =>
+      isSandboxItemEnabled(sandboxConfig, SANDBOX_CATEGORY_IDS.HAZARDS, type)
+    );
+    hazardConfig = {
+      ...(hazardConfig || {}),
+      allowEmpty: true,
+      availableTypes: enabledHazards,
+      minDistinctTypes: enabledHazards.length > 0 ? enabledHazards.length : 1,
+      minInstancesPerType: Object.keys(hazardPerTypeQuantities).length > 0 ? 0 : 2,
+      maxTotalHazards: SANDBOX_GLOBAL_LIMITS.categoryCaps.hazards,
+      maxWalkableOccupancyRatio: 0.85,
+      perTypeQuantities: hazardPerTypeQuantities,
+    };
 
     const enabledCollectibles = ALL_COLLECTIBLE_CATEGORIES.filter((type) =>
       isSandboxItemEnabled(
@@ -496,6 +517,14 @@ export function generateMaze(options = {}) {
     };
   }
 
+  const reservedForHazards = [
+    ...activeManualKeycardCells,
+    ...activeManualCollectibleCells,
+    ...activeManualFlareAmmoCells,
+    ...activeManualHidingCells,
+    ...activeManualEnemyCells,
+    ...activeManualPropCells,
+  ];
   const reservedForKeycards = [
     ...activeManualCollectibleCells,
     ...activeManualFlareAmmoCells,
@@ -541,9 +570,10 @@ export function generateMaze(options = {}) {
   const hasExplicitHazardsArray =
     !sandboxConfig && Array.isArray(safeOptions.hazards);
   const hazardsEnabled =
-    !sandboxConfig
-      ? safeOptions.hazardsEnabled !== false && hazardConfig?.enabled !== false
-      : isSandboxCategorySupportedOnAndroid(SANDBOX_CATEGORY_IDS.HAZARDS);
+    safeOptions.hazardsEnabled !== false &&
+    hazardConfig?.enabled !== false &&
+    (!sandboxConfig ||
+      isSandboxCategorySupportedOnAndroid(SANDBOX_CATEGORY_IDS.HAZARDS));
   const hasExplicitHidingSpots = Array.isArray(safeOptions.hidingSpots);
   const hasExplicitEnemies = Array.isArray(safeOptions.enemies);
   const enemiesPlaceholder = hasExplicitEnemies ? safeOptions.enemies : [];
@@ -642,7 +672,7 @@ export function generateMaze(options = {}) {
       selection: {
         level,
         seed,
-        selectionSeed: sandboxConfig ? 'sandbox-hazards-unsupported' : 'hazards-disabled',
+        selectionSeed: sandboxConfig ? 'sandbox-hazards-disabled' : 'hazards-disabled',
         distinctTypeCount: 0,
         totalAvailableTypes: 0,
         minInstancesPerType: 0,
@@ -654,10 +684,16 @@ export function generateMaze(options = {}) {
         totalTargetCount: 0,
       },
       report: {
-        ...(sandboxConfig ? { supportedOnAndroid: false } : {}),
+        ...(sandboxConfig
+          ? {
+              supportedOnAndroid: isSandboxCategorySupportedOnAndroid(
+                SANDBOX_CATEGORY_IDS.HAZARDS
+              ),
+            }
+          : {}),
         level,
         seed,
-        placementSeed: sandboxConfig ? 'sandbox-hazards-unsupported' : 'hazards-disabled',
+        placementSeed: sandboxConfig ? 'sandbox-hazards-disabled' : 'hazards-disabled',
         candidateCellCount: validation.reachableCount,
         requestedTotal: 0,
         placedTotal: 0,
@@ -678,6 +714,13 @@ export function generateMaze(options = {}) {
     hazardResult = placeHazardsWithReport(baseMaze, {
       ...(safeOptions.hazardOptions || {}),
       ...(hazardConfig ? { hazardConfig } : {}),
+      ...(sandboxConfig ? { placementPreferences, allowFallback } : {}),
+      ...(manualHazardPlacements.length > 0
+        ? { placements: manualHazardPlacements }
+        : {}),
+      ...(reservedForHazards.length > 0
+        ? { reservedManualCells: reservedForHazards }
+        : {}),
       ...(!hasExplicitHazardOverride &&
       !sandboxConfig &&
       safeOptions.hazardOptions?.reservedCoexistenceCells === undefined
@@ -1341,10 +1384,11 @@ export function generateMaze(options = {}) {
         dimensions: { rows, cols },
         generationMode: 'sandbox',
         hazardsReport: {
-          supportedOnAndroid: false,
-          requestedByType: {},
-          placedByType: {},
-          failures: [],
+          ...(hazardResult.report || {}),
+          supportedOnAndroid: Boolean(
+            hazardResult.report?.supportedOnAndroid ??
+              isSandboxCategorySupportedOnAndroid(SANDBOX_CATEGORY_IDS.HAZARDS)
+          ),
         },
         collectiblesReport: collectiblePlacementReport,
         hidingSpotsReport: hidingResult.report,
