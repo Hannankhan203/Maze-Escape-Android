@@ -15,7 +15,6 @@ import SandboxEnemyConfigSection from '../components/sandbox/SandboxEnemyConfigS
 import SandboxEnvironmentalObjectsSection from '../components/sandbox/SandboxEnvironmentalObjectsSection';
 import SandboxHazardsConfigSection from '../components/sandbox/SandboxHazardsConfigSection';
 import SandboxHidingSpotTestingSection from '../components/sandbox/SandboxHidingSpotTestingSection';
-import SandboxPlayerInteractionSection from '../components/sandbox/SandboxPlayerInteractionSection';
 import { useKeyboardMetrics } from '../hooks/useKeyboardMetrics';
 import {
   SANDBOX_CATEGORIES,
@@ -43,8 +42,6 @@ import {
   TYPOGRAPHY,
 } from '../theme/tokens';
 
-const PLAYER_TAB_ID = 'player';
-
 const ADDITIVE_PRESET_IDS = new Set([
   'single_instance',
   'dense_test',
@@ -53,16 +50,12 @@ const ADDITIVE_PRESET_IDS = new Set([
 
 const SANDBOX_TABS = Object.freeze([
   Object.freeze({
-    id: SANDBOX_CATEGORY_IDS.ENEMIES,
-    label: 'Enemies',
-    shortLabel: 'Enemies',
-    supported: true,
-  }),
-  Object.freeze({
-    id: SANDBOX_CATEGORY_IDS.HIDING_SPOTS,
-    label: 'Hiding Spots',
-    shortLabel: 'Hiding',
-    supported: true,
+    id: SANDBOX_CATEGORY_IDS.HAZARDS,
+    label: 'Hazards',
+    shortLabel: 'Hazards',
+    supported: isSandboxCategorySupportedOnAndroid(
+      SANDBOX_CATEGORY_IDS.HAZARDS
+    ),
   }),
   Object.freeze({
     id: SANDBOX_CATEGORY_IDS.COLLECTIBLES,
@@ -71,24 +64,22 @@ const SANDBOX_TABS = Object.freeze([
     supported: true,
   }),
   Object.freeze({
+    id: SANDBOX_CATEGORY_IDS.HIDING_SPOTS,
+    label: 'Hiding Spots',
+    shortLabel: 'Hiding Spots',
+    supported: true,
+  }),
+  Object.freeze({
+    id: SANDBOX_CATEGORY_IDS.ENEMIES,
+    label: 'Enemies',
+    shortLabel: 'Enemies',
+    supported: true,
+  }),
+  Object.freeze({
     id: SANDBOX_CATEGORY_IDS.ENVIRONMENTAL_OBJECTS,
     label: 'Environment',
     shortLabel: 'Environment',
     supported: true,
-  }),
-  Object.freeze({
-    id: PLAYER_TAB_ID,
-    label: 'Player & Controls',
-    shortLabel: 'Player',
-    supported: true,
-  }),
-  Object.freeze({
-    id: SANDBOX_CATEGORY_IDS.HAZARDS,
-    label: 'Hazards',
-    shortLabel: 'Hazards',
-    supported: isSandboxCategorySupportedOnAndroid(
-      SANDBOX_CATEGORY_IDS.HAZARDS
-    ),
   }),
 ]);
 
@@ -97,7 +88,7 @@ const VALID_TAB_ID_SET = new Set(SANDBOX_TABS.map((tab) => tab.id));
 function resolveInitialTab(candidate) {
   return VALID_TAB_ID_SET.has(candidate)
     ? candidate
-    : SANDBOX_CATEGORY_IDS.ENEMIES;
+    : SANDBOX_CATEGORY_IDS.HAZARDS;
 }
 
 /**
@@ -107,9 +98,8 @@ function resolveInitialTab(candidate) {
  * navigation architecture:
  *  - Deterministic seed control + Randomize / Auto modes
  *  - 11 Testing Presets (with replacement confirmation for custom edits)
- *  - Category views for Enemies, Hiding Spots (including isolated launch),
- *    Collectibles, Environmental Objects & Interactive Elements, Player & Controls
- *    (read-only mirror + Settings deep-link), and Facility Hazards
+ *  - Category views matching the Web order: Hazards, Collectibles,
+ *    Hiding Spots (including isolated launch), Enemies, and Environment
  *  - Reset Configuration confirmation + Start / Launch Sandbox session handoff
  */
 export default function DeveloperSandboxView({
@@ -122,8 +112,7 @@ export default function DeveloperSandboxView({
   onResetConfig = null,
   onStartSandbox = null,
   onBackToMenu = null,
-  onOpenSettings = null,
-  initialTab = SANDBOX_CATEGORY_IDS.ENEMIES,
+  initialTab = SANDBOX_CATEGORY_IDS.HAZARDS,
   testID = 'developer-sandbox-view',
 }) {
   const { stableWidth, stableHeight } = useKeyboardMetrics();
@@ -346,12 +335,6 @@ export default function DeveloperSandboxView({
       onStartSandbox,
     ]
   );
-
-  const handleOpenDeviceSettings = useCallback(() => {
-    if (typeof onOpenSettings === 'function') {
-      onOpenSettings('controls');
-    }
-  }, [onOpenSettings]);
 
   const seedInputValue =
     seedDraft !== null
@@ -667,7 +650,7 @@ export default function DeveloperSandboxView({
               ? 'Unsupported'
               : catSummary
                 ? `${catSummary.enabledCount}/${catSummary.totalCount}`
-                : 'Settings';
+                : '0/0';
 
             return (
               <Pressable
@@ -731,8 +714,18 @@ export default function DeveloperSandboxView({
           </View>
         ) : (
           <View style={styles.tabPanel} testID={`sandbox-panel-${activeTab}`}>
-            {activeTab === SANDBOX_CATEGORY_IDS.ENEMIES ? (
-              <SandboxEnemyConfigSection
+            {activeTab === SANDBOX_CATEGORY_IDS.HAZARDS ? (
+              <SandboxHazardsConfigSection
+                sandboxConfig={normalizedConfig}
+                onChangeConfig={handleChildSectionChange}
+                disabled={isBusy}
+                loading={isLoadingConfig}
+                showFallbackToggle={false}
+              />
+            ) : null}
+
+            {activeTab === SANDBOX_CATEGORY_IDS.COLLECTIBLES ? (
+              <SandboxCollectiblesConfigSection
                 sandboxConfig={normalizedConfig}
                 onChangeConfig={handleChildSectionChange}
                 disabled={isBusy}
@@ -754,8 +747,8 @@ export default function DeveloperSandboxView({
               />
             ) : null}
 
-            {activeTab === SANDBOX_CATEGORY_IDS.COLLECTIBLES ? (
-              <SandboxCollectiblesConfigSection
+            {activeTab === SANDBOX_CATEGORY_IDS.ENEMIES ? (
+              <SandboxEnemyConfigSection
                 sandboxConfig={normalizedConfig}
                 onChangeConfig={handleChildSectionChange}
                 disabled={isBusy}
@@ -766,24 +759,6 @@ export default function DeveloperSandboxView({
 
             {activeTab === SANDBOX_CATEGORY_IDS.ENVIRONMENTAL_OBJECTS ? (
               <SandboxEnvironmentalObjectsSection
-                sandboxConfig={normalizedConfig}
-                onChangeConfig={handleChildSectionChange}
-                disabled={isBusy}
-                loading={isLoadingConfig}
-                showFallbackToggle={false}
-              />
-            ) : null}
-
-            {activeTab === PLAYER_TAB_ID ? (
-              <SandboxPlayerInteractionSection
-                disabled={isBusy}
-                loading={isLoadingConfig}
-                onOpenSettings={handleOpenDeviceSettings}
-              />
-            ) : null}
-
-            {activeTab === SANDBOX_CATEGORY_IDS.HAZARDS ? (
-              <SandboxHazardsConfigSection
                 sandboxConfig={normalizedConfig}
                 onChangeConfig={handleChildSectionChange}
                 disabled={isBusy}
