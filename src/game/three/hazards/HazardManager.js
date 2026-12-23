@@ -121,6 +121,7 @@ export class HazardManager {
         ? resolvedOpts.buildMeshes
         : Boolean(this.scene && !this.hazardsGroup);
     this.hazards = new Map();
+    this._hazardsListVersion = 0;
     this.controllers = new Map();
     this.nearbyInteractable = null;
     this.placementReport = null;
@@ -242,6 +243,10 @@ export class HazardManager {
     return this.hazards.size;
   }
 
+  getHazardsVersion() {
+    return this._hazardsListVersion;
+  }
+
   getHazards() {
     return Array.from(this.hazards.values());
   }
@@ -329,6 +334,7 @@ export class HazardManager {
       this.scene.add(mesh);
     }
     this.hazards.set(agent.id, agent);
+    this._hazardsListVersion += 1;
     this._collidersDirty = true;
     return agent;
   }
@@ -346,6 +352,7 @@ export class HazardManager {
     }
     hazard.dispose();
     this.hazards.delete(id);
+    this._hazardsListVersion += 1;
     this._collidersDirty = true;
     return true;
   }
@@ -371,6 +378,9 @@ export class HazardManager {
     this.nearbyInteractable = null;
     for (const hazard of this.hazards.values()) {
       hazard.dispose();
+    }
+    if (this.hazards.size > 0) {
+      this._hazardsListVersion += 1;
     }
     this.hazards.clear();
     this.placementReport = null;
@@ -468,6 +478,9 @@ export class HazardManager {
       this.hazards.set(agent.id, agent);
     }
 
+    if (this.hazards.size > 0) {
+      this._hazardsListVersion += 1;
+    }
     this._collidersDirty = this.hazards.size > 0;
   }
 

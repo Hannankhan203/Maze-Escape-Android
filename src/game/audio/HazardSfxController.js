@@ -24,6 +24,7 @@ import {
   applyOcclusionMuffleToSamples,
   computeSpatialWallAttenuation,
   encodeMonoWavDataUri,
+  nowMonotonicMs,
 } from './EnemySfxController';
 
 const SAMPLE_RATE = 22050;
@@ -1739,7 +1740,7 @@ export class HazardSfxController {
     gainScale = 0.85,
     priority = 10,
     durationMs = 550,
-    nowMs = Date.now(),
+    nowMs = nowMonotonicMs(),
     subtitle = null,
     isDuctClearing = false,
   }) {
@@ -1869,7 +1870,7 @@ export class HazardSfxController {
       return 0;
     }
 
-    const nowMs = Number.isFinite(frame.nowMs) ? frame.nowMs : Date.now();
+    const nowMs = Number.isFinite(frame.nowMs) ? frame.nowMs : nowMonotonicMs();
     if (frame.listenerPos) {
       this._lastListenerPos.x = Number(frame.listenerPos.x) || 0;
       this._lastListenerPos.y = Number(frame.listenerPos.y) || 0;
@@ -1931,7 +1932,9 @@ export class HazardSfxController {
         }
       }
 
-      this._hazardStateMap.set(hazard.id, nextState);
+      if (prevState !== nextState) {
+        this._hazardStateMap.set(hazard.id, nextState);
+      }
     }
 
     if (this._hazardStateMap.size > activeIds.size) {
@@ -1954,7 +1957,7 @@ export class HazardSfxController {
     if (this._disposed || this._backgrounded || this._paused || !action) {
       return { played: false, subtitled: false, gain: 0 };
     }
-    const nowMs = Number.isFinite(context?.nowMs) ? context.nowMs : Date.now();
+    const nowMs = Number.isFinite(context?.nowMs) ? context.nowMs : nowMonotonicMs();
     const recipeKey = resolveInteractionRecipeKey(action, hazardType);
     const sub = resolveHazardInteractionSubtitle(action, hazardType);
 
@@ -1984,7 +1987,7 @@ export class HazardSfxController {
     }
     const normalizedStage =
       stage === 'scrape_primary' || stage === 'scrape_sweep' ? stage : 'brace';
-    const nowMs = Number.isFinite(context?.nowMs) ? context.nowMs : Date.now();
+    const nowMs = Number.isFinite(context?.nowMs) ? context.nowMs : nowMonotonicMs();
 
     return this._triggerSpatialCue({
       baseKey: `duct_clear:${normalizedStage}`,

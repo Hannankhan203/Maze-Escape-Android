@@ -26,7 +26,10 @@
 import { Platform } from 'react-native';
 import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
 import { AUDIO_DEFAULTS } from '../../theme/tokens';
-import { encodeMonoWavDataUri } from './EnemySfxController';
+import {
+  encodeMonoWavDataUri,
+  nowMonotonicMs,
+} from './EnemySfxController';
 
 const SAMPLE_RATE = 22050;
 const TWO_PI = Math.PI * 2;
@@ -610,7 +613,7 @@ export class AdaptiveChaseMusicController {
     }
 
     const dt = clamp(Number(frame?.dt) || 0.016, 0, 0.15);
-    const nowMs = Number.isFinite(frame?.nowMs) ? frame.nowMs : Date.now();
+    const nowMs = Number.isFinite(frame?.nowMs) ? frame.nowMs : nowMonotonicMs();
     const evalState = evaluateAdaptiveMusicFrame(frame, this._evalScratch);
 
     // 1. Determine target mood with hysteresis & smooth post-chase recovery tail

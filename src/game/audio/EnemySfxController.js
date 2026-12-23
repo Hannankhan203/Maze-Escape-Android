@@ -32,6 +32,18 @@ const OCCLUSION_MOVE_THRESHOLD_SQ = 0.04; // 0.20 m
 const OCCLUSION_SMOOTH_RATE = 6.5; // ~150 ms exponential response
 const OCCLUSION_MAX_EVAL_DIST_SQ = 30 * 30;
 const MUFFLE_BAND_CUTOFFS_HZ = Object.freeze([18000, 1650, 680]);
+
+export function nowMonotonicMs() {
+  if (
+    typeof globalThis !== 'undefined' &&
+    globalThis.performance &&
+    typeof globalThis.performance.now === 'function'
+  ) {
+    return globalThis.performance.now();
+  }
+  return Date.now();
+}
+
 const BASE64_CHARS =
   'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
@@ -1416,7 +1428,7 @@ export class EnemySfxController {
     minOcclusionGain = 0.08,
     gainScale = 1,
     durationMs = 360,
-    nowMs = Date.now(),
+    nowMs = nowMonotonicMs(),
     subtitleId = null,
     subtitleText = null,
     subtitlePriority = 5,
@@ -1708,7 +1720,7 @@ export class EnemySfxController {
     }
 
     const dt = Number.isFinite(frame.dt) && frame.dt > 0 ? Math.min(frame.dt, 0.1) : 0;
-    const nowMs = Number.isFinite(frame.nowMs) ? frame.nowMs : Date.now();
+    const nowMs = Number.isFinite(frame.nowMs) ? frame.nowMs : nowMonotonicMs();
     const listenerPos = frame.listenerPos || null;
     const maze = frame.maze || null;
     const enemies = Array.isArray(frame.enemies) ? frame.enemies : null;
@@ -2110,7 +2122,7 @@ export class EnemySfxController {
       return false;
     }
 
-    const nowMs = Date.now();
+    const nowMs = Number.isFinite(event.nowMs) ? event.nowMs : nowMonotonicMs();
     if (action === 'incapacitated') {
       const enemyId = event.enemyId ?? null;
       const tracker = enemyId ? this._enemyTrackers.get(enemyId) || null : null;
