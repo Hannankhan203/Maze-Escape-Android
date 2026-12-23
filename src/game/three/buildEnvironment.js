@@ -194,7 +194,6 @@ function createEnvironmentBase(
   keyLight.position.set(18, 28, 14);
   keyLight.castShadow = false;
 
-  const isPerformanceInitial = preset === 'performance';
   const useFillLightInitial =
     shouldUseSecondaryFillLight(preset) &&
     config.environment?.enableFillLight !== false;
@@ -203,14 +202,13 @@ function createEnvironmentBase(
   fillLight.castShadow = false;
   fillLight.visible = useFillLightInitial;
 
-  // On Balanced/High, keep spiritLanternLight visible=true at intensity=0 when
-  // inactive to avoid mid-game PBR shader recompilation stalls. On Low
-  // (`performance`), hide it whenever inactive so 0 PointLights are compiled
-  // into Low fragment shaders during normal gameplay.
+  // Keep spiritLanternLight visible=true at intensity=0 when inactive across
+  // all presets so NUM_POINT_LIGHTS remains constant and Spirit Lantern toggles
+  // do not trigger mid-game shader-program variant switches or recompiles.
   const spiritLanternLight = new THREE.PointLight(0xfde68a, 0, 42, 1.3);
   spiritLanternLight.name = 'environment-spirit-lantern-light';
   spiritLanternLight.castShadow = false;
-  spiritLanternLight.visible = !isPerformanceInitial;
+  spiritLanternLight.visible = true;
   spiritLanternLight.position.set(0, 1.65, 0);
 
   lightingGroup.add(ambientLight, hemiLight, keyLight, fillLight, spiritLanternLight);
@@ -511,7 +509,9 @@ export function applyEnvironmentConfig(envRoot, scene, renderConfig) {
   ud.lights.fillLight.visible = useFillLight;
   ud.lights.fillLight.intensity = useFillLight ? effectiveFill + 0.14 * w : 0;
   if (ud.lights.spiritLanternLight) {
-    ud.lights.spiritLanternLight.visible = !isPerformance || w > 0.001;
+    if (!ud.lights.spiritLanternLight.visible) {
+      ud.lights.spiritLanternLight.visible = true;
+    }
     ud.lights.spiritLanternLight.intensity = 2.6 * w;
   }
   if (ud.fogEnabled && scene?.fog?.isFogExp2) {
@@ -763,12 +763,11 @@ export function stepSpiritLanternLighting(
   const isPerformance = ud.activePreset === 'performance';
   const lantern = ud.lights?.spiritLanternLight;
   if (lantern) {
-    const nextLanternVisible = !isPerformance || nextWeight > 0.001;
-    if (lantern.visible !== nextLanternVisible) {
-      lantern.visible = nextLanternVisible;
+    if (!lantern.visible) {
+      lantern.visible = true;
     }
     if (
-      nextLanternVisible &&
+      (active || nextWeight > 0) &&
       playerPosition &&
       Number.isFinite(playerPosition.x) &&
       Number.isFinite(playerPosition.z)

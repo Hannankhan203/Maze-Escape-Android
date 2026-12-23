@@ -7157,12 +7157,9 @@ export class NativeSceneSession {
     const { spotlight, spotlightTarget, flashlightRig } = controller;
     if (!spotlight || !spotlightTarget) return;
 
-    // Preserve Low-preset unlit spotlight exclusion while keeping Balanced/High
-    // SpotLight shaders permanently compiled (never toggling visible on Balanced/High).
-    if (
-      this._renderConfig?.presetId !== 'performance' &&
-      spotlight.visible !== true
-    ) {
+    // Keep SpotLight visible=true permanently across all presets and modulate
+    // illumination via intensity so NUM_SPOT_LIGHTS remains constant.
+    if (spotlight.visible !== true) {
       spotlight.visible = true;
     }
 
@@ -7501,11 +7498,10 @@ export class NativeSceneSession {
     evalState.isGameOver = this._isGameOver;
     evalState.hasWon = this._hasWon;
     const nextIntensity = computeFlashlightIntensity(evalState);
-    const activePreset = this._appliedPresetId || this._renderConfig?.presetId;
-    const isLowPreset = activePreset === 'performance';
-    const nextVisible = isLowPreset ? nextIntensity > 0 : true;
-    if (spot.visible !== nextVisible) {
-      spot.visible = nextVisible;
+    // Keep spotlight.visible true permanently across all presets and control
+    // illumination strictly via intensity so NUM_SPOT_LIGHTS never changes.
+    if (spot.visible !== true) {
+      spot.visible = true;
     }
     spot.intensity = nextIntensity;
     if (
@@ -7639,7 +7635,7 @@ export class NativeSceneSession {
     const target = this.mazeController?.spotlightTarget;
     if (!cache || !spot || !spot.shadow) return false;
 
-    if (this._renderConfig?.presetId !== 'performance' && !spot.visible) {
+    if (!spot.visible) {
       spot.visible = true;
     }
 
