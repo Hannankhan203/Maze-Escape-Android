@@ -363,7 +363,7 @@ export default function SandboxDiagnosticsModal({
             ? `(${report.meta.playerGridCell.row}, ${report.meta.playerGridCell.col})`
             : 'Unavailable'}
         </Text>
-        {__DEV__ && devBrightnessOverride ? (
+        {typeof __DEV__ !== 'undefined' && __DEV__ && devBrightnessOverride ? (
           <Text style={[styles.metaChip, styles.metaChipAmber]}>
             TEST BRIGHTNESS: ON
           </Text>

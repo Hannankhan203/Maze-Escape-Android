@@ -21,7 +21,8 @@
       "permissions": [
         "android.permission.MODIFY_AUDIO_SETTINGS"
       ],
-      "package": "com.hannankhan203.theabyss"
+      "package": "com.hannankhan203.theabyss",
+      "versionCode": 1
     },
     "web": {
       "bundler": "metro",
