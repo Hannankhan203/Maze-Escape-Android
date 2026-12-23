@@ -58,6 +58,7 @@ import {
   createAndroidRestorationAdapters,
 } from '../game/engine/androidCloudSaveAdapters';
 import {
+  ELEVATOR_READINESS_TIMEOUT_ACTIONS,
   ELEVATOR_TRANSITION_PHASES,
   advanceElevatorTransitionToOpening,
   advanceElevatorTransitionToTraveling,
@@ -67,7 +68,9 @@ import {
   finishElevatorTransitionState,
   markElevatorTransitionMazeCommitted,
   markElevatorTransitionSceneReady,
+  resolveElevatorReadinessGraceMs,
   resolveElevatorTransitionTimings,
+  resolveElevatorTravelTimeoutOutcome,
 } from '../game/engine/elevatorLevelTransition';
 import {
   createAdvanceLevelAction,
@@ -629,6 +632,7 @@ export default function GameplayScreen({
   const levelTransitionTimersRef = useRef({
     phaseTimeoutId: null,
     safetyTimeoutId: null,
+    graceTimeoutId: null,
   });
   const [arrivalEntryPath, setArrivalEntryPath] = useState(
     ARRIVAL_ENTRY_PATHS.FRESH_GAME
@@ -1865,6 +1869,10 @@ export default function GameplayScreen({
       clearTimeout(timers.safetyTimeoutId);
       timers.safetyTimeoutId = null;
     }
+    if (timers.graceTimeoutId !== null) {
+      clearTimeout(timers.graceTimeoutId);
+      timers.graceTimeoutId = null;
+    }
   }, []);
 
   const cancelActiveLevelTransition = useCallback(
@@ -2431,25 +2439,65 @@ export default function GameplayScreen({
       }, timings.travelMinDurationMs);
 
       levelTransitionTimersRef.current.safetyTimeoutId = setTimeout(() => {
+        levelTransitionTimersRef.current.safetyTimeoutId = null;
         if (completed) return;
-        completed = true;
-        clearLevelTransitionTimers();
         const cur = levelTransitionRef.current;
-        if (!cur?.active || cur.transitionId !== transitionId) return;
-        if (cur.mazeCommitted) {
+        const outcome = resolveElevatorTravelTimeoutOutcome(cur, {
+          stage: 'initial',
+          transitionId,
+        });
+        if (!outcome) return;
+
+        if (outcome.action === ELEVATOR_READINESS_TIMEOUT_ACTIONS.OPEN) {
+          completed = true;
+          minTravelElapsedRef.current = { transitionId, elapsed: true };
+          clearLevelTransitionTimers();
           setLevelTransition((prev) => {
             if (!prev.active || prev.transitionId !== transitionId) return prev;
-            const opened = advanceElevatorTransitionToOpening(prev, {
-              force: true,
-            });
+            const opened = advanceElevatorTransitionToOpening(prev);
             levelTransitionRef.current = opened;
             return opened;
           });
-        } else {
-          cancelActiveLevelTransition(
-            new Error('Elevator transition timed out before maze load')
-          );
+          return;
         }
+
+        if (outcome.action === ELEVATOR_READINESS_TIMEOUT_ACTIONS.WAIT_GRACE) {
+          const graceMs = resolveElevatorReadinessGraceMs();
+          levelTransitionTimersRef.current.graceTimeoutId = setTimeout(() => {
+            levelTransitionTimersRef.current.graceTimeoutId = null;
+            if (completed) return;
+            completed = true;
+            clearLevelTransitionTimers();
+            const graceCur = levelTransitionRef.current;
+            const graceOutcome = resolveElevatorTravelTimeoutOutcome(graceCur, {
+              stage: 'grace',
+              transitionId,
+            });
+            if (!graceOutcome) return;
+
+            if (
+              graceOutcome.action === ELEVATOR_READINESS_TIMEOUT_ACTIONS.OPEN
+            ) {
+              minTravelElapsedRef.current = { transitionId, elapsed: true };
+              setLevelTransition((prev) => {
+                if (!prev.active || prev.transitionId !== transitionId) {
+                  return prev;
+                }
+                const opened = advanceElevatorTransitionToOpening(prev);
+                levelTransitionRef.current = opened;
+                return opened;
+              });
+              return;
+            }
+
+            cancelActiveLevelTransition(new Error(graceOutcome.error));
+          }, graceMs);
+          return;
+        }
+
+        completed = true;
+        clearLevelTransitionTimers();
+        cancelActiveLevelTransition(new Error(outcome.error));
       }, timings.maxTravelTimeoutMs);
 
       return () => {
@@ -3657,6 +3705,9 @@ export default function GameplayScreen({
   const isSequenceActive = Boolean(
     sequenceState.spawnActive || sequenceState.extractionActive
   );
+  const isAbilityTimerPaused = Boolean(
+    controlsBlocked || isSequenceActive || levelTransitionActive
+  );
   const isGameplayInputLocked = Boolean(
     controlsBlocked || isSequenceActive || levelTransitionActive
   );
@@ -4091,7 +4142,7 @@ export default function GameplayScreen({
   }, [hasWon, isGameOver]);
 
   useEffect(() => {
-    if (controlsBlocked) {
+    if (isAbilityTimerPaused) {
       flushPendingAbilityTick();
       return undefined;
     }
@@ -4157,9 +4208,9 @@ export default function GameplayScreen({
       clearInterval(intervalId);
     };
   }, [
-    controlsBlocked,
     flushPendingAbilityTick,
     hasActiveAbilityTimer,
+    isAbilityTimerPaused,
     isEchoPulseHudActive,
   ]);
 

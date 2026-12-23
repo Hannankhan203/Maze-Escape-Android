@@ -1,6 +1,10 @@
+import fs from 'fs';
+import path from 'path';
 import {
+  DEFAULT_ELEVATOR_READINESS_GRACE_MS,
   DEFAULT_ELEVATOR_TRANSITION_CONFIG,
   ELEVATOR_PROGRESS_STOPS,
+  ELEVATOR_READINESS_TIMEOUT_ACTIONS,
   ELEVATOR_TRANSITION_PHASES,
   advanceElevatorTransitionToOpening,
   advanceElevatorTransitionToTraveling,
@@ -13,7 +17,9 @@ import {
   markElevatorTransitionMazeCommitted,
   markElevatorTransitionSceneReady,
   resolveElevatorOverlayPhasePlan,
+  resolveElevatorReadinessGraceMs,
   resolveElevatorTransitionTimings,
+  resolveElevatorTravelTimeoutOutcome,
   updateElevatorDoorProgress,
   updateElevatorTravelProgress,
 } from '../../src/game/engine/elevatorLevelTransition';
@@ -634,6 +640,340 @@ describe('elevator overlay animation plan and visual frames', () => {
     expect(restarted.travelProgress).toBe(0);
     expect(restarted.mazeCommitted).toBe(false);
     expect(restarted.sceneReady).toBe(false);
+  });
+});
+
+describe('CG-004 elevator scene-readiness timeout and bounded grace recovery', () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  function createTravelHarness({ reducedMotion = false, graceMs } = {}) {
+    const timings = resolveElevatorTransitionTimings(null, reducedMotion);
+    const resolvedGraceMs = resolveElevatorReadinessGraceMs(
+      graceMs !== undefined ? { readinessGraceTimeoutMs: graceMs } : null
+    );
+    const ref = {
+      state: createIdleElevatorTransitionState(),
+      timers: { phaseTimeoutId: null, safetyTimeoutId: null, graceTimeoutId: null },
+      minTravelElapsed: { transitionId: 0, elapsed: false },
+      completed: false,
+      cancelledError: null,
+      openCount: 0,
+    };
+
+    const clearTimers = () => {
+      if (ref.timers.phaseTimeoutId !== null) {
+        clearTimeout(ref.timers.phaseTimeoutId);
+        ref.timers.phaseTimeoutId = null;
+      }
+      if (ref.timers.safetyTimeoutId !== null) {
+        clearTimeout(ref.timers.safetyTimeoutId);
+        ref.timers.safetyTimeoutId = null;
+      }
+      if (ref.timers.graceTimeoutId !== null) {
+        clearTimeout(ref.timers.graceTimeoutId);
+        ref.timers.graceTimeoutId = null;
+      }
+    };
+
+    const cancel = (error = null) => {
+      clearTimers();
+      ref.minTravelElapsed = { transitionId: 0, elapsed: false };
+      ref.completed = true;
+      ref.cancelledError = error ? String(error.message || error) : null;
+      ref.state = {
+        ...cancelElevatorTransitionState(ref.state, error),
+        cancelled: true,
+      };
+    };
+
+    const startTraveling = ({ fromLevel = 1, toLevel = 2, transitionId } = {}) => {
+      clearTimers();
+      ref.completed = false;
+      ref.cancelledError = null;
+      ref.state = advanceElevatorTransitionToTraveling(
+        beginElevatorTransitionState(
+          { ...ref.state, active: false, phase: ELEVATOR_TRANSITION_PHASES.IDLE },
+          { fromLevel, toLevel, transitionId }
+        )
+      );
+      const activeId = ref.state.transitionId;
+      ref.minTravelElapsed = { transitionId: activeId, elapsed: false };
+
+      ref.timers.phaseTimeoutId = setTimeout(() => {
+        if (ref.completed || ref.state.transitionId !== activeId) return;
+        ref.minTravelElapsed = { transitionId: activeId, elapsed: true };
+        if (
+          ref.state.phase === ELEVATOR_TRANSITION_PHASES.TRAVELING &&
+          ref.state.mazeCommitted &&
+          ref.state.sceneReady
+        ) {
+          ref.completed = true;
+          clearTimers();
+          ref.openCount += 1;
+          ref.state = advanceElevatorTransitionToOpening(ref.state);
+        }
+      }, timings.travelMinDurationMs);
+
+      ref.timers.safetyTimeoutId = setTimeout(() => {
+        ref.timers.safetyTimeoutId = null;
+        if (ref.completed) return;
+        const outcome = resolveElevatorTravelTimeoutOutcome(ref.state, {
+          stage: 'initial',
+          transitionId: activeId,
+        });
+        if (!outcome) return;
+
+        if (outcome.action === ELEVATOR_READINESS_TIMEOUT_ACTIONS.OPEN) {
+          ref.completed = true;
+          ref.minTravelElapsed = { transitionId: activeId, elapsed: true };
+          clearTimers();
+          ref.openCount += 1;
+          ref.state = advanceElevatorTransitionToOpening(ref.state);
+          return;
+        }
+
+        if (outcome.action === ELEVATOR_READINESS_TIMEOUT_ACTIONS.WAIT_GRACE) {
+          ref.timers.graceTimeoutId = setTimeout(() => {
+            ref.timers.graceTimeoutId = null;
+            if (ref.completed) return;
+            ref.completed = true;
+            clearTimers();
+            const graceOutcome = resolveElevatorTravelTimeoutOutcome(ref.state, {
+              stage: 'grace',
+              transitionId: activeId,
+            });
+            if (!graceOutcome) return;
+            if (graceOutcome.action === ELEVATOR_READINESS_TIMEOUT_ACTIONS.OPEN) {
+              ref.minTravelElapsed = { transitionId: activeId, elapsed: true };
+              ref.openCount += 1;
+              ref.state = advanceElevatorTransitionToOpening(ref.state);
+              return;
+            }
+            cancel(new Error(graceOutcome.error));
+          }, resolvedGraceMs);
+          return;
+        }
+
+        cancel(new Error(outcome.error));
+      }, timings.maxTravelTimeoutMs);
+
+      return activeId;
+    };
+
+    const commitMaze = (transitionId) => {
+      if (!ref.state.active || ref.state.transitionId !== transitionId) return;
+      ref.state = markElevatorTransitionMazeCommitted(ref.state);
+    };
+
+    const reportSceneReady = (transitionId) => {
+      if (!ref.state.active || ref.state.transitionId !== transitionId) return;
+      ref.state = markElevatorTransitionSceneReady(ref.state);
+      if (
+        ref.state.phase === ELEVATOR_TRANSITION_PHASES.TRAVELING &&
+        ref.state.mazeCommitted &&
+        ref.state.sceneReady &&
+        ref.minTravelElapsed.transitionId === transitionId &&
+        ref.minTravelElapsed.elapsed
+      ) {
+        ref.completed = true;
+        clearTimers();
+        ref.openCount += 1;
+        ref.state = advanceElevatorTransitionToOpening(ref.state);
+      }
+    };
+
+    return {
+      ref,
+      timings,
+      resolvedGraceMs,
+      startTraveling,
+      commitMaze,
+      reportSceneReady,
+      cancel,
+      clearTimers,
+    };
+  }
+
+  it('resolves readiness grace ms with safe default and minimum floor', () => {
+    expect(resolveElevatorReadinessGraceMs()).toBe(DEFAULT_ELEVATOR_READINESS_GRACE_MS);
+    expect(resolveElevatorReadinessGraceMs({ readinessGraceTimeoutMs: 0 })).toBe(
+      DEFAULT_ELEVATOR_READINESS_GRACE_MS
+    );
+    expect(resolveElevatorReadinessGraceMs({ readinessGraceTimeoutMs: -50 })).toBe(
+      DEFAULT_ELEVATOR_READINESS_GRACE_MS
+    );
+    expect(resolveElevatorReadinessGraceMs({ readinessGraceTimeoutMs: 25 })).toBe(100);
+    expect(resolveElevatorReadinessGraceMs({ readinessGraceTimeoutMs: 1800 })).toBe(1800);
+  });
+
+  it('opens normally when replacement scene becomes ready before timeout', () => {
+    const h = createTravelHarness();
+    const id = h.startTraveling();
+    h.commitMaze(id);
+    h.reportSceneReady(id);
+
+    jest.advanceTimersByTime(h.timings.travelMinDurationMs);
+    expect(h.ref.state.phase).toBe(ELEVATOR_TRANSITION_PHASES.OPENING_DOORS);
+    expect(h.ref.openCount).toBe(1);
+    expect(h.ref.cancelledError).toBeNull();
+  });
+
+  it('opens cleanly when scene readiness arrives near the initial timeout boundary', () => {
+    const h = createTravelHarness();
+    const id = h.startTraveling();
+    h.commitMaze(id);
+
+    jest.advanceTimersByTime(h.timings.maxTravelTimeoutMs - 10);
+    expect(h.ref.state.phase).toBe(ELEVATOR_TRANSITION_PHASES.TRAVELING);
+    expect(h.ref.openCount).toBe(0);
+
+    h.reportSceneReady(id);
+    expect(h.ref.state.phase).toBe(ELEVATOR_TRANSITION_PHASES.OPENING_DOORS);
+    expect(h.ref.openCount).toBe(1);
+
+    jest.advanceTimersByTime(h.timings.maxTravelTimeoutMs + h.resolvedGraceMs);
+    expect(h.ref.openCount).toBe(1);
+    expect(h.ref.cancelledError).toBeNull();
+  });
+
+  it('does not force-open doors when maze is committed but scene is not ready at initial timeout', () => {
+    const h = createTravelHarness();
+    const id = h.startTraveling();
+    h.commitMaze(id);
+
+    jest.advanceTimersByTime(h.timings.maxTravelTimeoutMs);
+    expect(h.ref.state.active).toBe(true);
+    expect(h.ref.state.phase).toBe(ELEVATOR_TRANSITION_PHASES.TRAVELING);
+    expect(h.ref.openCount).toBe(0);
+    expect(h.ref.timers.graceTimeoutId).not.toBeNull();
+    expect(h.ref.cancelledError).toBeNull();
+  });
+
+  it('opens smoothly when readiness arrives during the recovery grace period', () => {
+    const h = createTravelHarness();
+    const id = h.startTraveling();
+    h.commitMaze(id);
+
+    jest.advanceTimersByTime(h.timings.maxTravelTimeoutMs + 500);
+    expect(h.ref.state.phase).toBe(ELEVATOR_TRANSITION_PHASES.TRAVELING);
+    expect(h.ref.openCount).toBe(0);
+
+    h.reportSceneReady(id);
+    expect(h.ref.state.phase).toBe(ELEVATOR_TRANSITION_PHASES.OPENING_DOORS);
+    expect(h.ref.openCount).toBe(1);
+    expect(h.ref.timers.graceTimeoutId).toBeNull();
+    expect(h.ref.cancelledError).toBeNull();
+  });
+
+  it('recovers via bounded cancellation without opening doors when readiness never arrives', () => {
+    const h = createTravelHarness();
+    const id = h.startTraveling();
+    h.commitMaze(id);
+
+    jest.advanceTimersByTime(h.timings.maxTravelTimeoutMs + h.resolvedGraceMs);
+    expect(h.ref.openCount).toBe(0);
+    expect(h.ref.state.active).toBe(false);
+    expect(h.ref.state.phase).toBe(ELEVATOR_TRANSITION_PHASES.IDLE);
+    expect(h.ref.cancelledError).toMatch(/scene readiness/i);
+    expect(h.ref.timers.phaseTimeoutId).toBeNull();
+    expect(h.ref.timers.safetyTimeoutId).toBeNull();
+    expect(h.ref.timers.graceTimeoutId).toBeNull();
+  });
+
+  it('cancels pending readiness grace timeout cleanly on transition cancellation', () => {
+    const h = createTravelHarness();
+    const id = h.startTraveling();
+    h.commitMaze(id);
+
+    jest.advanceTimersByTime(h.timings.maxTravelTimeoutMs);
+    expect(h.ref.timers.graceTimeoutId).not.toBeNull();
+
+    h.cancel(new Error('manual cancel'));
+    expect(h.ref.timers.graceTimeoutId).toBeNull();
+    expect(h.ref.state.active).toBe(false);
+
+    jest.advanceTimersByTime(h.resolvedGraceMs * 2);
+    expect(h.ref.openCount).toBe(0);
+    expect(h.ref.cancelledError).toBe('manual cancel');
+  });
+
+  it('invalidates stale readiness timeout callbacks on restart and newer transitions', () => {
+    const h = createTravelHarness();
+    const firstId = h.startTraveling({ fromLevel: 1, toLevel: 2, transitionId: 1 });
+    h.commitMaze(firstId);
+    jest.advanceTimersByTime(h.timings.maxTravelTimeoutMs);
+    expect(h.ref.timers.graceTimeoutId).not.toBeNull();
+
+    // Simulate stale callback evaluation after a newer transition starts
+    const staleStateSnapshot = h.ref.state;
+    const secondId = h.startTraveling({ fromLevel: 2, toLevel: 3, transitionId: 2 });
+    expect(secondId).toBe(2);
+    expect(
+      resolveElevatorTravelTimeoutOutcome(h.ref.state, {
+        stage: 'grace',
+        transitionId: firstId,
+      })
+    ).toBeNull();
+    expect(staleStateSnapshot.transitionId).toBe(1);
+
+    h.commitMaze(secondId);
+    h.reportSceneReady(secondId);
+    jest.advanceTimersByTime(h.timings.travelMinDurationMs);
+    expect(h.ref.state.phase).toBe(ELEVATOR_TRANSITION_PHASES.OPENING_DOORS);
+    expect(h.ref.state.transitionId).toBe(2);
+    expect(h.ref.openCount).toBe(1);
+    expect(h.ref.cancelledError).toBeNull();
+  });
+
+  it('never opens doors before confirmed scene readiness under reduced motion', () => {
+    const h = createTravelHarness({ reducedMotion: true });
+    expect(h.timings.travelMinDurationMs).toBe(
+      DEFAULT_ELEVATOR_TRANSITION_CONFIG.reducedMotionTravelMs
+    );
+
+    const id = h.startTraveling();
+    h.commitMaze(id);
+
+    jest.advanceTimersByTime(h.timings.travelMinDurationMs);
+    expect(h.ref.state.phase).toBe(ELEVATOR_TRANSITION_PHASES.TRAVELING);
+    expect(h.ref.openCount).toBe(0);
+
+    jest.advanceTimersByTime(h.timings.maxTravelTimeoutMs);
+    expect(h.ref.state.phase).toBe(ELEVATOR_TRANSITION_PHASES.TRAVELING);
+    expect(h.ref.openCount).toBe(0);
+
+    h.reportSceneReady(id);
+    expect(h.ref.state.phase).toBe(ELEVATOR_TRANSITION_PHASES.OPENING_DOORS);
+    expect(h.ref.openCount).toBe(1);
+  });
+
+  it('cancels immediately at initial timeout when maze was never committed', () => {
+    const h = createTravelHarness();
+    h.startTraveling();
+
+    jest.advanceTimersByTime(h.timings.maxTravelTimeoutMs);
+    expect(h.ref.openCount).toBe(0);
+    expect(h.ref.state.active).toBe(false);
+    expect(h.ref.cancelledError).toMatch(/before maze load/i);
+  });
+
+  it('verifies GameplayScreen wires bounded graceTimeoutId and removes forced opening', () => {
+    const gameplaySrc = fs.readFileSync(
+      path.join(__dirname, '..', '..', 'src', 'screens', 'GameplayScreen.jsx'),
+      'utf8'
+    );
+    expect(gameplaySrc).toContain('graceTimeoutId: null');
+    expect(gameplaySrc).toContain('clearTimeout(timers.graceTimeoutId)');
+    expect(gameplaySrc).toContain('resolveElevatorTravelTimeoutOutcome(');
+    expect(gameplaySrc).toContain('resolveElevatorReadinessGraceMs(');
+    expect(gameplaySrc).not.toContain('advanceElevatorTransitionToOpening(prev, {\n              force: true');
+    expect(gameplaySrc).not.toContain('advanceElevatorTransitionToOpening(prev, { force: true })');
   });
 });
 

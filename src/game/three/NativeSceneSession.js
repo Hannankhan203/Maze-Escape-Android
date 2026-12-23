@@ -77,7 +77,10 @@ import {
   PLAYER_PRESENTATION_MODES,
   resolvePlayerStartOrientation,
 } from './buildPlayer';
-import { COLLECTIBLE_TYPES } from '../mechanics/collectiblesConfig';
+import {
+  COLLECTIBLE_CONFIG,
+  COLLECTIBLE_TYPES,
+} from '../mechanics/collectiblesConfig';
 import {
   CAMERA_MODES,
   FRAME_LOOP_DEFAULTS,
@@ -8319,23 +8322,27 @@ export class NativeSceneSession {
   }
 
   _stepFlashlightAndBattery(dt) {
-    if (this._flashlightActive && !this._isGameOver && !this._hasWon) {
-      this._battery = Math.max(
-        0,
-        this._battery - this._batteryDrainRate * dt
-      );
-      if (this._battery <= 0) {
-        this._flashlightActive = false;
-        this._applySpotlightLightState(this._elapsedSec);
-        this._publishFlashlightHud(true, 'depleted');
-        this._publishSpecialCameraState(false);
-        return;
+    const safeDt = Number.isFinite(dt) && dt > 0 ? dt : 0;
+    const freezeBattery = this.isSequenceProtected();
+    if (!freezeBattery && safeDt > 0) {
+      if (this._flashlightActive && !this._isGameOver && !this._hasWon) {
+        this._battery = Math.max(
+          0,
+          this._battery - this._batteryDrainRate * safeDt
+        );
+        if (this._battery <= 0) {
+          this._flashlightActive = false;
+          this._applySpotlightLightState(this._elapsedSec);
+          this._publishFlashlightHud(true, 'depleted');
+          this._publishSpecialCameraState(false);
+          return;
+        }
+      } else if (!this._flashlightActive && !this._isGameOver && !this._hasWon) {
+        this._battery = Math.min(
+          this._maxBattery,
+          this._battery + this._batteryRechargeRate * safeDt
+        );
       }
-    } else if (!this._flashlightActive && !this._isGameOver && !this._hasWon) {
-      this._battery = Math.min(
-        this._maxBattery,
-        this._battery + this._batteryRechargeRate * dt
-      );
     }
 
     this._applySpotlightLightState(this._elapsedSec);
@@ -8348,6 +8355,7 @@ export class NativeSceneSession {
       this._paused ||
       this._isGameOver ||
       this._hasWon ||
+      this.isSequenceProtected() ||
       this._arrivalInteraction?.active
     ) {
       return false;
@@ -8750,9 +8758,12 @@ export class NativeSceneSession {
         this._emitPickupRejected(entry, 'health_full', nowMs, contact);
         return;
       }
-      const restorePct = Number.isFinite(entry.restorePercent)
-        ? entry.restorePercent
-        : 35;
+      const defaultRestorePct =
+        COLLECTIBLE_CONFIG[COLLECTIBLE_TYPES.HEALTH_CAPSULE]?.restorePercent ?? 25;
+      const restorePct =
+        Number.isFinite(entry.restorePercent) && entry.restorePercent > 0
+          ? entry.restorePercent
+          : defaultRestorePct;
       const healAmount = Math.round((maxHp * restorePct) / 100);
       this._gameplayState.health = Math.min(maxHp, hp + healAmount);
     } else if (entry.type === COLLECTIBLE_TYPES.ENERGY_CELL) {
@@ -8760,9 +8771,12 @@ export class NativeSceneSession {
         this._emitPickupRejected(entry, 'battery_full', nowMs, contact);
         return;
       }
-      const restorePct = Number.isFinite(entry.restorePercent)
-        ? entry.restorePercent
-        : 30;
+      const defaultRestorePct =
+        COLLECTIBLE_CONFIG[COLLECTIBLE_TYPES.ENERGY_CELL]?.restorePercent ?? 30;
+      const restorePct =
+        Number.isFinite(entry.restorePercent) && entry.restorePercent > 0
+          ? entry.restorePercent
+          : defaultRestorePct;
       const amount = Math.round((this._maxBattery * restorePct) / 100);
       this.restoreBattery(amount, { reason: 'pickup' });
     } else if (entry.type === COLLECTIBLE_TYPES.FLARE_AMMO) {

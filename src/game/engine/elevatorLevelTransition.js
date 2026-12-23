@@ -218,6 +218,72 @@ export function finishElevatorTransitionState(state) {
   };
 }
 
+export const DEFAULT_ELEVATOR_READINESS_GRACE_MS = 3000;
+
+export const ELEVATOR_READINESS_TIMEOUT_ACTIONS = Object.freeze({
+  OPEN: 'open',
+  WAIT_GRACE: 'wait_grace',
+  RECOVER_CANCEL: 'recover_cancel',
+});
+
+/**
+ * Resolves the bounded grace duration to keep the elevator sealed while
+ * awaiting scene readiness after a maze commit has already succeeded.
+ */
+export function resolveElevatorReadinessGraceMs(config = null) {
+  const raw =
+    config && typeof config === 'object'
+      ? config.readinessGraceTimeoutMs
+      : undefined;
+  const numeric = Number(raw);
+  if (!Number.isFinite(numeric) || numeric <= 0) {
+    return DEFAULT_ELEVATOR_READINESS_GRACE_MS;
+  }
+  return Math.max(100, numeric);
+}
+
+/**
+ * Deterministically evaluates what the elevator transition should do when a
+ * travel timeout fires without ever forcing doors open on an unready scene.
+ */
+export function resolveElevatorTravelTimeoutOutcome(
+  state,
+  { stage = 'initial', transitionId } = {}
+) {
+  if (!state?.active || state.phase !== ELEVATOR_TRANSITION_PHASES.TRAVELING) {
+    return null;
+  }
+  if (transitionId !== undefined && state.transitionId !== transitionId) {
+    return null;
+  }
+  if (state.mazeCommitted && state.sceneReady) {
+    return {
+      action: ELEVATOR_READINESS_TIMEOUT_ACTIONS.OPEN,
+      reason: 'ready',
+      error: null,
+    };
+  }
+  if (state.mazeCommitted && !state.sceneReady) {
+    if (stage === 'initial') {
+      return {
+        action: ELEVATOR_READINESS_TIMEOUT_ACTIONS.WAIT_GRACE,
+        reason: 'scene_not_ready',
+        error: null,
+      };
+    }
+    return {
+      action: ELEVATOR_READINESS_TIMEOUT_ACTIONS.RECOVER_CANCEL,
+      reason: 'scene_readiness_timeout',
+      error: 'Elevator transition timed out waiting for scene readiness',
+    };
+  }
+  return {
+    action: ELEVATOR_READINESS_TIMEOUT_ACTIONS.RECOVER_CANCEL,
+    reason: 'maze_load_timeout',
+    error: 'Elevator transition timed out before maze load',
+  };
+}
+
 export function cancelElevatorTransitionState(state, error = null) {
   const prevId = Number(state?.transitionId) || 0;
   return {
