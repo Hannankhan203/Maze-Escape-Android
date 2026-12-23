@@ -303,6 +303,85 @@ export function findTouchByIdentifier(touchList, identifier) {
   return null;
 }
 
+export function normalizeEdgePadding(padding = 0, fallback = 0) {
+  if (typeof padding === 'number' && Number.isFinite(padding)) {
+    return { top: padding, right: padding, bottom: padding, left: padding };
+  }
+  if (padding && typeof padding === 'object') {
+    return {
+      top: Number.isFinite(padding.top) ? padding.top : fallback,
+      right: Number.isFinite(padding.right) ? padding.right : fallback,
+      bottom: Number.isFinite(padding.bottom) ? padding.bottom : fallback,
+      left: Number.isFinite(padding.left) ? padding.left : fallback,
+    };
+  }
+  const safeFallback = Number.isFinite(fallback) ? fallback : 0;
+  return {
+    top: safeFallback,
+    right: safeFallback,
+    bottom: safeFallback,
+    left: safeFallback,
+  };
+}
+
+export function resolveMinTouchTargetPadding(
+  rect,
+  minSize = 44,
+  basePadding = 6,
+  maxPadding = null
+) {
+  const base = normalizeEdgePadding(basePadding, 0);
+  const rw = Number.isFinite(rect?.width) ? Math.max(0, rect.width) : 0;
+  const rh = Number.isFinite(rect?.height) ? Math.max(0, rect.height) : 0;
+  const safeMin = Number.isFinite(minSize) && minSize > 0 ? minSize : 44;
+
+  const capTop =
+    maxPadding && Number.isFinite(maxPadding.top) ? maxPadding.top : Infinity;
+  const capRight =
+    maxPadding && Number.isFinite(maxPadding.right)
+      ? maxPadding.right
+      : Infinity;
+  const capBottom =
+    maxPadding && Number.isFinite(maxPadding.bottom)
+      ? maxPadding.bottom
+      : Infinity;
+  const capLeft =
+    maxPadding && Number.isFinite(maxPadding.left) ? maxPadding.left : Infinity;
+
+  let left = Math.min(base.left, capLeft);
+  let right = Math.min(base.right, capRight);
+  let top = Math.min(base.top, capTop);
+  let bottom = Math.min(base.bottom, capBottom);
+
+  const deficitX = Math.max(0, safeMin - (rw + left + right));
+  if (deficitX > 0) {
+    const addLeft = Math.min(Math.max(0, capLeft - left), Math.ceil(deficitX / 2));
+    left += addLeft;
+    const remX = Math.max(0, safeMin - (rw + left + right));
+    const addRight = Math.min(Math.max(0, capRight - right), remX);
+    right += addRight;
+    const stillRemX = Math.max(0, safeMin - (rw + left + right));
+    if (stillRemX > 0) {
+      left += Math.min(Math.max(0, capLeft - left), stillRemX);
+    }
+  }
+
+  const deficitY = Math.max(0, safeMin - (rh + top + bottom));
+  if (deficitY > 0) {
+    const addTop = Math.min(Math.max(0, capTop - top), Math.ceil(deficitY / 2));
+    top += addTop;
+    const remY = Math.max(0, safeMin - (rh + top + bottom));
+    const addBottom = Math.min(Math.max(0, capBottom - bottom), remY);
+    bottom += addBottom;
+    const stillRemY = Math.max(0, safeMin - (rh + top + bottom));
+    if (stillRemY > 0) {
+      top += Math.min(Math.max(0, capTop - top), stillRemY);
+    }
+  }
+
+  return { top, right, bottom, left };
+}
+
 export function isPointInRect(x, y, rect, padding = 0) {
   if (!rect || typeof rect !== 'object') {
     return false;
@@ -314,7 +393,7 @@ export function isPointInRect(x, y, rect, padding = 0) {
   const ry = Number(rect.y);
   const rw = Number(rect.width);
   const rh = Number(rect.height);
-  const pad = Number.isFinite(padding) ? padding : 0;
+  const pad = normalizeEdgePadding(padding, 0);
 
   if (
     !Number.isFinite(rx) ||
@@ -328,10 +407,10 @@ export function isPointInRect(x, y, rect, padding = 0) {
   }
 
   return (
-    x >= rx - pad &&
-    x <= rx + rw + pad &&
-    y >= ry - pad &&
-    y <= ry + rh + pad
+    x >= rx - pad.left &&
+    x <= rx + rw + pad.right &&
+    y >= ry - pad.top &&
+    y <= ry + rh + pad.bottom
   );
 }
 
@@ -659,7 +738,13 @@ export function createTouchControlRouter(callbacks = {}) {
           }
 
           const point = extractTouchPoint(rawTouch, originOffset);
-          const releaseSlop = (btn?.padding ?? 6) + 18;
+          const basePad = normalizeEdgePadding(btn?.padding, 6);
+          const releaseSlop = {
+            top: basePad.top + 18,
+            right: basePad.right + 18,
+            bottom: basePad.bottom + 18,
+            left: basePad.left + 18,
+          };
           const releasedInside =
             btn &&
             (point ? isPointInRect(point.x, point.y, btn, releaseSlop) : true);

@@ -11,14 +11,13 @@ import {
   Pressable,
   StyleSheet,
   Text,
-  useWindowDimensions,
   View,
 } from 'react-native';
 import { useAuth } from '../../context/useAuth';
+import { useKeyboardMetrics } from '../../hooks/useKeyboardMetrics';
 import {
   COLORS,
   FONT_FAMILIES,
-  FONT_WEIGHTS,
   RADII,
   SHADOWS,
   SPACING,
@@ -68,7 +67,7 @@ export default function AccountStatusBar({
   placement = 'start',
   onOpenAuthModal = null,
 }) {
-  const { width: windowWidth } = useWindowDimensions();
+  const { stableWidth: windowWidth } = useKeyboardMetrics();
   const {
     email,
     isGuest,
@@ -355,7 +354,6 @@ const styles = StyleSheet.create({
   },
   statusLabel: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
     fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 0.3,
     color: COLORS.textSecondary,
@@ -367,8 +365,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 7,
     maxWidth: 260,
-    minHeight: 32,
-    paddingVertical: 4,
+    minHeight: 44,
+    paddingVertical: 6,
     paddingHorizontal: 9,
     borderRadius: RADII.sm,
     backgroundColor: COLORS.bgRecessed,
@@ -403,8 +401,7 @@ const styles = StyleSheet.create({
   },
   roleText: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: 11,
+    fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 0.6,
     textTransform: 'uppercase',
     color: COLORS.textSecondary,
@@ -413,7 +410,6 @@ const styles = StyleSheet.create({
   },
   identityText: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
     fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textPrimary,
     includeFontPadding: false,
@@ -426,8 +422,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   actionBtn: {
-    minHeight: 32,
-    paddingVertical: 5,
+    minHeight: 44,
+    paddingVertical: 6,
     paddingHorizontal: 10,
     borderRadius: RADII.sm,
     borderWidth: 1,
@@ -453,8 +449,7 @@ const styles = StyleSheet.create({
   },
   actionBtnText: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: 11.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 0.4,
     textTransform: 'uppercase',
     color: COLORS.textPrimary,
@@ -487,15 +482,14 @@ const styles = StyleSheet.create({
     includeFontPadding: false,
   },
   errorDismissBtn: {
-    minWidth: 26,
-    minHeight: 26,
+    minWidth: 44,
+    minHeight: 44,
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: RADII.xs,
   },
   errorDismissText: {
     fontFamily: FONT_FAMILIES.body.bold,
-    fontWeight: FONT_WEIGHTS.bold,
     fontSize: 16,
     lineHeight: 18,
     color: COLORS.errorText,

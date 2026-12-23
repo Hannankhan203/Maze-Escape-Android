@@ -835,10 +835,10 @@ function createMazeSceneController({
   projectileRoot.name = 'maze-flare-projectiles';
   root.add(projectileRoot);
 
-  const flarePointLight = new THREE.PointLight(0xff7733, 3.2, 11, 1.8);
+  const flarePointLight = new THREE.PointLight(0xff7733, 0, 11, 1.8);
   flarePointLight.name = 'maze-flare-projectile-light';
   flarePointLight.castShadow = false;
-  flarePointLight.visible = false;
+  flarePointLight.visible = (activeConfig?.environment?.maxDynamicLights || 0) > 0;
   projectileRoot.add(flarePointLight);
 
   const projectilePool = [];
@@ -1000,9 +1000,12 @@ function createMazeSceneController({
       flarePointLight.intensity = newestSlot.impacted
         ? Math.max(0, 3.2 * (1 - newestSlot.linger / FLARE_IMPACT_LINGER_SEC))
         : 3.2;
-      flarePointLight.visible = true;
+      if (!flarePointLight.visible) {
+        flarePointLight.visible = true;
+      }
     } else {
-      flarePointLight.visible = false;
+      flarePointLight.intensity = 0;
+      flarePointLight.visible = allowDynamicLight;
     }
   };
 
@@ -1118,8 +1121,10 @@ function createMazeSceneController({
       });
     }
 
-    if ((activeConfig?.environment?.maxDynamicLights || 0) <= 0) {
-      flarePointLight.visible = false;
+    const allowFlareDynamicLight = (activeConfig?.environment?.maxDynamicLights || 0) > 0;
+    flarePointLight.visible = allowFlareDynamicLight;
+    if (!allowFlareDynamicLight) {
+      flarePointLight.intensity = 0;
     }
 
     if (parts.elevatorSceneryGroup) {
@@ -1267,7 +1272,8 @@ function createMazeSceneController({
         projectilePool[i].active = false;
         projectilePool[i].group.visible = false;
       }
-      flarePointLight.visible = false;
+      flarePointLight.intensity = 0;
+      flarePointLight.visible = (activeConfig?.environment?.maxDynamicLights || 0) > 0;
     },
     syncCollectibleState(state = {}) {
       if (disposed) return;

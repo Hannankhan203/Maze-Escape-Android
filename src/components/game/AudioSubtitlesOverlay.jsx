@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Animated, Easing, StyleSheet, Text, View } from 'react-native';
-import { COLORS, FONT_FAMILIES, FONT_WEIGHTS, RADII, SPACING } from '../../theme/tokens';
+import { COLORS, FONT_FAMILIES, RADII, SPACING } from '../../theme/tokens';
 import {
   SUBTITLE_LIFETIME_MS,
   SUBTITLE_MAX_ENTRIES,
@@ -179,7 +179,7 @@ const styles = StyleSheet.create({
   item: {
     backgroundColor: 'rgba(10, 15, 24, 0.88)',
     borderWidth: 1,
-    borderColor: 'rgba(56, 189, 248, 0.28)',
+    borderColor: COLORS.cyanSubtleBorder,
     borderRadius: RADII.sm,
     paddingHorizontal: SPACING[2] + 2,
     paddingVertical: SPACING[1] + 1,
@@ -191,9 +191,8 @@ const styles = StyleSheet.create({
   },
   itemText: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: 11,
-    lineHeight: 15,
+    fontSize: 12,
+    lineHeight: 17,
     letterSpacing: 0.35,
     color: COLORS.textPrimary,
     textAlign: 'right',

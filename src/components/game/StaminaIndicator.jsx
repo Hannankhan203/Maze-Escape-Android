@@ -1,5 +1,6 @@
 import React, { memo } from 'react';
-import { StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
+import { useKeyboardMetrics } from '../../hooks/useKeyboardMetrics';
 import {
   DEFAULT_MAX_STAMINA,
   LOW_STAMINA_RATIO_THRESHOLD,
@@ -9,7 +10,6 @@ import {
 import {
   COLORS,
   FONT_FAMILIES,
-  FONT_WEIGHTS,
   RADII,
   SPACING,
 } from '../../theme/tokens';
@@ -35,7 +35,7 @@ function StaminaIndicator({
   style = null,
   testID = 'stamina-indicator',
 }) {
-  const { width: windowWidth } = useWindowDimensions();
+  const { stableWidth: windowWidth } = useKeyboardMetrics();
 
   if (!visible) {
     return null;
@@ -123,9 +123,14 @@ function StaminaIndicator({
       testID={testID}
     >
       <View style={styles.headerRow}>
-        <Text style={styles.title}>STAMINA</Text>
+        <Text numberOfLines={1} style={styles.title}>
+          STAMINA
+        </Text>
         {badgeText ? (
           <Text
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.82}
             style={[
               styles.badgeText,
               badgeStyle,
@@ -171,7 +176,7 @@ const styles = StyleSheet.create({
     paddingVertical: SPACING[1],
     paddingHorizontal: SPACING[2],
     borderRadius: RADII.xs,
-    backgroundColor: 'rgba(12, 18, 28, 0.8)',
+    backgroundColor: COLORS.hudPanelBg,
     borderWidth: 1,
     borderColor: COLORS.borderActive,
     gap: 3,
@@ -184,29 +189,28 @@ const styles = StyleSheet.create({
   },
   containerExhausted: {
     borderColor: COLORS.errorBorder,
-    backgroundColor: 'rgba(28, 12, 18, 0.84)',
+    backgroundColor: COLORS.hudDangerCardBg,
   },
   headerRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: SPACING[1],
-    minHeight: 11,
+    minHeight: 14,
   },
   title: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: 8.5,
-    letterSpacing: 1.0,
+    fontSize: 10.5,
+    letterSpacing: 0.9,
     color: COLORS.textSecondary,
     includeFontPadding: false,
   },
   badgeText: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 8,
-    letterSpacing: 0.7,
+    fontSize: 10,
+    letterSpacing: 0.5,
     includeFontPadding: false,
+    flexShrink: 1,
   },
   badgeStatic: {
     opacity: 0.95,
@@ -225,7 +229,7 @@ const styles = StyleSheet.create({
     width: '100%',
     height: 4,
     borderRadius: RADII.xs,
-    backgroundColor: 'rgba(241, 245, 249, 0.1)',
+    backgroundColor: COLORS.hudTrackBg,
     overflow: 'hidden',
   },
   fill: {

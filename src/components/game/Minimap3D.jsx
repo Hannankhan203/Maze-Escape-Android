@@ -48,8 +48,8 @@ import {
   resolveWayfinderObjectiveTarget,
 } from '../../game/mechanics/wayfinder';
 import {
+  COLORS,
   FONT_FAMILIES,
-  FONT_WEIGHTS,
   RADII,
 } from '../../theme/tokens';
 
@@ -2932,7 +2932,7 @@ const styles = StyleSheet.create({
     borderColor: MINIMAP_COLORS.frameBorder,
     backgroundColor: MINIMAP_COLORS.frameBg,
     overflow: 'hidden',
-    shadowColor: '#06090e',
+    shadowColor: COLORS.shadowDeep,
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.55,
     shadowRadius: 12,
@@ -2958,7 +2958,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: MINIMAP_COLORS.hintBannerBorder,
     backgroundColor: MINIMAP_COLORS.hintBannerBg,
-    shadowColor: '#06090e',
+    shadowColor: COLORS.shadowDeep,
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.55,
     shadowRadius: 12,
@@ -2970,14 +2970,13 @@ const styles = StyleSheet.create({
   },
   hintBannerText: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 9.5,
+    fontSize: 12,
     letterSpacing: 0.4,
     textTransform: 'uppercase',
     color: MINIMAP_COLORS.hintBannerText,
     includeFontPadding: false,
   },
   hintBannerTextNarrow: {
-    fontSize: 8.5,
+    fontSize: 11,
   },
 });

@@ -18,7 +18,6 @@ import { useKeyboardMetrics } from '../hooks/useKeyboardMetrics';
 import {
   COLORS,
   FONT_FAMILIES,
-  FONT_WEIGHTS,
   LAYOUT,
   SHADOWS,
   SPACING,
@@ -32,7 +31,7 @@ const START_SCREEN_BACKGROUND = getStartScreenBackgroundAsset();
 const SCRIM_COLORS = [COLORS.startScrimTop, COLORS.startScrimBottom];
 const EDGE_VIGNETTE_COLORS = [
   'rgba(5, 7, 11, 0.44)',
-  'rgba(5, 7, 11, 0)',
+  COLORS.scrimClear,
   'rgba(5, 7, 11, 0.44)',
 ];
 const EDGE_VIGNETTE_LOCATIONS = [0, 0.5, 1];
@@ -988,7 +987,6 @@ const styles = StyleSheet.create({
   },
   title: {
     fontFamily: FONT_FAMILIES.display.bold,
-    fontWeight: FONT_WEIGHTS.bold,
     color: COLORS.textPrimary,
     textAlign: 'center',
     textTransform: 'uppercase',
@@ -1031,7 +1029,7 @@ const styles = StyleSheet.create({
   },
   sandboxEntryHint: {
     fontFamily: FONT_FAMILIES.mono.regular,
-    fontSize: 10.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.player,
     textAlign: 'center',
     includeFontPadding: false,

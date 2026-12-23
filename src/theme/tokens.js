@@ -62,6 +62,8 @@ export const COLORS = Object.freeze({
   dangerHover: '#FB7185',
   dangerLip: '#9F1239',
   dangerText: '#FFF1F2',
+  dangerVignetteBg: 'rgba(159, 18, 57, 0.34)',
+  dangerVignetteBorder: 'rgba(244, 63, 94, 0.42)',
 
   // 4. Bevels & Top Inner Highlights
   bevelStone: 'rgba(241, 245, 249, 0.08)',
@@ -126,6 +128,72 @@ export const COLORS = Object.freeze({
   warningText: '#FDE68A',
 
   inputFocusRing: 'rgba(245, 158, 11, 0.22)',
+
+  // 6b. Extended Semantic UI, HUD, Ability & Surface Tokens (VIS-014)
+  dangerLight: '#F87171',
+  dangerRed: '#EF4444',
+  dangerSoft: '#FECACA',
+  dangerSubtleBg: 'rgba(239, 68, 68, 0.14)',
+  dangerSubtleBorder: 'rgba(239, 68, 68, 0.48)',
+  dangerDeepBg: 'rgba(220, 38, 38, 0.48)',
+
+  playerSoft: '#FEF3C7',
+  playerSubtleBg: 'rgba(245, 158, 11, 0.16)',
+  playerGlowSoft: 'rgba(245, 158, 11, 0.18)',
+  playerGlowMedium: 'rgba(245, 158, 11, 0.2)',
+  playerSubtleBgStrong: 'rgba(245, 158, 11, 0.22)',
+  playerBorderStrong: 'rgba(245, 158, 11, 0.45)',
+  playerBorderHover: 'rgba(251, 191, 36, 0.6)',
+
+  shardViolet: '#A855F7',
+  shardVioletGlow: '#E9D5FF',
+  shardVioletSoft: '#C4B5FD',
+  shardVioletSubtleBg: 'rgba(168, 85, 247, 0.14)',
+  shardVioletBorder: 'rgba(168, 85, 247, 0.36)',
+  shardVioletBorderStrong: 'rgba(168, 85, 247, 0.45)',
+
+  cyanBright: '#22D3EE',
+  cyanIce: '#67E8F9',
+  cyanSubtleBg: 'rgba(56, 189, 248, 0.14)',
+  cyanSubtleBorder: 'rgba(56, 189, 248, 0.28)',
+  cyanGlowClear: 'rgba(56, 189, 248, 0)',
+
+  tealBright: '#2DD4BF',
+  tealSoft: '#99F6E4',
+  tealBg: 'rgba(13, 45, 42, 0.88)',
+
+  exitSoft: '#D1FAE5',
+  exitSubtleBg: 'rgba(16, 185, 129, 0.12)',
+  exitSubtleBorder: 'rgba(16, 185, 129, 0.45)',
+
+  shadowDeep: '#06090E',
+  slate900: '#1E293B',
+  slate700: '#334155',
+  subPageRootBg: 'rgba(6, 9, 15, 0.90)',
+  subPageHeaderBg: 'rgba(9, 13, 20, 0.72)',
+  scrimClear: 'rgba(5, 7, 11, 0)',
+  hairlinePressed: 'rgba(255, 255, 255, 0.06)',
+
+  hudPanelBg: 'rgba(12, 18, 28, 0.8)',
+  hudPanelDarkBg: 'rgba(11, 16, 26, 0.84)',
+  hudPanelDenseBg: 'rgba(11, 16, 26, 0.92)',
+  hudSurfaceDark: 'rgba(12, 17, 26, 0.92)',
+  hudSurfaceCard: 'rgba(13, 19, 30, 0.9)',
+  hudButtonBg: 'rgba(13, 18, 28, 0.78)',
+  hudButtonPressedBg: 'rgba(26, 35, 50, 0.94)',
+  hudDangerBg: 'rgba(28, 12, 18, 0.88)',
+  hudDangerCardBg: 'rgba(28, 12, 18, 0.84)',
+  hudWarningBg: 'rgba(30, 22, 10, 0.88)',
+  hudInfoBg: 'rgba(8, 28, 36, 0.86)',
+  hudSuccessBg: 'rgba(8, 28, 22, 0.86)',
+  hudTrackBg: 'rgba(241, 245, 249, 0.1)',
+  hudTrackSubtleBg: 'rgba(241, 245, 249, 0.14)',
+  hudDivider: 'rgba(74, 98, 133, 0.5)',
+  hudMutedTrackBg: 'rgba(148, 163, 184, 0.12)',
+  hudMutedBorder: 'rgba(148, 163, 184, 0.22)',
+  successSubtleBg: 'rgba(139, 195, 74, 0.14)',
+  successSubtleBorder: 'rgba(139, 195, 74, 0.45)',
+  warningSelectedBg: 'rgba(229, 169, 60, 0.16)',
 
   // 7. High-Contrast Mode Overrides
   highContrast: Object.freeze({
@@ -288,6 +356,7 @@ export const LAYOUT = Object.freeze({
   startContainerMaxWidth: 420,
   pauseActionsMaxWidth: 460,
   pausePageMaxWidth: 960,
+  subPageMaxWidth: 1040,
   transitionCabinMaxWidth: 480,
   zIndex: Object.freeze({
     base: 1,

@@ -40,7 +40,6 @@ import {
 import {
   COLORS,
   FONT_FAMILIES,
-  FONT_WEIGHTS,
   RADII,
   SPACING,
   TYPOGRAPHY,
@@ -1547,7 +1546,6 @@ const styles = StyleSheet.create({
   },
   headerTitle: {
     fontFamily: FONT_FAMILIES.display.bold,
-    fontWeight: FONT_WEIGHTS.bold,
     fontSize: TYPOGRAPHY.sizes.lg,
     color: COLORS.textPrimary,
     letterSpacing: 0.7,
@@ -1555,13 +1553,13 @@ const styles = StyleSheet.create({
   },
   headerSubtitle: {
     fontFamily: FONT_FAMILIES.mono.regular,
-    fontSize: 11.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.playerHover,
     includeFontPadding: false,
   },
   closeBtn: {
-    width: 38,
-    height: 38,
+    width: 44,
+    height: 44,
     borderRadius: RADII.sm,
     borderWidth: 1,
     borderColor: COLORS.borderStone,
@@ -1587,7 +1585,7 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   toolChip: {
-    minHeight: 34,
+    minHeight: 44,
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: RADII.xs,
@@ -1599,11 +1597,11 @@ const styles = StyleSheet.create({
   },
   toolChipAccent: {
     borderColor: COLORS.player,
-    backgroundColor: 'rgba(245, 158, 11, 0.16)',
+    backgroundColor: COLORS.playerSubtleBg,
   },
   toolChipDanger: {
-    borderColor: 'rgba(239, 68, 68, 0.48)',
-    backgroundColor: 'rgba(239, 68, 68, 0.12)',
+    borderColor: COLORS.dangerSubtleBorder,
+    backgroundColor: COLORS.dangerSubtleBg,
   },
   toolChipPressed: {
     borderColor: COLORS.borderActive,
@@ -1614,7 +1612,7 @@ const styles = StyleSheet.create({
   },
   toolChipText: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: 11,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textPrimary,
     includeFontPadding: false,
   },
@@ -1657,7 +1655,7 @@ const styles = StyleSheet.create({
   },
   sectionHeading: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontSize: 10.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 0.8,
     color: COLORS.player,
     includeFontPadding: false,
@@ -1668,7 +1666,7 @@ const styles = StyleSheet.create({
     gap: 5,
   },
   catChip: {
-    minHeight: 34,
+    minHeight: 44,
     paddingHorizontal: 9,
     paddingVertical: 6,
     borderRadius: RADII.xs,
@@ -1680,7 +1678,7 @@ const styles = StyleSheet.create({
   },
   catChipActive: {
     borderColor: COLORS.player,
-    backgroundColor: 'rgba(245, 158, 11, 0.18)',
+    backgroundColor: COLORS.playerGlowSoft,
   },
   catChipPressed: {
     borderColor: COLORS.borderActive,
@@ -1688,7 +1686,7 @@ const styles = StyleSheet.create({
   },
   catChipText: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: 11,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textSecondary,
     includeFontPadding: false,
   },
@@ -1703,9 +1701,9 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   clearSelectedBtn: {
-    minHeight: 28,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
+    minHeight: 44,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
     borderRadius: RADII.xs,
     borderWidth: 1,
     borderColor: COLORS.borderStone,
@@ -1714,7 +1712,7 @@ const styles = StyleSheet.create({
   },
   clearSelectedText: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: 10.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textSecondary,
     includeFontPadding: false,
   },
@@ -1736,7 +1734,7 @@ const styles = StyleSheet.create({
   },
   paletteItemSelected: {
     borderColor: COLORS.player,
-    backgroundColor: 'rgba(245, 158, 11, 0.15)',
+    backgroundColor: COLORS.playerSubtleBg,
   },
   paletteItemIneligible: {
     opacity: 0.56,
@@ -1761,7 +1759,7 @@ const styles = StyleSheet.create({
   },
   paletteItemMeta: {
     fontFamily: FONT_FAMILIES.mono.regular,
-    fontSize: 10.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textMuted,
     includeFontPadding: false,
   },
@@ -1775,15 +1773,15 @@ const styles = StyleSheet.create({
   },
   modePillManual: {
     borderColor: COLORS.player,
-    backgroundColor: 'rgba(245, 158, 11, 0.2)',
+    backgroundColor: COLORS.playerGlowMedium,
   },
   modePillFixed: {
     borderColor: COLORS.borderStone,
-    backgroundColor: 'rgba(100, 116, 139, 0.16)',
+    backgroundColor: COLORS.hudMutedTrackBg,
   },
   modePillText: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontSize: 10,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textSecondary,
     includeFontPadding: false,
   },
@@ -1803,21 +1801,21 @@ const styles = StyleSheet.create({
   },
   inspectorCoords: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: 11.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.cyan,
     includeFontPadding: false,
   },
   inspectorBrushNote: {
     fontFamily: FONT_FAMILIES.body.regular,
-    fontSize: 11.5,
-    lineHeight: 15,
+    fontSize: TYPOGRAPHY.sizes.xs,
+    lineHeight: 16,
     color: COLORS.textSecondary,
     includeFontPadding: false,
   },
   inspectorEmpty: {
     fontFamily: FONT_FAMILIES.body.regular,
-    fontSize: 11.5,
-    lineHeight: 16,
+    fontSize: TYPOGRAPHY.sizes.xs,
+    lineHeight: 17,
     color: COLORS.textMuted,
     includeFontPadding: false,
   },
@@ -1852,27 +1850,27 @@ const styles = StyleSheet.create({
   },
   inspectorConflictText: {
     fontFamily: FONT_FAMILIES.body.regular,
-    fontSize: 11,
-    lineHeight: 14,
+    fontSize: TYPOGRAPHY.sizes.xs,
+    lineHeight: 16,
     color: COLORS.errorText,
     includeFontPadding: false,
   },
   removeBtn: {
-    minHeight: 34,
-    paddingHorizontal: 9,
+    minHeight: 44,
+    paddingHorizontal: 10,
     borderRadius: RADII.xs,
     borderWidth: 1,
-    borderColor: 'rgba(239, 68, 68, 0.5)',
-    backgroundColor: 'rgba(239, 68, 68, 0.14)',
+    borderColor: COLORS.dangerSubtleBorder,
+    backgroundColor: COLORS.dangerSubtleBg,
     alignItems: 'center',
     justifyContent: 'center',
   },
   removeBtnPressed: {
-    backgroundColor: 'rgba(239, 68, 68, 0.28)',
+    backgroundColor: COLORS.dangerDeepBg,
   },
   removeBtnText: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontSize: 10.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.errorText,
     includeFontPadding: false,
   },
@@ -1883,8 +1881,8 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   statusCardValid: {
-    borderColor: 'rgba(16, 185, 129, 0.45)',
-    backgroundColor: 'rgba(16, 185, 129, 0.10)',
+    borderColor: COLORS.exitSubtleBorder,
+    backgroundColor: COLORS.exitSubtleBg,
   },
   statusCardBlocked: {
     borderColor: COLORS.danger,
@@ -1892,7 +1890,7 @@ const styles = StyleSheet.create({
   },
   statusBadge: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontSize: 11,
+    fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 0.6,
     includeFontPadding: false,
   },
@@ -1904,15 +1902,15 @@ const styles = StyleSheet.create({
   },
   statusErrorText: {
     fontFamily: FONT_FAMILIES.body.medium,
-    fontSize: 11.5,
-    lineHeight: 15,
+    fontSize: TYPOGRAPHY.sizes.xs,
+    lineHeight: 16,
     color: COLORS.dangerText,
     includeFontPadding: false,
   },
   statusWarningText: {
     fontFamily: FONT_FAMILIES.body.regular,
-    fontSize: 11.5,
-    lineHeight: 15,
+    fontSize: TYPOGRAPHY.sizes.xs,
+    lineHeight: 16,
     color: COLORS.infoText,
     includeFontPadding: false,
   },
@@ -1943,8 +1941,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   zoomBtn: {
-    width: 34,
-    height: 34,
+    width: 44,
+    height: 44,
     borderRadius: RADII.xs,
     borderWidth: 1,
     borderColor: COLORS.borderStone,
@@ -1959,10 +1957,10 @@ const styles = StyleSheet.create({
     includeFontPadding: false,
   },
   zoomLabel: {
-    minWidth: 36,
+    minWidth: 44,
     textAlign: 'center',
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: 11,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textMuted,
     includeFontPadding: false,
   },
@@ -1985,7 +1983,7 @@ const styles = StyleSheet.create({
   },
   legendText: {
     fontFamily: FONT_FAMILIES.mono.regular,
-    fontSize: 10.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textMuted,
     includeFontPadding: false,
   },
@@ -2000,8 +1998,8 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.infoBg,
   },
   feedbackSuccess: {
-    borderColor: 'rgba(16, 185, 129, 0.5)',
-    backgroundColor: 'rgba(16, 185, 129, 0.14)',
+    borderColor: COLORS.exitSubtleBorder,
+    backgroundColor: COLORS.exitSubtleBg,
   },
   feedbackError: {
     borderColor: COLORS.danger,
@@ -2042,7 +2040,7 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
     borderWidth: 1,
     borderColor: COLORS.borderStone,
-    backgroundColor: '#090d14',
+    backgroundColor: COLORS.bgMain,
   },
   gridRow: {
     flexDirection: 'row',
@@ -2053,24 +2051,24 @@ const styles = StyleSheet.create({
     borderWidth: 0.5,
   },
   cellWall: {
-    backgroundColor: '#0c111b',
-    borderColor: '#161f30',
+    backgroundColor: COLORS.bgVoid,
+    borderColor: COLORS.bgChamber,
   },
   cellPath: {
-    backgroundColor: '#1e293b',
-    borderColor: '#334155',
+    backgroundColor: COLORS.slate900,
+    borderColor: COLORS.slate700,
   },
   cellStart: {
     backgroundColor: 'rgba(16, 185, 129, 0.30)',
     borderColor: COLORS.exit,
   },
   cellExit: {
-    backgroundColor: 'rgba(56, 189, 248, 0.28)',
+    backgroundColor: COLORS.cyanSubtleBorder,
     borderColor: COLORS.cyan,
   },
   cellRestricted: {
-    backgroundColor: 'rgba(239, 68, 68, 0.14)',
-    borderColor: 'rgba(239, 68, 68, 0.36)',
+    backgroundColor: COLORS.dangerSubtleBg,
+    borderColor: COLORS.dangerSubtleBorder,
   },
   cellPlaced: {
     backgroundColor: 'rgba(245, 158, 11, 0.28)',
@@ -2081,8 +2079,8 @@ const styles = StyleSheet.create({
     borderColor: COLORS.playerHover,
   },
   cellInvalid: {
-    backgroundColor: 'rgba(220, 38, 38, 0.48)',
-    borderColor: '#f87171',
+    backgroundColor: COLORS.dangerDeepBg,
+    borderColor: COLORS.dangerLight,
   },
   cellFocused: {
     borderWidth: 2,
@@ -2090,7 +2088,6 @@ const styles = StyleSheet.create({
   },
   cellLabel: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
     includeFontPadding: false,
   },
   gridEmptyState: {
@@ -2114,7 +2111,7 @@ const styles = StyleSheet.create({
   },
   footerSummaryText: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: 11.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textSecondary,
     includeFontPadding: false,
   },

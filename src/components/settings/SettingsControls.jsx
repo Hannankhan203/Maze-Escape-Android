@@ -1,5 +1,6 @@
-import React, { useCallback, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  PanResponder,
   Pressable,
   StyleSheet,
   Text,
@@ -8,7 +9,6 @@ import {
 import {
   COLORS,
   FONT_FAMILIES,
-  FONT_WEIGHTS,
   RADII,
   SPACING,
   TYPOGRAPHY,
@@ -121,8 +121,10 @@ export function SettingsToggleRow({
   );
 }
 
+const SLIDER_THUMB_SIZE = 14;
+
 /**
- * Pure React Native stepped + press-to-scrub range control matching stone-slab UI.
+ * Pure React Native stepped + drag-to-scrub range control matching stone-slab UI.
  */
 export function SettingsSliderRow({
   title,
@@ -138,8 +140,12 @@ export function SettingsSliderRow({
   scopeActive = false,
   testID,
 }) {
+  const trackRef = useRef(null);
   const trackWidthRef = useRef(0);
   const trackPageXRef = useRef(0);
+  const hasMeasuredPageXRef = useRef(false);
+  const grantLocalXRef = useRef(null);
+  const [isDragging, setIsDragging] = useState(false);
 
   const safeValue = snapAndClamp(
     Number.isFinite(Number(value)) ? Number(value) : min,
@@ -154,21 +160,46 @@ export function SettingsSliderRow({
       ? formatValue(safeValue)
       : String(safeValue);
 
-  const emitValue = useCallback(
-    (candidate) => {
-      if (disabled || typeof onValueChange !== 'function') return;
-      const next = snapAndClamp(candidate, min, max, step);
-      if (next !== safeValue) {
-        onValueChange(next);
-      }
+  const latestPropsRef = useRef({
+    disabled,
+    min,
+    max,
+    step,
+    span,
+    safeValue,
+    onValueChange,
+  });
+  latestPropsRef.current = {
+    disabled,
+    min,
+    max,
+    step,
+    span,
+    safeValue,
+    onValueChange,
+  };
+
+  useEffect(() => {
+    if (disabled) {
+      setIsDragging(false);
+      grantLocalXRef.current = null;
+    }
+  }, [disabled]);
+
+  useEffect(
+    () => () => {
+      grantLocalXRef.current = null;
     },
-    [disabled, onValueChange, min, max, step, safeValue]
+    []
   );
 
-  const handleTrackLayout = useCallback((event) => {
-    const width = event?.nativeEvent?.layout?.width;
-    if (Number.isFinite(width) && width > 0) {
-      trackWidthRef.current = width;
+  const emitValue = useCallback((candidate) => {
+    const props = latestPropsRef.current;
+    if (props.disabled || typeof props.onValueChange !== 'function') return;
+    const next = snapAndClamp(candidate, props.min, props.max, props.step);
+    if (next !== props.safeValue) {
+      props.safeValue = next;
+      props.onValueChange(next);
     }
   }, []);
 
@@ -178,26 +209,93 @@ export function SettingsSliderRow({
       if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(locationX)) {
         return;
       }
+      const { min: curMin, span: curSpan } = latestPropsRef.current;
       const nextRatio = Math.max(0, Math.min(1, locationX / width));
-      emitValue(min + nextRatio * span);
+      emitValue(curMin + nextRatio * curSpan);
     },
-    [emitValue, min, span]
+    [emitValue]
   );
 
-  const handleTrackPress = useCallback(
+  const measureTrackPageX = useCallback(() => {
+    const node = trackRef.current;
+    if (!node || typeof node.measureInWindow !== 'function') {
+      return;
+    }
+    node.measureInWindow((x, _y, measuredWidth) => {
+      if (Number.isFinite(x)) {
+        trackPageXRef.current = x;
+        hasMeasuredPageXRef.current = true;
+      }
+      if (Number.isFinite(measuredWidth) && measuredWidth > 0) {
+        trackWidthRef.current = measuredWidth;
+      }
+    });
+  }, []);
+
+  const handleTrackLayout = useCallback(
     (event) => {
-      if (disabled) return;
-      const locX = event?.nativeEvent?.locationX;
-      if (Number.isFinite(locX)) {
-        updateFromLocationX(locX);
-        return;
+      const width = event?.nativeEvent?.layout?.width;
+      if (Number.isFinite(width) && width > 0) {
+        trackWidthRef.current = width;
       }
-      const pageX = event?.nativeEvent?.pageX;
-      if (Number.isFinite(pageX) && trackPageXRef.current >= 0) {
-        updateFromLocationX(pageX - trackPageXRef.current);
-      }
+      measureTrackPageX();
     },
-    [disabled, updateFromLocationX]
+    [measureTrackPageX]
+  );
+
+  const panResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => !latestPropsRef.current.disabled,
+        onStartShouldSetPanResponderCapture: () =>
+          !latestPropsRef.current.disabled,
+        onMoveShouldSetPanResponder: () => !latestPropsRef.current.disabled,
+        onMoveShouldSetPanResponderCapture: () =>
+          !latestPropsRef.current.disabled,
+        onPanResponderTerminationRequest: () => false,
+        onShouldBlockNativeResponder: () => true,
+        onPanResponderGrant: (evt) => {
+          if (latestPropsRef.current.disabled) return;
+          measureTrackPageX();
+          setIsDragging(true);
+          const nativeEvt = evt?.nativeEvent;
+          const pageX = nativeEvt?.pageX;
+          const locX = nativeEvt?.locationX;
+          const resolvedX =
+            hasMeasuredPageXRef.current && Number.isFinite(pageX)
+              ? pageX - trackPageXRef.current
+              : locX;
+          if (Number.isFinite(resolvedX)) {
+            grantLocalXRef.current = resolvedX;
+            updateFromLocationX(resolvedX);
+          }
+        },
+        onPanResponderMove: (evt, gestureState) => {
+          if (latestPropsRef.current.disabled) return;
+          const nativeEvt = evt?.nativeEvent;
+          const pageX = nativeEvt?.pageX;
+          let resolvedX = NaN;
+          if (hasMeasuredPageXRef.current && Number.isFinite(pageX)) {
+            resolvedX = pageX - trackPageXRef.current;
+          } else if (Number.isFinite(grantLocalXRef.current)) {
+            resolvedX = grantLocalXRef.current + (gestureState?.dx || 0);
+          } else if (Number.isFinite(nativeEvt?.locationX)) {
+            resolvedX = nativeEvt.locationX;
+          }
+          if (Number.isFinite(resolvedX)) {
+            updateFromLocationX(resolvedX);
+          }
+        },
+        onPanResponderRelease: () => {
+          grantLocalXRef.current = null;
+          setIsDragging(false);
+        },
+        onPanResponderTerminate: () => {
+          grantLocalXRef.current = null;
+          setIsDragging(false);
+        },
+      }),
+    [measureTrackPageX, updateFromLocationX]
   );
 
   return (
@@ -206,6 +304,7 @@ export function SettingsSliderRow({
       accessibilityRole="adjustable"
       accessibilityLabel={`${title}, ${formatted}`}
       accessibilityHint={description}
+      accessibilityValue={{ min, max, now: safeValue, text: formatted }}
       testID={testID}
     >
       <View style={styles.sliderTopRow}>
@@ -228,7 +327,7 @@ export function SettingsSliderRow({
         <Pressable
           onPress={() => emitValue(safeValue - step)}
           disabled={disabled || safeValue <= min}
-          hitSlop={6}
+          hitSlop={4}
           accessibilityRole="button"
           accessibilityLabel={`Decrease ${title}`}
           style={({ pressed }) => [
@@ -241,29 +340,45 @@ export function SettingsSliderRow({
           <Text style={styles.stepButtonText}>−</Text>
         </Pressable>
 
-        <Pressable
+        <View
+          ref={trackRef}
+          collapsable={false}
           onLayout={handleTrackLayout}
-          onPress={handleTrackPress}
-          disabled={disabled}
+          {...panResponder.panHandlers}
+          accessible={!disabled}
           accessibilityRole="adjustable"
           accessibilityLabel={`${title} track`}
+          accessibilityValue={{ min, max, now: safeValue, text: formatted }}
           style={styles.trackHitArea}
           testID={testID ? `${testID}-track` : undefined}
         >
-          <View style={styles.trackBg}>
+          <View pointerEvents="none" style={styles.trackBg}>
             <View
+              pointerEvents="none"
               style={[
                 styles.trackFill,
                 { width: `${Math.round(ratio * 100)}%` },
               ]}
             />
           </View>
-        </Pressable>
+          <View
+            pointerEvents="none"
+            style={[
+              styles.trackThumb,
+              isDragging && styles.trackThumbDragging,
+              {
+                left: `${ratio * 100}%`,
+                transform: [{ translateX: -ratio * SLIDER_THUMB_SIZE }],
+              },
+            ]}
+            testID={testID ? `${testID}-thumb` : undefined}
+          />
+        </View>
 
         <Pressable
           onPress={() => emitValue(safeValue + step)}
           disabled={disabled || safeValue >= max}
-          hitSlop={6}
+          hitSlop={4}
           accessibilityRole="button"
           accessibilityLabel={`Increase ${title}`}
           style={({ pressed }) => [
@@ -403,7 +518,6 @@ const styles = StyleSheet.create({
   },
   rowTitle: {
     fontFamily: FONT_FAMILIES.body.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
     fontSize: TYPOGRAPHY.sizes.base,
     color: COLORS.textPrimary,
     includeFontPadding: false,
@@ -422,8 +536,8 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   scopeTagActive: {
-    backgroundColor: 'rgba(139, 195, 74, 0.14)',
-    borderColor: 'rgba(139, 195, 74, 0.45)',
+    backgroundColor: COLORS.successSubtleBg,
+    borderColor: COLORS.successSubtleBorder,
   },
   scopeTagStored: {
     backgroundColor: COLORS.bgRecessed,
@@ -431,7 +545,7 @@ const styles = StyleSheet.create({
   },
   scopeTagText: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: 10,
+    fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 0.4,
     textTransform: 'uppercase',
     includeFontPadding: false,
@@ -454,7 +568,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   switchTrackOn: {
-    backgroundColor: 'rgba(229, 169, 60, 0.16)',
+    backgroundColor: COLORS.warningSelectedBg,
     borderColor: COLORS.player,
   },
   switchTrackOff: {
@@ -474,7 +588,7 @@ const styles = StyleSheet.create({
   },
   switchStateText: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontSize: 11,
+    fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 0.6,
     includeFontPadding: false,
   },
@@ -507,7 +621,7 @@ const styles = StyleSheet.create({
   },
   stepButton: {
     width: 44,
-    height: 40,
+    height: 44,
     borderRadius: RADII.sm,
     borderWidth: 1,
     borderColor: COLORS.borderStone,
@@ -530,8 +644,10 @@ const styles = StyleSheet.create({
   },
   trackHitArea: {
     flex: 1,
-    height: 40,
+    minHeight: 44,
+    height: 44,
     justifyContent: 'center',
+    position: 'relative',
   },
   trackBg: {
     height: 12,
@@ -544,6 +660,19 @@ const styles = StyleSheet.create({
   trackFill: {
     height: '100%',
     backgroundColor: COLORS.player,
+  },
+  trackThumb: {
+    position: 'absolute',
+    width: SLIDER_THUMB_SIZE,
+    height: SLIDER_THUMB_SIZE,
+    borderRadius: RADII.xs,
+    backgroundColor: COLORS.playerHover,
+    borderWidth: 1.5,
+    borderColor: COLORS.textPrimary,
+  },
+  trackThumbDragging: {
+    backgroundColor: COLORS.bevelAmber,
+    borderColor: COLORS.player,
   },
   segmentGrid: {
     flexDirection: 'row',
@@ -565,7 +694,7 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   segmentButtonSelected: {
-    backgroundColor: 'rgba(229, 169, 60, 0.16)',
+    backgroundColor: COLORS.warningSelectedBg,
     borderColor: COLORS.player,
   },
   segmentButtonPressed: {
@@ -584,7 +713,7 @@ const styles = StyleSheet.create({
   },
   segmentDetail: {
     fontFamily: FONT_FAMILIES.mono.regular,
-    fontSize: 10.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textMuted,
     includeFontPadding: false,
     textAlign: 'center',

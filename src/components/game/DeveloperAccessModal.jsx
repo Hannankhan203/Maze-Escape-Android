@@ -13,7 +13,6 @@ import { authenticateDeveloperCode } from '../../game/sandbox/sandboxAccess';
 import {
   COLORS,
   FONT_FAMILIES,
-  FONT_WEIGHTS,
   RADII,
   SPACING,
   TIMING,
@@ -283,7 +282,6 @@ const styles = StyleSheet.create({
   },
   label: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
     fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 0.6,
     textTransform: 'uppercase',
@@ -321,19 +319,18 @@ const styles = StyleSheet.create({
   },
   visibilityToggle: {
     minWidth: 44,
-    minHeight: 36,
+    minHeight: 44,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: SPACING[2],
     borderRadius: RADII.xs,
   },
   visibilityTogglePressed: {
-    backgroundColor: 'rgba(255, 255, 255, 0.06)',
+    backgroundColor: COLORS.hairlinePressed,
   },
   visibilityToggleText: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: TYPOGRAPHY.sizes.xxs,
+    fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 0.6,
     color: COLORS.textSecondary,
     includeFontPadding: false,
@@ -363,7 +360,6 @@ const styles = StyleSheet.create({
   },
   successText: {
     fontFamily: FONT_FAMILIES.body.medium,
-    fontWeight: FONT_WEIGHTS.medium,
     fontSize: 13,
     lineHeight: 18,
     color: COLORS.successText,

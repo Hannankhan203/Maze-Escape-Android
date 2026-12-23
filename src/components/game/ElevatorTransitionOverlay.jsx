@@ -7,10 +7,10 @@ import {
   StyleSheet,
   Text,
   View,
-  useWindowDimensions,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useKeyboardMetrics } from '../../hooks/useKeyboardMetrics';
 import {
   ELEVATOR_PROGRESS_STOPS,
   ELEVATOR_TRANSITION_PHASES,
@@ -20,25 +20,24 @@ import {
 import {
   COLORS,
   FONT_FAMILIES,
-  FONT_WEIGHTS,
   LAYOUT,
   RADII,
   SHADOWS,
   SPACING,
 } from '../../theme/tokens';
 
-const DOOR_GRADIENT_COLORS = ['#0c121d', '#141d2e', '#1e293b'];
+const DOOR_GRADIENT_COLORS = ['#0c121d', '#141d2e', COLORS.slate900];
 const DOOR_GRADIENT_LEFT_START = { x: 0, y: 0.5 };
 const DOOR_GRADIENT_LEFT_END = { x: 1, y: 0.5 };
 const DOOR_GRADIENT_RIGHT_START = { x: 1, y: 0.5 };
 const DOOR_GRADIENT_RIGHT_END = { x: 0, y: 0.5 };
 
 const SEAM_GLOW_COLORS = [
-  'rgba(56, 189, 248, 0)',
+  COLORS.cyanGlowClear,
   'rgba(56, 189, 248, 0.85)',
   'rgba(186, 230, 253, 0.95)',
   'rgba(56, 189, 248, 0.85)',
-  'rgba(56, 189, 248, 0)',
+  COLORS.cyanGlowClear,
 ];
 
 const CRT_TINT_COLORS = [
@@ -98,7 +97,7 @@ export default function ElevatorTransitionOverlay({
   timings: timingsProp = null,
   reducedMotion = false,
 }) {
-  const { width, height } = useWindowDimensions();
+  const { stableWidth: width, stableHeight: height } = useKeyboardMetrics();
   const insets = useSafeAreaInsets();
 
   const [cabinVibeX] = useState(() => new Animated.Value(0));
@@ -750,7 +749,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     borderTopWidth: 1,
     borderBottomWidth: 1,
-    borderColor: 'rgba(245, 158, 11, 0.45)',
+    borderColor: COLORS.playerBorderStrong,
     opacity: 0.72,
   },
   hazardStripeSegment: {
@@ -821,7 +820,6 @@ const styles = StyleSheet.create({
   },
   levelText: {
     fontFamily: FONT_FAMILIES.display.bold,
-    fontWeight: FONT_WEIGHTS.bold,
     color: COLORS.cyan,
     textAlign: 'center',
     textTransform: 'uppercase',
@@ -843,7 +841,6 @@ const styles = StyleSheet.create({
   },
   titleText: {
     fontFamily: FONT_FAMILIES.display.bold,
-    fontWeight: FONT_WEIGHTS.bold,
     color: COLORS.textPrimary,
     textAlign: 'center',
     textTransform: 'uppercase',

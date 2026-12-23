@@ -6,16 +6,15 @@ import {
   Text,
   TextInput,
   View,
-  useWindowDimensions,
 } from 'react-native';
 import Modal from '../common/Modal';
 import Button from '../common/Button';
+import { useKeyboardMetrics } from '../../hooks/useKeyboardMetrics';
 import { SANDBOX_CATEGORIES } from '../../game/sandbox/sandboxConfig';
 import { generateLiveVerificationReport } from '../../game/sandbox/sandboxDiagnostics';
 import {
   COLORS,
   FONT_FAMILIES,
-  FONT_WEIGHTS,
   RADII,
   SPACING,
   TYPOGRAPHY,
@@ -167,7 +166,7 @@ export default function SandboxDiagnosticsModal({
   onRestartNewSeed = null,
   onOpenSandboxConfig = null,
 }) {
-  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const { stableWidth: windowWidth, stableHeight: windowHeight } = useKeyboardMetrics();
   const isWideLayout = windowWidth >= 780;
   const isCompactHeight = windowHeight > 0 && windowHeight < 460;
 
@@ -1325,8 +1324,7 @@ const styles = StyleSheet.create({
   },
   headerEyebrow: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 10,
+    fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 1.4,
     color: COLORS.cyan,
     includeFontPadding: false,
@@ -1339,7 +1337,6 @@ const styles = StyleSheet.create({
   },
   headerTitle: {
     fontFamily: FONT_FAMILIES.display.bold,
-    fontWeight: FONT_WEIGHTS.bold,
     fontSize: TYPOGRAPHY.sizes.lg,
     color: COLORS.textPrimary,
     includeFontPadding: false,
@@ -1353,7 +1350,7 @@ const styles = StyleSheet.create({
     gap: SPACING[2],
   },
   headerIconBtn: {
-    minHeight: 34,
+    minHeight: 44,
     paddingHorizontal: SPACING[3],
     borderRadius: RADII.sm,
     borderWidth: 1,
@@ -1367,15 +1364,14 @@ const styles = StyleSheet.create({
   },
   headerRefreshText: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 10.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 0.8,
     color: COLORS.infoText,
     includeFontPadding: false,
   },
   headerCloseBtn: {
-    width: 34,
-    height: 34,
+    width: 44,
+    height: 44,
     borderRadius: RADII.sm,
     borderWidth: 1,
     borderColor: COLORS.borderStone,
@@ -1397,8 +1393,7 @@ const styles = StyleSheet.create({
   },
   metaChip: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: 10.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textSecondary,
     backgroundColor: COLORS.bgRecessed,
     borderWidth: 1,
@@ -1424,7 +1419,7 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   tabButton: {
-    minHeight: 36,
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
@@ -1437,14 +1432,13 @@ const styles = StyleSheet.create({
   },
   tabButtonActive: {
     borderColor: COLORS.cyan,
-    backgroundColor: 'rgba(56, 189, 248, 0.14)',
+    backgroundColor: COLORS.cyanSubtleBg,
   },
   tabButtonPressed: {
     backgroundColor: COLORS.bgElevatedHover,
   },
   tabButtonLabel: {
     fontFamily: FONT_FAMILIES.body.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
     fontSize: 12.5,
     color: COLORS.textSecondary,
     includeFontPadding: false,
@@ -1459,12 +1453,11 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.bgRecessed,
   },
   tabBadgeActive: {
-    backgroundColor: 'rgba(56, 189, 248, 0.24)',
+    backgroundColor: COLORS.cyanSubtleBg,
   },
   tabBadgeText: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 10,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textSecondary,
     includeFontPadding: false,
   },
@@ -1492,8 +1485,7 @@ const styles = StyleSheet.create({
   },
   statusPillText: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 10,
+    fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 0.6,
     includeFontPadding: false,
   },
@@ -1507,8 +1499,7 @@ const styles = StyleSheet.create({
   },
   noticeBannerTitle: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 11,
+    fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 0.8,
     color: COLORS.warningText,
     includeFontPadding: false,
@@ -1538,30 +1529,27 @@ const styles = StyleSheet.create({
   },
   metricTitle: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 10,
+    fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 0.7,
     color: COLORS.textMuted,
     includeFontPadding: false,
   },
   metricValue: {
     fontFamily: FONT_FAMILIES.display.bold,
-    fontWeight: FONT_WEIGHTS.bold,
     fontSize: TYPOGRAPHY.sizes.lg,
     color: COLORS.textPrimary,
     includeFontPadding: false,
   },
   metricSublabel: {
     fontFamily: FONT_FAMILIES.body.regular,
-    fontSize: 11.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textSecondary,
-    lineHeight: 15,
+    lineHeight: 16,
     includeFontPadding: false,
   },
   sectionHeading: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 11,
+    fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 1,
     color: COLORS.textMuted,
     marginTop: 2,
@@ -1591,27 +1579,25 @@ const styles = StyleSheet.create({
   },
   categoryCardTitle: {
     fontFamily: FONT_FAMILIES.body.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
     fontSize: 13,
     color: COLORS.textPrimary,
     includeFontPadding: false,
   },
   categoryCardCount: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
     fontSize: 12.5,
     color: COLORS.cyan,
     includeFontPadding: false,
   },
   categoryCardMeta: {
     fontFamily: FONT_FAMILIES.mono.regular,
-    fontSize: 11,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textSecondary,
     includeFontPadding: false,
   },
   categoryCardSub: {
     fontFamily: FONT_FAMILIES.body.regular,
-    fontSize: 11,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textMuted,
     includeFontPadding: false,
   },
@@ -1625,14 +1611,12 @@ const styles = StyleSheet.create({
   },
   infoPanelMeta: {
     fontFamily: FONT_FAMILIES.body.medium,
-    fontWeight: FONT_WEIGHTS.medium,
     fontSize: 12.5,
     color: COLORS.textSecondary,
     includeFontPadding: false,
   },
   cleanPassText: {
     fontFamily: FONT_FAMILIES.body.medium,
-    fontWeight: FONT_WEIGHTS.medium,
     fontSize: 12.5,
     color: COLORS.successText,
     includeFontPadding: false,
@@ -1680,7 +1664,7 @@ const styles = StyleSheet.create({
   },
   mutedTagText: {
     fontFamily: FONT_FAMILIES.mono.regular,
-    fontSize: 10.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textSecondary,
     includeFontPadding: false,
   },
@@ -1694,7 +1678,7 @@ const styles = StyleSheet.create({
   },
   warnTagText: {
     fontFamily: FONT_FAMILIES.mono.regular,
-    fontSize: 10.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.warningText,
     includeFontPadding: false,
   },
@@ -1706,7 +1690,6 @@ const styles = StyleSheet.create({
   },
   failureRowTitle: {
     fontFamily: FONT_FAMILIES.body.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
     fontSize: 12.5,
     color: COLORS.errorText,
     includeFontPadding: false,
@@ -1739,7 +1722,7 @@ const styles = StyleSheet.create({
   },
   searchInput: {
     flex: 1,
-    minHeight: 38,
+    minHeight: 44,
     paddingHorizontal: SPACING[3],
     paddingVertical: 6,
     borderRadius: RADII.sm,
@@ -1751,7 +1734,7 @@ const styles = StyleSheet.create({
     color: COLORS.textPrimary,
   },
   filterToggleChip: {
-    minHeight: 38,
+    minHeight: 44,
     paddingHorizontal: SPACING[3],
     borderRadius: RADII.sm,
     borderWidth: 1,
@@ -1783,9 +1766,9 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   catChip: {
-    minHeight: 32,
+    minHeight: 44,
     paddingHorizontal: 10,
-    paddingVertical: 5,
+    paddingVertical: 6,
     borderRadius: RADII.sm,
     borderWidth: 1,
     borderColor: COLORS.borderStone,
@@ -1794,11 +1777,11 @@ const styles = StyleSheet.create({
   },
   catChipActive: {
     borderColor: COLORS.cyan,
-    backgroundColor: 'rgba(56, 189, 248, 0.16)',
+    backgroundColor: COLORS.cyanSubtleBg,
   },
   catChipText: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: 11,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textSecondary,
     includeFontPadding: false,
   },
@@ -1826,14 +1809,13 @@ const styles = StyleSheet.create({
   },
   comparisonCardTitle: {
     fontFamily: FONT_FAMILIES.body.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
     fontSize: 13.5,
     color: COLORS.textPrimary,
     includeFontPadding: false,
   },
   comparisonCardCat: {
     fontFamily: FONT_FAMILIES.mono.regular,
-    fontSize: 10.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textMuted,
     includeFontPadding: false,
   },
@@ -1844,7 +1826,7 @@ const styles = StyleSheet.create({
     paddingTop: 2,
   },
   comparisonStat: {
-    minWidth: 54,
+    minWidth: 64,
     paddingHorizontal: 8,
     paddingVertical: 4,
     borderRadius: RADII.xs,
@@ -1855,25 +1837,25 @@ const styles = StyleSheet.create({
   },
   comparisonStatLabel: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontSize: 9,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textMuted,
     includeFontPadding: false,
   },
   comparisonStatVal: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontSize: 12,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textPrimary,
     includeFontPadding: false,
   },
   comparisonPrefText: {
     fontFamily: FONT_FAMILIES.body.regular,
-    fontSize: 11.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textSecondary,
     includeFontPadding: false,
   },
   comparisonFailureText: {
     fontFamily: FONT_FAMILIES.body.medium,
-    fontSize: 11.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.errorText,
     includeFontPadding: false,
   },
@@ -1897,7 +1879,6 @@ const styles = StyleSheet.create({
   ruleCardTitle: {
     flex: 1,
     fontFamily: FONT_FAMILIES.body.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
     fontSize: 13.5,
     color: COLORS.textPrimary,
     includeFontPadding: false,
@@ -1920,7 +1901,7 @@ const styles = StyleSheet.create({
   },
   violationLine: {
     fontFamily: FONT_FAMILIES.mono.regular,
-    fontSize: 11,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.errorText,
     includeFontPadding: false,
   },
@@ -1946,7 +1927,7 @@ const styles = StyleSheet.create({
   },
   manualCheckMeta: {
     fontFamily: FONT_FAMILIES.mono.regular,
-    fontSize: 11,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textSecondary,
     includeFontPadding: false,
   },
@@ -1965,14 +1946,14 @@ const styles = StyleSheet.create({
   },
   playerStripLabel: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontSize: 10.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 0.8,
     color: COLORS.cyan,
     includeFontPadding: false,
   },
   playerStripVal: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: 11.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.infoText,
     includeFontPadding: false,
   },
@@ -2004,7 +1985,7 @@ const styles = StyleSheet.create({
   },
   entityRowSelected: {
     borderColor: COLORS.cyan,
-    backgroundColor: 'rgba(56, 189, 248, 0.12)',
+    backgroundColor: COLORS.cyanSubtleBg,
   },
   entityRowTop: {
     flexDirection: 'row',
@@ -2021,7 +2002,7 @@ const styles = StyleSheet.create({
   },
   entityRowDist: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontSize: 11.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.cyan,
     includeFontPadding: false,
   },
@@ -2034,7 +2015,7 @@ const styles = StyleSheet.create({
   entityRowMeta: {
     flex: 1,
     fontFamily: FONT_FAMILIES.mono.regular,
-    fontSize: 11,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textSecondary,
     includeFontPadding: false,
   },
@@ -2063,7 +2044,7 @@ const styles = StyleSheet.create({
   },
   inspectorDetailSub: {
     fontFamily: FONT_FAMILIES.mono.regular,
-    fontSize: 11,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textMuted,
     includeFontPadding: false,
   },
@@ -2085,14 +2066,14 @@ const styles = StyleSheet.create({
   },
   detailKvLabel: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontSize: 9.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 0.6,
     color: COLORS.textMuted,
     includeFontPadding: false,
   },
   detailKvVal: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: 11.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textPrimary,
     includeFontPadding: false,
   },
@@ -2106,7 +2087,7 @@ const styles = StyleSheet.create({
   },
   entityStateHeading: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontSize: 10,
+    fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 0.8,
     color: COLORS.cyan,
     includeFontPadding: false,
@@ -2126,7 +2107,7 @@ const styles = StyleSheet.create({
   },
   entityStateVal: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: 11.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textPrimary,
     includeFontPadding: false,
   },

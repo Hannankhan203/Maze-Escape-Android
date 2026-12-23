@@ -3,7 +3,6 @@ import { StyleSheet, Text, View } from 'react-native';
 import {
   COLORS,
   FONT_FAMILIES,
-  FONT_WEIGHTS,
   RADII,
   SPACING,
   TYPOGRAPHY,
@@ -109,7 +108,6 @@ const styles = StyleSheet.create({
   title: {
     flexShrink: 1,
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
     fontSize: TYPOGRAPHY.sizes.xs,
     lineHeight: Math.round(TYPOGRAPHY.sizes.xs * TYPOGRAPHY.lineHeights.snug),
     letterSpacing: 0.85,
@@ -138,8 +136,7 @@ const styles = StyleSheet.create({
   },
   badgeText: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: 10,
+    fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 0.45,
     textTransform: 'uppercase',
     includeFontPadding: false,
@@ -158,7 +155,6 @@ const styles = StyleSheet.create({
   },
   body: {
     fontFamily: FONT_FAMILIES.body.regular,
-    fontWeight: FONT_WEIGHTS.regular,
     fontSize: TYPOGRAPHY.sizes.sm,
     lineHeight: Math.round(TYPOGRAPHY.sizes.sm * TYPOGRAPHY.lineHeights.normal),
     color: COLORS.textSecondary,
@@ -170,7 +166,6 @@ const styles = StyleSheet.create({
   },
   strong: {
     fontFamily: FONT_FAMILIES.body.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
     color: COLORS.textPrimary,
   },
   noteBox: {
@@ -187,8 +182,7 @@ const styles = StyleSheet.create({
   },
   noteLabel: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: 10.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 0.6,
     textTransform: 'uppercase',
     color: COLORS.player,
@@ -196,7 +190,6 @@ const styles = StyleSheet.create({
   },
   noteText: {
     fontFamily: FONT_FAMILIES.body.regular,
-    fontWeight: FONT_WEIGHTS.regular,
     fontSize: 12.5,
     lineHeight: 18,
     color: COLORS.textSecondary,

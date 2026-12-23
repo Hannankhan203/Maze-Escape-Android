@@ -4,8 +4,8 @@ import {
   StyleSheet,
   Text,
   View,
-  useWindowDimensions,
 } from 'react-native';
+import { useKeyboardMetrics } from '../../hooks/useKeyboardMetrics';
 import {
   BATTERY_HUD_LEVELS,
   DEFAULT_MAX_BATTERY,
@@ -14,7 +14,6 @@ import {
 import {
   COLORS,
   FONT_FAMILIES,
-  FONT_WEIGHTS,
   RADII,
   SPACING,
 } from '../../theme/tokens';
@@ -43,7 +42,7 @@ function FlashlightIndicator({
   style = null,
   testID = 'flashlight-indicator',
 }) {
-  const { width: windowWidth } = useWindowDimensions();
+  const { stableWidth: windowWidth } = useKeyboardMetrics();
   const pulseAnim = useRef(new Animated.Value(1)).current;
 
   const safeMax =
@@ -165,10 +164,16 @@ function FlashlightIndicator({
               />
             ) : null}
           </View>
-          <Text style={[styles.title, lit ? styles.titleLit : null]}>TORCH</Text>
+          <Text
+            numberOfLines={1}
+            style={[styles.title, lit ? styles.titleLit : null]}
+          >
+            TORCH
+          </Text>
         </View>
 
         <Animated.Text
+          numberOfLines={1}
           style={[
             styles.percentText,
             readoutColorStyle,
@@ -204,13 +209,13 @@ const styles = StyleSheet.create({
     paddingVertical: SPACING[1],
     paddingHorizontal: SPACING[2],
     borderRadius: RADII.xs,
-    backgroundColor: 'rgba(12, 18, 28, 0.8)',
+    backgroundColor: COLORS.hudPanelBg,
     borderWidth: 1,
     borderColor: COLORS.borderActive,
     gap: 3,
   },
   containerLit: {
-    borderColor: 'rgba(251, 191, 36, 0.6)',
+    borderColor: COLORS.playerBorderHover,
     backgroundColor: 'rgba(22, 19, 14, 0.84)',
   },
   containerWarning: {
@@ -218,14 +223,14 @@ const styles = StyleSheet.create({
   },
   containerCritical: {
     borderColor: COLORS.errorBorder,
-    backgroundColor: 'rgba(28, 12, 18, 0.84)',
+    backgroundColor: COLORS.hudDangerCardBg,
   },
   headerRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: SPACING[1],
-    minHeight: 12,
+    minHeight: 14,
   },
   titleGroup: {
     flexDirection: 'row',
@@ -242,20 +247,20 @@ const styles = StyleSheet.create({
     width: 6,
     height: 3.5,
     borderRadius: 1,
-    backgroundColor: '#94a3b8',
+    backgroundColor: COLORS.textSecondary,
   },
   torchHandleLit: {
-    backgroundColor: '#fbbf24',
+    backgroundColor: COLORS.playerHover,
   },
   torchHead: {
     width: 3,
     height: 6,
     borderTopRightRadius: 1,
     borderBottomRightRadius: 1,
-    backgroundColor: '#94a3b8',
+    backgroundColor: COLORS.textSecondary,
   },
   torchHeadLit: {
-    backgroundColor: '#fde68a',
+    backgroundColor: COLORS.playerGlow,
   },
   torchBeam: {
     width: 4,
@@ -270,40 +275,38 @@ const styles = StyleSheet.create({
   },
   title: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: 8.5,
-    letterSpacing: 1.0,
+    fontSize: 10.5,
+    letterSpacing: 0.9,
     color: COLORS.textSecondary,
     includeFontPadding: false,
   },
   titleLit: {
-    color: '#fde68a',
+    color: COLORS.playerGlow,
   },
   percentText: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 8.5,
-    letterSpacing: 0.6,
+    fontSize: 10.5,
+    letterSpacing: 0.5,
     includeFontPadding: false,
   },
   readoutNormal: {
     color: COLORS.textPrimary,
   },
   readoutLit: {
-    color: '#fde68a',
+    color: COLORS.playerGlow,
   },
   readoutWarning: {
-    color: '#fbbf24',
+    color: COLORS.playerHover,
   },
   readoutCritical: {
-    color: '#f87171',
+    color: COLORS.dangerLight,
   },
   track: {
     position: 'relative',
     width: '100%',
     height: 4,
     borderRadius: RADII.xs,
-    backgroundColor: 'rgba(241, 245, 249, 0.1)',
+    backgroundColor: COLORS.hudTrackBg,
     overflow: 'hidden',
   },
   fill: {
@@ -311,12 +314,12 @@ const styles = StyleSheet.create({
     borderRadius: RADII.xs,
   },
   fillOff: {
-    backgroundColor: '#94a3b8',
+    backgroundColor: COLORS.textSecondary,
   },
   fillAmber: {
-    backgroundColor: '#fbbf24',
+    backgroundColor: COLORS.playerHover,
   },
   fillCritical: {
-    backgroundColor: '#f87171',
+    backgroundColor: COLORS.dangerLight,
   },
 });

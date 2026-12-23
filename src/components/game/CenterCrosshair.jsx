@@ -7,7 +7,6 @@ import {
 import {
   COLORS,
   FONT_FAMILIES,
-  FONT_WEIGHTS,
   RADII,
   SPACING,
 } from '../../theme/tokens';
@@ -313,11 +312,11 @@ const styles = StyleSheet.create({
   },
   hintBadgeValidTarget: {
     borderColor: COLORS.infoBorder,
-    backgroundColor: 'rgba(8, 28, 36, 0.86)',
+    backgroundColor: COLORS.hudInfoBg,
   },
   hintBadgeCarrying: {
     borderColor: COLORS.successBorder,
-    backgroundColor: 'rgba(8, 28, 22, 0.86)',
+    backgroundColor: COLORS.hudSuccessBg,
   },
   hintBadgeWarning: {
     borderColor: COLORS.warningBorder,
@@ -329,8 +328,7 @@ const styles = StyleSheet.create({
   },
   hintText: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 10,
+    fontSize: 12,
     letterSpacing: 1.1,
     color: COLORS.textPrimary,
     includeFontPadding: false,

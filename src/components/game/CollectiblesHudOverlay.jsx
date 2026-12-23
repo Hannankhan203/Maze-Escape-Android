@@ -7,6 +7,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   COLLECTIBLE_CONFIG,
   COLLECTIBLE_DEFINITIONS,
@@ -16,7 +17,6 @@ import {
 import {
   COLORS,
   FONT_FAMILIES,
-  FONT_WEIGHTS,
   RADII,
   SHADOWS,
   SPACING,
@@ -44,15 +44,6 @@ function formatDurationClock(ms) {
 function formatNumber(n) {
   const val = Math.round(Number(n) || 0);
   return val.toLocaleString('en-US');
-}
-
-function formatSubtitleDisplayText(subtitle) {
-  if (typeof subtitle !== 'string') return '';
-  const trimmed = subtitle.trim();
-  if (trimmed.length >= 2 && trimmed.startsWith('[') && trimmed.endsWith(']')) {
-    return trimmed.slice(1, -1).trim();
-  }
-  return trimmed;
 }
 
 const PASSIVE_AND_AUTO_EFFECT_CHIPS = Object.freeze([
@@ -627,7 +618,7 @@ export const AbilityHotbar = memo(function AbilityHotbar({
                 onLayout={(e) => handleSlotLayout(slotButtonId, e)}
                 onPress={() => onActivateAbility?.(abilityType)}
                 disabled={disabled}
-                hitSlop={{ top: 5, bottom: 5, left: 2, right: 2 }}
+                hitSlop={{ top: 13, bottom: 12, left: 1, right: 1 }}
                 accessibilityRole="button"
                 accessibilityLabel={`Activate ${def?.name || abilityType}`}
                 accessibilityState={{ disabled, selected: isActive }}
@@ -684,7 +675,7 @@ export const AbilityHotbar = memo(function AbilityHotbar({
             onLayout={(e) => handleSlotLayout('ability:wayfinder_hint', e)}
             onPress={() => onTriggerWayfinderHint?.()}
             disabled={controlsBlocked || wayfinderHintsRemaining <= 0}
-            hitSlop={{ top: 5, bottom: 5, left: 2, right: 2 }}
+            hitSlop={{ top: 13, bottom: 12, left: 1, right: 1 }}
             accessibilityRole="button"
             accessibilityLabel="Trigger Wayfinder Hint"
             accessibilityState={{
@@ -724,66 +715,35 @@ export const AbilityHotbar = memo(function AbilityHotbar({
   );
 });
 
-export const ToastAndSubtitleOverlay = memo(function ToastAndSubtitleOverlay({
+export const ToastOverlay = memo(function ToastOverlay({
   toasts = [],
-  subtitle = null,
   topOffset = 72,
-  subtitleTopOffset = 94,
-  subtitleRightOffset = 20,
-  subtitleMaxWidth = 228,
 }) {
   const hasToasts = Array.isArray(toasts) && toasts.length > 0;
-  const formattedSubtitle = formatSubtitleDisplayText(subtitle);
-  const hasSubtitle = formattedSubtitle.length > 0;
-  if (!hasToasts && !hasSubtitle) return null;
+  if (!hasToasts) return null;
 
   return (
-    <>
-      {hasToasts ? (
+    <View
+      pointerEvents="none"
+      style={[styles.toastStack, { top: topOffset }]}
+      testID="gameplay-toast-stack"
+    >
+      {toasts.map((toast) => (
         <View
-          pointerEvents="none"
-          style={[styles.toastStack, { top: topOffset }]}
-          testID="gameplay-toast-stack"
-        >
-          {toasts.map((toast) => (
-            <View
-              key={toast.id}
-              style={[
-                styles.toastCard,
-                toast.tone === 'warning'
-                  ? styles.toastCardWarning
-                  : toast.tone === 'success'
-                    ? styles.toastCardSuccess
-                    : styles.toastCardInfo,
-              ]}
-            >
-              <Text style={styles.toastText}>{toast.message}</Text>
-            </View>
-          ))}
-        </View>
-      ) : null}
-
-      {hasSubtitle ? (
-        <View
-          pointerEvents="none"
+          key={toast.id}
           style={[
-            styles.subtitleContainer,
-            {
-              top: subtitleTopOffset,
-              right: subtitleRightOffset,
-              maxWidth: subtitleMaxWidth,
-            },
+            styles.toastCard,
+            toast.tone === 'warning'
+              ? styles.toastCardWarning
+              : toast.tone === 'success'
+                ? styles.toastCardSuccess
+                : styles.toastCardInfo,
           ]}
-          testID="gameplay-audio-subtitle"
         >
-          <View style={styles.subtitleBox}>
-            <Text numberOfLines={3} style={styles.subtitleText}>
-              {formattedSubtitle}
-            </Text>
-          </View>
+          <Text style={styles.toastText}>{toast.message}</Text>
         </View>
-      ) : null}
-    </>
+      ))}
+    </View>
   );
 });
 
@@ -801,6 +761,8 @@ export const LevelCompleteModal = memo(function LevelCompleteModal({
   onReturnToSandbox = null,
   onMainMenu = null,
 }) {
+  const insets = useSafeAreaInsets();
+
   if (!visible || !summary) return null;
 
   const level = summary.level ?? currentLevel ?? 1;
@@ -838,11 +800,28 @@ export const LevelCompleteModal = memo(function LevelCompleteModal({
   ];
 
   return (
-    <View style={styles.victoryBackdrop} testID="gameplay-level-complete-modal">
+    <View
+      collapsable={false}
+      pointerEvents="auto"
+      accessibilityViewIsModal
+      accessibilityLabel="Level Complete"
+      style={[
+        styles.victoryBackdrop,
+        {
+          paddingTop: Math.max(SPACING[3], insets.top + SPACING[2]),
+          paddingBottom: Math.max(SPACING[3], insets.bottom + SPACING[2]),
+          paddingLeft: Math.max(SPACING[4], insets.left + SPACING[2]),
+          paddingRight: Math.max(SPACING[4], insets.right + SPACING[2]),
+        },
+      ]}
+      testID="gameplay-level-complete-modal"
+    >
       <View style={styles.victoryCard}>
         <ScrollView
           contentContainerStyle={styles.victoryScrollContent}
           showsVerticalScrollIndicator={false}
+          bounces={false}
+          overScrollMode="never"
         >
           <View style={styles.victoryHeader}>
             <Text style={styles.victoryEyebrow}>EXTRACTION COMPLETE</Text>
@@ -972,7 +951,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 9,
     paddingVertical: 4.5,
     borderRadius: RADII.xs,
-    backgroundColor: 'rgba(11, 16, 26, 0.84)',
+    backgroundColor: COLORS.hudPanelDarkBg,
     borderWidth: 1,
     borderColor: COLORS.borderActive,
   },
@@ -984,61 +963,56 @@ const styles = StyleSheet.create({
   vitalDivider: {
     width: 1,
     height: 12,
-    backgroundColor: 'rgba(74, 98, 133, 0.5)',
+    backgroundColor: COLORS.hudDivider,
   },
   vitalTag: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 10,
+    fontSize: 11.5,
     letterSpacing: 0.7,
     color: COLORS.playerGlow,
     includeFontPadding: false,
   },
   vitalLabel: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: 9.5,
+    fontSize: 10.5,
     letterSpacing: 0.6,
     color: COLORS.textSecondary,
     includeFontPadding: false,
   },
   vitalValue: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 10.5,
+    fontSize: 11.5,
     letterSpacing: 0.5,
     color: COLORS.textPrimary,
     includeFontPadding: false,
   },
   vitalDanger: {
-    color: '#fb7185',
+    color: COLORS.dangerHover,
   },
   vitalKeyLabel: {
-    color: '#67e8f9',
+    color: COLORS.cyanIce,
   },
   vitalKeyValue: {
-    color: '#22d3ee',
+    color: COLORS.cyanBright,
   },
   vitalUnlockedLabel: {
-    color: '#6ee7b7',
+    color: COLORS.exitGlow,
   },
   vitalUnlockedValue: {
-    color: '#34d399',
+    color: COLORS.success,
   },
   vitalShardLabel: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: 9.5,
+    fontSize: 10.5,
     letterSpacing: 0.6,
-    color: '#c4b5fd',
+    color: COLORS.shardVioletSoft,
     includeFontPadding: false,
   },
   vitalShardValue: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 10.5,
+    fontSize: 11.5,
     letterSpacing: 0.5,
-    color: '#e9d5ff',
+    color: COLORS.shardVioletGlow,
     includeFontPadding: false,
   },
   healthGroup: {
@@ -1050,7 +1024,7 @@ const styles = StyleSheet.create({
     width: 48,
     height: 6,
     borderRadius: 2,
-    backgroundColor: 'rgba(241, 245, 249, 0.14)',
+    backgroundColor: COLORS.hudTrackSubtleBg,
     overflow: 'hidden',
   },
   healthFill: {
@@ -1075,7 +1049,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 3.5,
-    minHeight: 21,
+    minHeight: 22,
     paddingHorizontal: 5.5,
     paddingVertical: 2.5,
     borderRadius: RADII.xs,
@@ -1083,13 +1057,13 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(10, 15, 24, 0.84)',
   },
   abilityChipCompact: {
-    minHeight: 19,
+    minHeight: 20,
     paddingHorizontal: 4.5,
     paddingVertical: 2,
     gap: 3,
   },
   abilityChipWarding: {
-    borderColor: '#f59e0b',
+    borderColor: COLORS.player,
     backgroundColor: 'rgba(46, 30, 10, 0.88)',
   },
   abilityChipReady: {
@@ -1099,7 +1073,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(15, 29, 44, 0.92)',
   },
   abilityChipHint: {
-    borderColor: '#34d399',
+    borderColor: COLORS.success,
     backgroundColor: 'rgba(11, 34, 28, 0.86)',
   },
   abilityChipDisabled: {
@@ -1110,30 +1084,26 @@ const styles = StyleSheet.create({
   },
   abilityChipKey: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: 8,
+    fontSize: 9.5,
     color: COLORS.textMuted,
     includeFontPadding: false,
   },
   abilityChipLabel: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 8.5,
+    fontSize: 10.5,
     letterSpacing: 0.4,
     color: COLORS.textPrimary,
     includeFontPadding: false,
   },
   abilityChipTimer: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 8.5,
+    fontSize: 10.5,
     letterSpacing: 0.3,
     includeFontPadding: false,
   },
   abilityChipMeta: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 8.5,
+    fontSize: 10.5,
     letterSpacing: 0.2,
     color: COLORS.textSecondary,
     includeFontPadding: false,
@@ -1151,7 +1121,7 @@ const styles = StyleSheet.create({
     paddingVertical: 5,
     borderRadius: RADII.xs,
     borderWidth: 1,
-    backgroundColor: 'rgba(11, 16, 26, 0.92)',
+    backgroundColor: COLORS.hudPanelDenseBg,
   },
   toastCardInfo: {
     borderColor: COLORS.infoBorder,
@@ -1164,46 +1134,22 @@ const styles = StyleSheet.create({
   },
   toastText: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: 10.5,
+    fontSize: 12,
     letterSpacing: 0.6,
-    color: COLORS.textPrimary,
-    includeFontPadding: false,
-  },
-  subtitleContainer: {
-    position: 'absolute',
-    zIndex: 23,
-    alignItems: 'flex-end',
-  },
-  subtitleBox: {
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    borderRadius: RADII.xs,
-    backgroundColor: 'rgba(5, 7, 11, 0.88)',
-    borderWidth: 1,
-    borderColor: COLORS.borderStone,
-  },
-  subtitleText: {
-    fontFamily: FONT_FAMILIES.body.medium,
-    fontWeight: FONT_WEIGHTS.medium,
-    fontSize: 11,
-    lineHeight: 15,
-    textAlign: 'right',
     color: COLORS.textPrimary,
     includeFontPadding: false,
   },
   victoryBackdrop: {
     ...StyleSheet.absoluteFillObject,
-    zIndex: 40,
+    zIndex: 42,
     backgroundColor: COLORS.backdrop,
     alignItems: 'center',
     justifyContent: 'center',
-    padding: SPACING[4],
   },
   victoryCard: {
     width: '100%',
     maxWidth: 460,
-    maxHeight: '92%',
+    maxHeight: '94%',
     borderRadius: RADII.lg,
     backgroundColor: COLORS.bgChamber,
     borderWidth: 1,
@@ -1220,15 +1166,13 @@ const styles = StyleSheet.create({
   },
   victoryEyebrow: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: 10,
+    fontSize: 12,
     letterSpacing: 1.6,
     color: COLORS.exitGlow,
     includeFontPadding: false,
   },
   victoryTitle: {
     fontFamily: FONT_FAMILIES.display.bold,
-    fontWeight: FONT_WEIGHTS.bold,
     fontSize: 22,
     letterSpacing: 1.4,
     color: COLORS.textPrimary,
@@ -1253,7 +1197,6 @@ const styles = StyleSheet.create({
   clearTimeText: {
     marginLeft: 6,
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
     fontSize: 12,
     color: COLORS.textSecondary,
     includeFontPadding: false,
@@ -1279,7 +1222,6 @@ const styles = StyleSheet.create({
   },
   breakdownValue: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
     fontSize: 12.5,
     color: COLORS.textPrimary,
     includeFontPadding: false,
@@ -1294,22 +1236,19 @@ const styles = StyleSheet.create({
   },
   totalLabel: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 11.5,
+    fontSize: 12,
     letterSpacing: 0.9,
     color: COLORS.textPrimary,
     includeFontPadding: false,
   },
   totalValue: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
     fontSize: 15,
     color: COLORS.playerGlow,
     includeFontPadding: false,
   },
   cumulativeValue: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
     fontSize: 15,
     color: COLORS.cyan,
     includeFontPadding: false,

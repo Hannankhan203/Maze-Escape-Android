@@ -22,7 +22,6 @@ import {
 import {
   COLORS,
   FONT_FAMILIES,
-  FONT_WEIGHTS,
   RADII,
   SPACING,
   TYPOGRAPHY,
@@ -909,7 +908,7 @@ const styles = StyleSheet.create({
     borderRadius: RADII.md,
     borderWidth: 1,
     borderColor: COLORS.borderStone,
-    backgroundColor: 'rgba(12, 17, 26, 0.92)',
+    backgroundColor: COLORS.hudSurfaceDark,
   },
   sectionBarCompact: {
     paddingVertical: SPACING[2],
@@ -923,7 +922,6 @@ const styles = StyleSheet.create({
   },
   sectionBarTitle: {
     fontFamily: FONT_FAMILIES.display.bold,
-    fontWeight: FONT_WEIGHTS.bold,
     fontSize: TYPOGRAPHY.sizes.base,
     color: COLORS.textPrimary,
     includeFontPadding: false,
@@ -953,7 +951,6 @@ const styles = StyleSheet.create({
   },
   groupTitle: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
     fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 0.9,
     textTransform: 'uppercase',
@@ -962,7 +959,7 @@ const styles = StyleSheet.create({
   },
   groupCount: {
     fontFamily: FONT_FAMILIES.mono.regular,
-    fontSize: TYPOGRAPHY.sizes.xxs,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textMuted,
     includeFontPadding: false,
   },
@@ -1010,7 +1007,6 @@ const styles = StyleSheet.create({
   },
   itemTitle: {
     fontFamily: FONT_FAMILIES.body.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
     fontSize: TYPOGRAPHY.sizes.sm,
     color: COLORS.textPrimary,
     includeFontPadding: false,
@@ -1023,18 +1019,18 @@ const styles = StyleSheet.create({
     includeFontPadding: false,
   },
   switchTrack: {
-    width: 58,
-    height: 28,
-    borderRadius: RADII.full,
+    width: 72,
+    height: 32,
+    borderRadius: RADII.sm,
     borderWidth: 1,
-    paddingHorizontal: 5,
+    paddingHorizontal: 6,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     flexShrink: 0,
   },
   switchTrackOn: {
-    backgroundColor: 'rgba(245, 158, 11, 0.2)',
+    backgroundColor: COLORS.playerGlowMedium,
     borderColor: COLORS.player,
   },
   switchTrackOff: {
@@ -1045,9 +1041,9 @@ const styles = StyleSheet.create({
     opacity: 0.55,
   },
   switchThumb: {
-    width: 18,
-    height: 18,
-    borderRadius: RADII.full,
+    width: 20,
+    height: 22,
+    borderRadius: RADII.xs,
   },
   switchThumbOn: {
     backgroundColor: COLORS.player,
@@ -1057,7 +1053,7 @@ const styles = StyleSheet.create({
   },
   switchStateText: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontSize: 9.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 0.4,
     includeFontPadding: false,
   },
@@ -1091,7 +1087,7 @@ const styles = StyleSheet.create({
   },
   ineligibleTagText: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontSize: 9.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 0.5,
     color: COLORS.player,
     includeFontPadding: false,
@@ -1100,8 +1096,8 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 150,
     fontFamily: FONT_FAMILIES.mono.regular,
-    fontSize: 11,
-    lineHeight: 15,
+    fontSize: TYPOGRAPHY.sizes.xs,
+    lineHeight: 16,
     color: COLORS.textMuted,
     includeFontPadding: false,
   },
@@ -1130,7 +1126,7 @@ const styles = StyleSheet.create({
   },
   controlInlineLabel: {
     fontFamily: FONT_FAMILIES.mono.regular,
-    fontSize: 11,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textSecondary,
     includeFontPadding: false,
   },
@@ -1140,8 +1136,8 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   stepBtn: {
-    minWidth: 36,
-    minHeight: 36,
+    minWidth: 44,
+    minHeight: 44,
     paddingHorizontal: 8,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1165,7 +1161,7 @@ const styles = StyleSheet.create({
   },
   qtyInput: {
     width: 52,
-    height: 36,
+    height: 44,
     paddingHorizontal: 6,
     paddingVertical: 0,
     borderRadius: RADII.xs,
@@ -1186,7 +1182,7 @@ const styles = StyleSheet.create({
     color: COLORS.errorText,
   },
   autoBtn: {
-    minHeight: 36,
+    minHeight: 44,
     paddingHorizontal: 9,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1197,13 +1193,13 @@ const styles = StyleSheet.create({
   },
   autoBtnText: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontSize: 11,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.playerHover,
     includeFontPadding: false,
   },
   qtyLimitText: {
     fontFamily: FONT_FAMILIES.mono.regular,
-    fontSize: 11,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textMuted,
     includeFontPadding: false,
   },
@@ -1217,7 +1213,7 @@ const styles = StyleSheet.create({
   },
   zeroBadgeText: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontSize: 9.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     textTransform: 'uppercase',
     color: COLORS.errorText,
     includeFontPadding: false,
@@ -1232,13 +1228,13 @@ const styles = StyleSheet.create({
   },
   manualBadgeText: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontSize: 9.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.infoText,
     includeFontPadding: false,
   },
   inlineErrorText: {
     fontFamily: FONT_FAMILIES.body.medium,
-    fontSize: 11,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.errorText,
     includeFontPadding: false,
   },
@@ -1249,7 +1245,7 @@ const styles = StyleSheet.create({
     flexShrink: 1,
   },
   prefTriggerBtn: {
-    minHeight: 36,
+    minHeight: 44,
     maxWidth: 196,
     paddingHorizontal: 10,
     flexDirection: 'row',
@@ -1268,13 +1264,13 @@ const styles = StyleSheet.create({
   prefTriggerText: {
     flexShrink: 1,
     fontFamily: FONT_FAMILIES.mono.regular,
-    fontSize: 11.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textPrimary,
     includeFontPadding: false,
   },
   prefTriggerChevron: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontSize: 11,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textSecondary,
     includeFontPadding: false,
   },
@@ -1309,7 +1305,6 @@ const styles = StyleSheet.create({
   },
   prefOptionTitle: {
     fontFamily: FONT_FAMILIES.body.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
     fontSize: TYPOGRAPHY.sizes.sm,
     color: COLORS.textPrimary,
     includeFontPadding: false,

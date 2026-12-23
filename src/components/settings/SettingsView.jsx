@@ -16,7 +16,6 @@ import { useKeyboardMetrics } from '../../hooks/useKeyboardMetrics';
 import {
   COLORS,
   FONT_FAMILIES,
-  FONT_WEIGHTS,
   RADII,
   SPACING,
   TYPOGRAPHY,
@@ -1033,7 +1032,7 @@ const styles = StyleSheet.create({
   syncSummaryPressable: {
     flex: 1,
     minWidth: 0,
-    minHeight: 24,
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     gap: SPACING[2],
@@ -1081,7 +1080,7 @@ const styles = StyleSheet.create({
   },
   syncChevronHint: {
     fontFamily: FONT_FAMILIES.mono.regular,
-    fontSize: 10.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textMuted,
     includeFontPadding: false,
     marginLeft: 'auto',
@@ -1105,9 +1104,9 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
     paddingHorizontal: SPACING[3],
     borderRadius: RADII.sm,
-    backgroundColor: 'rgba(139, 195, 74, 0.14)',
+    backgroundColor: COLORS.successSubtleBg,
     borderWidth: 1,
-    borderColor: 'rgba(139, 195, 74, 0.45)',
+    borderColor: COLORS.successSubtleBorder,
   },
   noticeText: {
     fontFamily: FONT_FAMILIES.body.medium,
@@ -1153,7 +1152,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'transparent',
   },
   railTabButtonCompact: {
-    minHeight: 38,
+    minHeight: 44,
     paddingVertical: 6,
   },
   railTabButtonSelected: {
@@ -1180,7 +1179,6 @@ const styles = StyleSheet.create({
   },
   railTabLabel: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
     fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 0.6,
     textTransform: 'uppercase',
@@ -1192,7 +1190,7 @@ const styles = StyleSheet.create({
   },
   railTabSublabel: {
     fontFamily: FONT_FAMILIES.body.regular,
-    fontSize: 11,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textMuted,
     includeFontPadding: false,
   },
@@ -1221,7 +1219,7 @@ const styles = StyleSheet.create({
   narrowTabButton: {
     flex: 1,
     minWidth: 0,
-    minHeight: 40,
+    minHeight: 44,
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: RADII.xs,
@@ -1238,8 +1236,7 @@ const styles = StyleSheet.create({
   },
   narrowTabLabel: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: 11.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 0.5,
     textTransform: 'uppercase',
     color: COLORS.textSecondary,
@@ -1357,14 +1354,14 @@ const styles = StyleSheet.create({
   bindingLabel: {
     flexShrink: 1,
     fontFamily: FONT_FAMILIES.body.regular,
-    fontSize: 11.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textSecondary,
     includeFontPadding: false,
   },
   bindingKey: {
     flexShrink: 0,
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontSize: 11,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.player,
     includeFontPadding: false,
   },

@@ -16,7 +16,6 @@ import { useKeyboardMetrics } from '../../hooks/useKeyboardMetrics';
 import {
   COLORS,
   FONT_FAMILIES,
-  FONT_WEIGHTS,
   RADII,
   SPACING,
   TYPOGRAPHY,
@@ -2029,7 +2028,7 @@ const styles = StyleSheet.create({
   },
   tab: {
     flex: 1,
-    minHeight: 38,
+    minHeight: 44,
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 8,
@@ -2039,7 +2038,7 @@ const styles = StyleSheet.create({
     borderColor: 'transparent',
   },
   tabCompact: {
-    minHeight: 34,
+    minHeight: 44,
     paddingVertical: 6,
   },
   tabActive: {
@@ -2048,7 +2047,6 @@ const styles = StyleSheet.create({
   },
   tabText: {
     fontFamily: FONT_FAMILIES.display.bold,
-    fontWeight: FONT_WEIGHTS.bold,
     fontSize: 13,
     letterSpacing: 0.6,
     textTransform: 'uppercase',
@@ -2063,7 +2061,6 @@ const styles = StyleSheet.create({
   },
   label: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
     fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 0.6,
     textTransform: 'uppercase',
@@ -2083,7 +2080,7 @@ const styles = StyleSheet.create({
     paddingRight: SPACING[1],
   },
   inputWrapperCompact: {
-    minHeight: 40,
+    minHeight: 44,
     paddingLeft: SPACING[2] + 2,
   },
   inputWrapperFocused: {
@@ -2104,12 +2101,12 @@ const styles = StyleSheet.create({
     includeFontPadding: false,
   },
   inputCompact: {
-    minHeight: 38,
+    minHeight: 42,
     paddingVertical: 7,
   },
   visibilityToggle: {
-    minWidth: 40,
-    minHeight: 34,
+    minWidth: 44,
+    minHeight: 44,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: SPACING[1] + 2,
@@ -2117,8 +2114,7 @@ const styles = StyleSheet.create({
   },
   visibilityToggleText: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: TYPOGRAPHY.sizes.xxs,
+    fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 0.6,
     color: COLORS.textSecondary,
     includeFontPadding: false,
@@ -2151,8 +2147,7 @@ const styles = StyleSheet.create({
   },
   dividerText: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: TYPOGRAPHY.sizes.xxs,
+    fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 1,
     color: COLORS.textSecondary,
     includeFontPadding: false,
@@ -2167,7 +2162,6 @@ const styles = StyleSheet.create({
   },
   infoTitle: {
     fontFamily: FONT_FAMILIES.display.bold,
-    fontWeight: FONT_WEIGHTS.bold,
     fontSize: 13,
     color: COLORS.infoText,
     includeFontPadding: false,
@@ -2189,7 +2183,6 @@ const styles = StyleSheet.create({
   },
   warningTitle: {
     fontFamily: FONT_FAMILIES.display.bold,
-    fontWeight: FONT_WEIGHTS.bold,
     fontSize: 13,
     color: COLORS.warningText,
     includeFontPadding: false,
@@ -2226,7 +2219,6 @@ const styles = StyleSheet.create({
   },
   successText: {
     fontFamily: FONT_FAMILIES.body.medium,
-    fontWeight: FONT_WEIGHTS.medium,
     fontSize: 12.5,
     lineHeight: 17,
     color: COLORS.successText,
@@ -2249,7 +2241,6 @@ const styles = StyleSheet.create({
   },
   profileLabel: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
     fontSize: TYPOGRAPHY.sizes.xs,
     textTransform: 'uppercase',
     letterSpacing: 0.5,
@@ -2259,7 +2250,6 @@ const styles = StyleSheet.create({
   profileValue: {
     flexShrink: 1,
     fontFamily: FONT_FAMILIES.body.medium,
-    fontWeight: FONT_WEIGHTS.medium,
     fontSize: 13,
     color: COLORS.textPrimary,
     textAlign: 'right',
@@ -2277,7 +2267,7 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingVertical: 4,
     paddingHorizontal: 8,
-    borderRadius: RADII.full,
+    borderRadius: RADII.xs,
     borderWidth: 1,
   },
   badgeGuest: {
@@ -2295,8 +2285,7 @@ const styles = StyleSheet.create({
   },
   badgeText: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: 11,
+    fontSize: TYPOGRAPHY.sizes.xs,
     includeFontPadding: false,
   },
   badgeGuestText: {

@@ -28,11 +28,17 @@ import {
   AbilityHotbar,
   CollectiblesVitalsHud,
   LevelCompleteModal,
-  ToastAndSubtitleOverlay,
+  ToastOverlay,
 } from '../components/game/CollectiblesHudOverlay';
+import DamageFeedbackOverlay from '../components/game/DamageFeedbackOverlay';
 import ElevatorTransitionOverlay from '../components/game/ElevatorTransitionOverlay';
 import FlashlightIndicator from '../components/game/FlashlightIndicator';
 import GameOverModal from '../components/game/GameOverModal';
+import {
+  computeBannerStackOffsets,
+  computeRightActionStackLayout,
+  computeTopHudLayout,
+} from '../components/game/hudLayoutUtils';
 import Minimap3D from '../components/game/Minimap3D';
 import NativeGameplayViewport from '../components/game/NativeGameplayViewport';
 import PauseScreen from '../components/game/PauseScreen';
@@ -47,6 +53,7 @@ import {
   DEFAULT_JOYSTICK_MAX_RADIUS,
   DEFAULT_JOYSTICK_THUMB_SIZE,
   NEUTRAL_MOVEMENT_INPUT,
+  resolveMinTouchTargetPadding,
   resolveTouchControlsEnabled,
   RIGHT_LOOK_REGION_LEFT_RATIO,
 } from '../components/game/touchControlUtils';
@@ -147,7 +154,6 @@ import { createMazeSceneData } from '../game/world/mazeSceneModel';
 import {
   COLORS,
   FONT_FAMILIES,
-  FONT_WEIGHTS,
   RADII,
   SPACING,
 } from '../theme/tokens';
@@ -669,6 +675,15 @@ export default function GameplayScreen({
   const [staminaHudHeight, setStaminaHudHeight] = useState(74);
   const [vitalsBarHeight, setVitalsBarHeight] = useState(26);
   const [abilityStripHeight, setAbilityStripHeight] = useState(0);
+  const [topHudOverlaySize, setTopHudOverlaySize] = useState({ width: 0, height: 0 });
+  const [sandboxHudHeight, setSandboxHudHeight] = useState(0);
+  const [hidingBannerHeight, setHidingBannerHeight] = useState(0);
+  const [weaponHudHeight, setWeaponHudHeight] = useState(0);
+  const [damageFeedbackPulse, setDamageFeedbackPulse] = useState(() => ({
+    key: 0,
+    intensity: 0,
+    isLethal: false,
+  }));
   const [isEchoPulseHudActive, setIsEchoPulseHudActive] = useState(false);
   const liveAbilityClockRef = useRef({
     effects: cloneAbilityEffectTimers(null),
@@ -989,7 +1004,17 @@ export default function GameplayScreen({
           y: hy + pauseLayout.y,
           width: pauseLayout.width,
           height: pauseLayout.height,
-          padding: 6,
+          padding: resolveMinTouchTargetPadding(
+            pauseLayout,
+            44,
+            {
+              top: cfg.isCompactTopHud ? 11 : 8,
+              right: cfg.isCompactTopHud ? 8 : 3,
+              bottom: cfg.isCompactTopHud ? 3 : 8,
+              left: 8,
+            },
+            cfg.isCompactTopHud ? { bottom: 3 } : { right: 3 }
+          ),
           disabled: Boolean(cfg.pauseDisabled),
         });
       }
@@ -1006,7 +1031,22 @@ export default function GameplayScreen({
             y: ty + c1.y,
             width: c1.width,
             height: c1.height,
-            padding: 4,
+            padding: resolveMinTouchTargetPadding(
+              c1,
+              44,
+              {
+                top: cfg.isCompactTopHud ? 3 : 8,
+                right: 1,
+                bottom: cfg.isCompactTopHud ? 13 : 8,
+                left: 8,
+              },
+              {
+                top: cfg.isCompactTopHud ? 3 : 14,
+                right: 1,
+                bottom: 16,
+                left: 10,
+              }
+            ),
             disabled: Boolean(cfg.controlsBlocked),
           });
         }
@@ -1018,7 +1058,22 @@ export default function GameplayScreen({
             y: ty + c3.y,
             width: c3.width,
             height: c3.height,
-            padding: 4,
+            padding: resolveMinTouchTargetPadding(
+              c3,
+              44,
+              {
+                top: cfg.isCompactTopHud ? 3 : 8,
+                right: 8,
+                bottom: cfg.isCompactTopHud ? 13 : 8,
+                left: 1,
+              },
+              {
+                top: cfg.isCompactTopHud ? 3 : 14,
+                right: 10,
+                bottom: 16,
+                left: 1,
+              }
+            ),
             disabled: Boolean(cfg.controlsBlocked),
           });
         }
@@ -1036,7 +1091,12 @@ export default function GameplayScreen({
           y: sy + diagRect.y,
           width: diagRect.width,
           height: diagRect.height,
-          padding: 6,
+          padding: resolveMinTouchTargetPadding(
+            diagRect,
+            44,
+            { top: 8, right: 2, bottom: 8, left: 6 },
+            { right: 2 }
+          ),
           disabled: Boolean(cfg.sandboxHudDisabled),
         });
       }
@@ -1049,7 +1109,12 @@ export default function GameplayScreen({
             y: sy + brightRect.y,
             width: brightRect.width,
             height: brightRect.height,
-            padding: 6,
+            padding: resolveMinTouchTargetPadding(
+              brightRect,
+              44,
+              { top: 8, right: 8, bottom: 8, left: 2 },
+              { left: 2 }
+            ),
             disabled: Boolean(cfg.sandboxHudDisabled),
           });
         }
@@ -1065,7 +1130,7 @@ export default function GameplayScreen({
           y: tb.y,
           width: tb.width,
           height: tb.height,
-          padding: 8,
+          padding: resolveMinTouchTargetPadding(tb, 44, 6),
           disabled: Boolean(cfg.isTorchDisabled),
         });
       }
@@ -1079,7 +1144,7 @@ export default function GameplayScreen({
             y: hb.y,
             width: hb.width,
             height: hb.height,
-            padding: 8,
+            padding: resolveMinTouchTargetPadding(hb, 44, 6),
             disabled: Boolean(cfg.isHidingActionDisabled),
           });
         }
@@ -1094,7 +1159,7 @@ export default function GameplayScreen({
             y: hpb.y,
             width: hpb.width,
             height: hpb.height,
-            padding: 8,
+            padding: resolveMinTouchTargetPadding(hpb, 44, 6),
             disabled: Boolean(cfg.isHazardPrimaryDisabled),
           });
         }
@@ -1109,7 +1174,7 @@ export default function GameplayScreen({
             y: hsb.y,
             width: hsb.width,
             height: hsb.height,
-            padding: 8,
+            padding: resolveMinTouchTargetPadding(hsb, 44, 6),
             disabled: Boolean(cfg.isHazardSecondaryDisabled),
           });
         }
@@ -1127,7 +1192,12 @@ export default function GameplayScreen({
             y: wy + wt.y,
             width: wt.width,
             height: wt.height,
-            padding: 6,
+            padding: resolveMinTouchTargetPadding(
+              wt,
+              44,
+              { top: 2, right: 8, bottom: 10, left: 8 },
+              { top: 2 }
+            ),
             disabled: Boolean(cfg.weaponToggleDisabled),
           });
         }
@@ -1144,7 +1214,12 @@ export default function GameplayScreen({
               y: ay + aim.y,
               width: aim.width,
               height: aim.height,
-              padding: 5,
+              padding: resolveMinTouchTargetPadding(
+                aim,
+                44,
+                { top: 10, right: 2, bottom: 2, left: 6 },
+                { right: 2, bottom: 2 }
+              ),
               disabled: Boolean(cfg.weaponAimDisabled),
             });
           }
@@ -1156,7 +1231,12 @@ export default function GameplayScreen({
               y: ay + reload.y,
               width: reload.width,
               height: reload.height,
-              padding: 5,
+              padding: resolveMinTouchTargetPadding(
+                reload,
+                44,
+                { top: 10, right: 2, bottom: 2, left: 2 },
+                { left: 2, right: 2, bottom: 2 }
+              ),
               disabled: Boolean(cfg.weaponReloadDisabled),
             });
           }
@@ -1168,7 +1248,12 @@ export default function GameplayScreen({
               y: ay + fire.y,
               width: fire.width,
               height: fire.height,
-              padding: 5,
+              padding: resolveMinTouchTargetPadding(
+                fire,
+                44,
+                { top: 10, right: 6, bottom: 2, left: 2 },
+                { left: 2, bottom: 2 }
+              ),
               disabled: Boolean(cfg.weaponFireDisabled),
             });
           }
@@ -1184,6 +1269,13 @@ export default function GameplayScreen({
         const rect = slots[slotId];
         if (!rect || rect.width <= 0 || rect.height <= 0) continue;
 
+        const abilityPadding = resolveMinTouchTargetPadding(
+          rect,
+          44,
+          { top: 12, right: 1, bottom: 12, left: 1 },
+          { left: 1, right: 1 }
+        );
+
         if (slotId === 'ability:wayfinder_hint') {
           if (!cfg.wayfinderEnabled) continue;
           nextButtons.push({
@@ -1192,7 +1284,7 @@ export default function GameplayScreen({
             y: rect.y,
             width: rect.width,
             height: rect.height,
-            padding: 4,
+            padding: abilityPadding,
             disabled: Boolean(cfg.controlsBlocked || cfg.wayfinderHintsRemaining <= 0),
           });
           continue;
@@ -1216,7 +1308,7 @@ export default function GameplayScreen({
             y: rect.y,
             width: rect.width,
             height: rect.height,
-            padding: 4,
+            padding: abilityPadding,
             disabled: Boolean(
               cfg.controlsBlocked || count <= 0 || (!isEchoPulse && isActive)
             ),
@@ -1428,6 +1520,13 @@ export default function GameplayScreen({
       const l = event?.nativeEvent?.layout;
       if (!l) return;
       hudOverlayLayoutRef.current = { x: l.x, y: l.y, width: l.width, height: l.height };
+      const w = Math.round(l.width || 0);
+      const h = Math.round(l.height || 0);
+      if (w > 0 && h > 0) {
+        setTopHudOverlaySize((prev) =>
+          prev.width === w && prev.height === h ? prev : { width: w, height: h }
+        );
+      }
       syncActionButtonsInRouter();
     },
     [syncActionButtonsInRouter]
@@ -1478,6 +1577,10 @@ export default function GameplayScreen({
       const l = event?.nativeEvent?.layout;
       if (!l) return;
       sandboxHudLayoutRef.current = { x: l.x, y: l.y, width: l.width, height: l.height };
+      const h = Math.round(l.height || 0);
+      if (h > 0) {
+        setSandboxHudHeight((prev) => (prev === h ? prev : h));
+      }
       syncActionButtonsInRouter();
     },
     [syncActionButtonsInRouter]
@@ -1563,6 +1666,10 @@ export default function GameplayScreen({
       const l = event?.nativeEvent?.layout;
       if (!l) return;
       weaponHudLayoutRef.current = { x: l.x, y: l.y, width: l.width, height: l.height };
+      const h = Math.round(l.height || 0);
+      if (h > 0) {
+        setWeaponHudHeight((prev) => (prev === h ? prev : h));
+      }
       syncActionButtonsInRouter();
     },
     [syncActionButtonsInRouter]
@@ -1644,6 +1751,13 @@ export default function GameplayScreen({
   const handleAbilityStripHeightChange = useCallback((nextHeight) => {
     const h = Math.max(0, Math.round(Number(nextHeight) || 0));
     setAbilityStripHeight((prev) => (prev === h ? prev : h));
+  }, []);
+
+  const handleHidingBannerLayout = useCallback((event) => {
+    const h = Math.round(event?.nativeEvent?.layout?.height || 0);
+    if (h > 0) {
+      setHidingBannerHeight((prev) => (prev === h ? prev : h));
+    }
   }, []);
 
   // Desktop Web mouse drag fallback so browser previews can look/drag cleanly
@@ -3351,6 +3465,13 @@ export default function GameplayScreen({
               nextProgress.health <= 0 ||
               payload.isGameOver
           );
+          const maxHp = Math.max(1, Number(nextProgress.maxHealth) || 100);
+          const damageRatio = Math.max(0.25, Math.min(1, damage / Math.max(25, maxHp * 0.45)));
+          setDamageFeedbackPulse((prev) => ({
+            key: (prev?.key || 0) + 1,
+            intensity: damageRatio,
+            isLethal,
+          }));
           if (isLethal) {
             playPlayerDeathVocal?.();
             onGameplayGameOver?.();
@@ -4083,6 +4204,16 @@ export default function GameplayScreen({
       touchRouter,
     ]
   );
+
+  // Clear any active damage vignette pulse cleanly when switching runs,
+  // restarting, restoring a save, or advancing levels.
+  useEffect(() => {
+    setDamageFeedbackPulse({
+      key: 0,
+      intensity: 0,
+      isLethal: false,
+    });
+  }, [runId]);
 
   // Create one timer-free gameplay autosave lifecycle coordinator bound to
   // AutosaveContext's stable callbacks; dispose cleanly on unmount.
@@ -5077,15 +5208,6 @@ export default function GameplayScreen({
     weaponHud.state === WEAPON_STATES.HOLSTERING;
   const chamberRoundCount = weaponHud.chamberLoaded ? 1 : 0;
   const ammoReadout = `${chamberRoundCount}+${weaponHud.reserveAmmo}`;
-  const torchButtonBottomOffset =
-    bottomInset +
-    12 +
-    (isTouchHudVisible ? SPRINT_BUTTON_SIZE + SPRINT_HIT_PADDING + 10 : 0);
-  const torchButtonRightOffset =
-    rightInset +
-    (isTouchHudVisible
-      ? Math.round((SPRINT_BUTTON_SIZE - TORCH_BUTTON_SIZE) / 2)
-      : 0);
   const weaponHudBottomOffset = bottomInset + 12;
   const weaponHudRightOffset =
     rightInset +
@@ -5132,9 +5254,6 @@ export default function GameplayScreen({
     : canExitHiding
       ? specialCameraState?.exitHidingPrompt || 'Exit Hiding Spot'
       : specialCameraState?.nearbyHidingPrompt || 'Hide in Cover';
-  const hidingActionBottomOffset =
-    torchButtonBottomOffset + TORCH_BUTTON_SIZE + 12;
-  const hidingActionRightOffset = rightInset;
 
   const stealthSnap = specialCameraState?.stealthState || null;
   const isSteamActionTarget = Boolean(
@@ -5322,10 +5441,32 @@ export default function GameplayScreen({
     ? `${hazardSecondaryLabel} ${hazardSecondarySubLabel}`
     : hazardSecondaryLabel;
 
-  const hazardPrimaryBottomOffset =
-    hidingActionBottomOffset + (isHidingActionVisible ? 50 : 0);
-  const hazardSecondaryBottomOffset =
-    hazardPrimaryBottomOffset + (isHazardPrimaryVisible ? 50 : 0);
+  const {
+    torchButtonBottomOffset,
+    torchButtonRightOffset,
+    hidingActionBottomOffset,
+    hidingActionRightOffset,
+    hazardPrimaryBottomOffset,
+    hazardPrimaryRightOffset,
+    hazardSecondaryBottomOffset,
+    hazardSecondaryRightOffset,
+  } = computeRightActionStackLayout({
+    windowHeight,
+    topInset,
+    bottomInset,
+    rightInset,
+    isTouchHudVisible,
+    isHidingActionVisible,
+    isHazardPrimaryVisible,
+    isHazardSecondaryVisible,
+    isFlareEquipped,
+    staminaHudHeight,
+    subtitlesEnabled,
+    weaponHudHeight,
+    sprintButtonSize: SPRINT_BUTTON_SIZE,
+    sprintHitPadding: SPRINT_HIT_PADDING,
+    torchButtonSize: TORCH_BUTTON_SIZE,
+  });
   const hidingExposurePct = Math.round(
     Math.max(0, Math.min(1, Number(specialCameraState?.hidingExposure) || 0)) * 100
   );
@@ -5428,20 +5569,6 @@ export default function GameplayScreen({
     ]
   );
 
-  const estimatedStaminaGaugeWidth = Math.max(
-    106,
-    Math.min(138, Math.round((windowWidth || 720) * 0.155))
-  );
-  const topLeftReservedWidth =
-    leftInset + (isCompactTopHud ? 84 : 154) + 8;
-  const topRightReservedWidth =
-    rightInset + estimatedStaminaGaugeWidth + 8;
-  const centeredTopSpanWidth =
-    windowWidth > 0
-      ? windowWidth - 2 * Math.max(topLeftReservedWidth, topRightReservedWidth)
-      : 420;
-  const isCompactVitalsLayout =
-    windowWidth > 0 && (windowWidth < 680 || centeredTopSpanWidth < 332);
   const isGameplayHudVisible = Boolean(
     isViewportReady &&
       !isPendingRestart &&
@@ -5476,7 +5603,28 @@ export default function GameplayScreen({
       hasWon ||
       isGameOver
   );
-  const sandboxHudTopOffset = topInset + (isCompactTopHud ? 72 : 40);
+
+  const {
+    sandboxHudTopOffset,
+    vitalsTopOffset,
+    abilityStripTopOffset,
+    abilityStripLeftBound,
+    abilityStripRightBound,
+    abilityStripMaxWidth,
+    isAbilityStripCompact,
+    belowTopHudOffset,
+  } = computeTopHudLayout({
+    windowWidth,
+    topInset,
+    leftInset,
+    rightInset,
+    isSandboxHudVisible,
+    topHudOverlayHeight: topHudOverlaySize.height,
+    topHudOverlayWidth: topHudOverlaySize.width,
+    sandboxHudHeight,
+    vitalsBarHeight,
+    abilityStripHeight,
+  });
 
   const subtitleTopOffset = topInset + staminaHudHeight + 6;
   const subtitleMaxWidth = Math.min(
@@ -5495,44 +5643,12 @@ export default function GameplayScreen({
       levelTransition.phase === ELEVATOR_TRANSITION_PHASES.TRAVELING
   );
 
-  const vitalsTopOffset = isCompactVitalsLayout
-    ? topInset + (isCompactTopHud ? 70 : 36)
-    : topInset;
-  const abilityStripTopOffset = vitalsTopOffset + vitalsBarHeight + 4;
-  const abilityStripClearsLeftHud =
-    abilityStripTopOffset >= topInset + (isCompactTopHud ? 72 : 38);
-  const abilityLeftObstacle = abilityStripClearsLeftHud
-    ? leftInset + 8
-    : topLeftReservedWidth;
-  const abilityRightObstacle = topRightReservedWidth;
-  const symmetricAbilitySide = Math.max(
-    abilityLeftObstacle,
-    abilityRightObstacle
-  );
-  const symmetricAbilitySpan =
-    windowWidth > 0 ? windowWidth - 2 * symmetricAbilitySide : 420;
-  const useSymmetricAbilityBounds = symmetricAbilitySpan >= 240;
-  const abilityStripLeftBound = useSymmetricAbilityBounds
-    ? symmetricAbilitySide
-    : abilityLeftObstacle;
-  const abilityStripRightBound = useSymmetricAbilityBounds
-    ? symmetricAbilitySide
-    : abilityRightObstacle;
-  const abilityStripAvailableWidth =
-    windowWidth > 0
-      ? Math.max(
-          160,
-          windowWidth - abilityStripLeftBound - abilityStripRightBound
-        )
-      : 420;
-  const abilityStripMaxWidth = Math.min(440, abilityStripAvailableWidth);
-  const isAbilityStripCompact = abilityStripAvailableWidth < 320;
-  const belowTopHudOffset =
-    vitalsTopOffset +
-    vitalsBarHeight +
-    (abilityStripHeight > 0 ? abilityStripHeight + 10 : 8);
-  const toastTopOffset = belowTopHudOffset;
-  const hidingLeakTopOffset = belowTopHudOffset;
+  const { hidingLeakTopOffset, toastTopOffset } = computeBannerStackOffsets({
+    belowTopHudOffset,
+    isHidingConcealedHudVisible,
+    isHidingLeakAlertVisible,
+    measuredHidingBannerHeight: hidingBannerHeight,
+  });
 
   const isPauseDisabled = Boolean(
     !isViewportReady ||
@@ -5548,6 +5664,7 @@ export default function GameplayScreen({
   useEffect(() => {
     actionButtonConfigRef.current = {
       isTopHudVisible,
+      isCompactTopHud,
       isSandboxHudVisible,
       sandboxHudDisabled: isSandboxHudDisabled,
       isDevBrightnessAllowed,
@@ -5898,7 +6015,7 @@ export default function GameplayScreen({
               styles.hazardActionButton,
               {
                 bottom: hazardPrimaryBottomOffset,
-                right: hidingActionRightOffset,
+                right: hazardPrimaryRightOffset,
               },
               styles.hazardActionButtonPrimary,
               isHazardPrimaryDisabled ? styles.weaponActionButtonDisabled : null,
@@ -5936,7 +6053,7 @@ export default function GameplayScreen({
               styles.hazardActionButton,
               {
                 bottom: hazardSecondaryBottomOffset,
-                right: hidingActionRightOffset,
+                right: hazardSecondaryRightOffset,
               },
               isHazardSecondaryInvalid
                 ? styles.hazardActionButtonInvalid
@@ -5981,7 +6098,11 @@ export default function GameplayScreen({
               onLayout={handlePauseBtnLayout}
               onPress={handleOpenPause}
               disabled={isPauseDisabled}
-              hitSlop={{ top: 6, bottom: 6, left: 6, right: 4 }}
+              hitSlop={
+                isCompactTopHud
+                  ? { top: 11, bottom: 3, left: 8, right: 8 }
+                  : { top: 8, bottom: 8, left: 8, right: 3 }
+              }
               accessibilityRole="button"
               accessibilityLabel="Open Pause Menu"
               accessibilityState={{ disabled: isPauseDisabled }}
@@ -6017,7 +6138,12 @@ export default function GameplayScreen({
                 onLayout={handleCamera1pLayout}
                 onPress={() => handleSelectCameraMode(CAMERA_MODES.FIRST_PERSON)}
                 disabled={controlsBlocked}
-                hitSlop={{ top: 6, bottom: 6, left: 2, right: 2 }}
+                hitSlop={{
+                  top: isCompactTopHud ? 3 : 8,
+                  bottom: isCompactTopHud ? 13 : 8,
+                  left: 8,
+                  right: 1,
+                }}
                 accessibilityRole="button"
                 accessibilityLabel="First-person camera"
                 accessibilityState={{
@@ -6051,7 +6177,12 @@ export default function GameplayScreen({
                 onLayout={handleCamera3pLayout}
                 onPress={() => handleSelectCameraMode(CAMERA_MODES.THIRD_PERSON)}
                 disabled={controlsBlocked}
-                hitSlop={{ top: 6, bottom: 6, left: 2, right: 4 }}
+                hitSlop={{
+                  top: isCompactTopHud ? 3 : 8,
+                  bottom: isCompactTopHud ? 13 : 8,
+                  left: 1,
+                  right: 8,
+                }}
                 accessibilityRole="button"
                 accessibilityLabel="Third-person camera"
                 accessibilityState={{
@@ -6111,7 +6242,7 @@ export default function GameplayScreen({
               onLayout={handleSandboxDiagBtnLayout}
               onPress={handleOpenDiagnostics}
               disabled={isSandboxHudDisabled}
-              hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+              hitSlop={{ top: 8, bottom: 8, left: 6, right: 2 }}
               accessibilityRole="button"
               accessibilityLabel="Open Sandbox Runtime Diagnostics"
               accessibilityState={{ disabled: isSandboxHudDisabled }}
@@ -6133,7 +6264,7 @@ export default function GameplayScreen({
                 onLayout={handleSandboxBrightnessBtnLayout}
                 onPress={handleToggleDevBrightness}
                 disabled={isSandboxHudDisabled}
-                hitSlop={{ top: 6, bottom: 6, left: 4, right: 6 }}
+                hitSlop={{ top: 8, bottom: 8, left: 2, right: 8 }}
                 accessibilityRole="button"
                 accessibilityLabel={
                   effectiveDevBrightnessOverride
@@ -6320,7 +6451,7 @@ export default function GameplayScreen({
                   disabled={
                     isGameplayInputLocked || weaponHud.isReloading || isSlotTransitioning
                   }
-                  hitSlop={{ top: 5, bottom: 5, left: 3, right: 3 }}
+                  hitSlop={{ top: 10, bottom: 2, left: 6, right: 2 }}
                   accessibilityRole="button"
                   accessibilityLabel="Toggle Aim Down Sights"
                   accessibilityState={{
@@ -6360,7 +6491,7 @@ export default function GameplayScreen({
                   onLayout={handleWeaponReloadLayout}
                   onPress={handleReloadFlareGun}
                   disabled={isGameplayInputLocked || !weaponHud.canReload}
-                  hitSlop={{ top: 5, bottom: 5, left: 3, right: 3 }}
+                  hitSlop={{ top: 10, bottom: 2, left: 2, right: 2 }}
                   accessibilityRole="button"
                   accessibilityLabel="Reload Flare Gun"
                   accessibilityState={{
@@ -6401,7 +6532,7 @@ export default function GameplayScreen({
                   disabled={
                     isGameplayInputLocked || weaponHud.isReloading || isSlotTransitioning
                   }
-                  hitSlop={{ top: 5, bottom: 5, left: 3, right: 3 }}
+                  hitSlop={{ top: 10, bottom: 2, left: 2, right: 6 }}
                   accessibilityRole="button"
                   accessibilityLabel="Fire Flare Gun"
                   accessibilityState={{
@@ -6444,7 +6575,7 @@ export default function GameplayScreen({
               onLayout={handleWeaponToggleLayout}
               onPress={handleToggleFlareGun}
               disabled={isGameplayInputLocked}
-              hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+              hitSlop={{ top: 2, bottom: 10, left: 8, right: 8 }}
               accessibilityRole="button"
               accessibilityLabel={
                 isFlareEquipped ? 'Holster Flare Gun' : 'Equip Flare Gun'
@@ -6546,9 +6677,17 @@ export default function GameplayScreen({
         onBarLayout={handleVitalsBarLayout}
       />
 
+      <DamageFeedbackOverlay
+        pulseKey={isGameplayHudVisible ? damageFeedbackPulse.key : 0}
+        intensity={damageFeedbackPulse.intensity}
+        isLethal={damageFeedbackPulse.isLethal}
+        reducedMotion={renderConfig.reducedMotion}
+      />
+
       {isHidingConcealedHudVisible || isHidingLeakAlertVisible ? (
         <View
           pointerEvents="none"
+          onLayout={handleHidingBannerLayout}
           style={[
             styles.hidingLeakAlertContainer,
             { top: hidingLeakTopOffset },
@@ -6598,13 +6737,9 @@ export default function GameplayScreen({
         </View>
       ) : null}
 
-      <ToastAndSubtitleOverlay
+      <ToastOverlay
         toasts={toasts}
-        subtitle={null}
         topOffset={toastTopOffset}
-        subtitleTopOffset={subtitleTopOffset}
-        subtitleRightOffset={rightInset}
-        subtitleMaxWidth={subtitleMaxWidth}
       />
 
       <AudioSubtitlesOverlay
@@ -6878,28 +7013,26 @@ const styles = StyleSheet.create({
   },
   hidingCoverHudLabel: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 9.5,
+    fontSize: 11,
     letterSpacing: 0.8,
     color: COLORS.infoText,
     includeFontPadding: false,
   },
   hidingCoverHudTimer: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 10,
+    fontSize: 11.5,
     letterSpacing: 0.6,
     color: COLORS.textPrimary,
     includeFontPadding: false,
   },
   hidingCoverHudTimerWarning: {
-    color: '#fbbf24',
+    color: COLORS.playerHover,
   },
   hidingCoverBarTrack: {
     width: '100%',
     height: 3,
     borderRadius: 1.5,
-    backgroundColor: 'rgba(241, 245, 249, 0.14)',
+    backgroundColor: COLORS.hudTrackSubtleBg,
     overflow: 'hidden',
   },
   hidingCoverBarFill: {
@@ -6907,7 +7040,7 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.cyan,
   },
   hidingCoverBarFillWarning: {
-    backgroundColor: '#f59e0b',
+    backgroundColor: COLORS.player,
   },
   hidingLeakAlertBadge: {
     paddingHorizontal: 10,
@@ -6919,10 +7052,9 @@ const styles = StyleSheet.create({
   },
   hidingLeakAlertText: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 10,
+    fontSize: 11.5,
     letterSpacing: 0.7,
-    color: '#fbbf24',
+    color: COLORS.playerHover,
     includeFontPadding: false,
   },
   hidingActionButton: {
@@ -6940,7 +7072,7 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
   },
   hidingActionButtonEnter: {
-    backgroundColor: 'rgba(8, 28, 36, 0.86)',
+    backgroundColor: COLORS.hudInfoBg,
     borderColor: COLORS.cyan,
   },
   hidingActionButtonExit: {
@@ -6952,8 +7084,7 @@ const styles = StyleSheet.create({
   },
   hidingActionLabel: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 11,
+    fontSize: 12,
     letterSpacing: 1.1,
     color: COLORS.infoText,
     includeFontPadding: false,
@@ -6963,8 +7094,7 @@ const styles = StyleSheet.create({
   },
   hidingActionSubLabel: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: 8.5,
+    fontSize: 10,
     letterSpacing: 0.7,
     color: COLORS.textSecondary,
     includeFontPadding: false,
@@ -6985,34 +7115,32 @@ const styles = StyleSheet.create({
   },
   hazardActionButtonPrimary: {
     backgroundColor: 'rgba(10, 32, 34, 0.88)',
-    borderColor: '#34d399',
+    borderColor: COLORS.success,
   },
   hazardActionButtonSecondary: {
-    backgroundColor: 'rgba(30, 22, 10, 0.88)',
-    borderColor: '#f59e0b',
+    backgroundColor: COLORS.hudWarningBg,
+    borderColor: COLORS.player,
   },
   hazardActionButtonInvalid: {
     backgroundColor: 'rgba(42, 12, 14, 0.90)',
-    borderColor: '#ef4444',
+    borderColor: COLORS.dangerRed,
   },
   hazardActionButtonPressed: {
     backgroundColor: 'rgba(26, 35, 50, 0.95)',
   },
   hazardActionLabel: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 11,
+    fontSize: 12,
     letterSpacing: 1.0,
-    color: '#d1fae5',
+    color: COLORS.exitSoft,
     includeFontPadding: false,
   },
   hazardActionLabelInvalid: {
-    color: '#fecaca',
+    color: COLORS.dangerSoft,
   },
   hazardActionSubLabel: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: 8.5,
+    fontSize: 10,
     letterSpacing: 0.7,
     color: COLORS.textSecondary,
     includeFontPadding: false,
@@ -7032,13 +7160,13 @@ const styles = StyleSheet.create({
   },
   torchButtonActive: {
     backgroundColor: 'rgba(251, 191, 36, 0.24)',
-    borderColor: '#fbbf24',
+    borderColor: COLORS.playerHover,
   },
   torchButtonCritical: {
-    borderColor: '#f87171',
+    borderColor: COLORS.dangerLight,
   },
   torchButtonPressed: {
-    backgroundColor: 'rgba(26, 35, 50, 0.94)',
+    backgroundColor: COLORS.hudButtonPressedBg,
   },
   torchButtonIcon: {
     flexDirection: 'row',
@@ -7053,7 +7181,7 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.textSecondary,
   },
   torchButtonBodyActive: {
-    backgroundColor: '#fbbf24',
+    backgroundColor: COLORS.playerHover,
   },
   torchButtonLens: {
     width: 4,
@@ -7063,18 +7191,17 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.textSecondary,
   },
   torchButtonLensActive: {
-    backgroundColor: '#fef3c7',
+    backgroundColor: COLORS.playerSoft,
   },
   torchButtonLabel: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: 8.5,
-    letterSpacing: 0.8,
+    fontSize: 10,
+    letterSpacing: 0.6,
     color: COLORS.textSecondary,
     includeFontPadding: false,
   },
   torchButtonLabelActive: {
-    color: '#fde68a',
+    color: COLORS.playerGlow,
   },
   bottomLeftJoystick: {
     position: 'absolute',
@@ -7096,7 +7223,7 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(74, 98, 133, 0.72)',
   },
   sprintButtonActive: {
-    backgroundColor: 'rgba(245, 158, 11, 0.22)',
+    backgroundColor: COLORS.playerSubtleBgStrong,
     borderColor: COLORS.player,
   },
   sprintChevrons: {
@@ -7117,9 +7244,8 @@ const styles = StyleSheet.create({
   },
   sprintLabel: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: 10,
-    letterSpacing: 1,
+    fontSize: 11,
+    letterSpacing: 0.8,
     color: COLORS.textSecondary,
     includeFontPadding: false,
   },
@@ -7134,7 +7260,7 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     paddingHorizontal: 9,
     borderRadius: RADII.xs,
-    backgroundColor: 'rgba(13, 18, 28, 0.78)',
+    backgroundColor: COLORS.hudButtonBg,
     borderWidth: 1,
     borderColor: COLORS.borderActive,
   },
@@ -7155,9 +7281,8 @@ const styles = StyleSheet.create({
   },
   pauseLabel: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: 10,
-    letterSpacing: 1.0,
+    fontSize: 11,
+    letterSpacing: 0.9,
     color: COLORS.textPrimary,
     includeFontPadding: false,
   },
@@ -7168,13 +7293,13 @@ const styles = StyleSheet.create({
     padding: 2,
     gap: 2,
     borderRadius: RADII.xs,
-    backgroundColor: 'rgba(13, 18, 28, 0.78)',
+    backgroundColor: COLORS.hudButtonBg,
     borderWidth: 1,
     borderColor: COLORS.borderActive,
   },
   cameraModeOption: {
-    minWidth: 28,
-    minHeight: 24,
+    minWidth: 36,
+    minHeight: 28,
     paddingHorizontal: 7,
     borderRadius: RADII.xs,
     borderWidth: 1,
@@ -7183,7 +7308,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   cameraModeOptionActive: {
-    backgroundColor: 'rgba(245, 158, 11, 0.22)',
+    backgroundColor: COLORS.playerSubtleBgStrong,
     borderColor: COLORS.playerBorder,
   },
   cameraModeOptionPressed: {
@@ -7191,9 +7316,8 @@ const styles = StyleSheet.create({
   },
   cameraModeOptionText: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: 10,
-    letterSpacing: 0.8,
+    fontSize: 11,
+    letterSpacing: 0.7,
     color: COLORS.textSecondary,
     includeFontPadding: false,
   },
@@ -7210,15 +7334,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6,
     paddingVertical: 3,
     borderRadius: RADII.xs,
-    backgroundColor: 'rgba(28, 12, 18, 0.88)',
+    backgroundColor: COLORS.hudDangerBg,
     borderWidth: 1,
     borderColor: COLORS.warningBorder,
   },
   weaponFeedbackText: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 9,
-    letterSpacing: 0.9,
+    fontSize: 10.5,
+    letterSpacing: 0.8,
     color: COLORS.playerGlow,
     includeFontPadding: false,
   },
@@ -7229,7 +7352,7 @@ const styles = StyleSheet.create({
   },
   weaponActionButton: {
     minWidth: 42,
-    minHeight: 30,
+    minHeight: 32,
     paddingHorizontal: 7,
     paddingVertical: 4,
     borderRadius: RADII.xs,
@@ -7247,7 +7370,7 @@ const styles = StyleSheet.create({
     minWidth: 54,
   },
   weaponReloadButtonReady: {
-    backgroundColor: 'rgba(245, 158, 11, 0.18)',
+    backgroundColor: COLORS.playerGlowSoft,
     borderColor: COLORS.playerBorder,
   },
   weaponFireButtonReady: {
@@ -7264,13 +7387,12 @@ const styles = StyleSheet.create({
     opacity: 0.48,
   },
   weaponButtonPressed: {
-    backgroundColor: 'rgba(26, 35, 50, 0.94)',
+    backgroundColor: COLORS.hudButtonPressedBg,
   },
   weaponActionLabel: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: 10,
-    letterSpacing: 0.8,
+    fontSize: 11,
+    letterSpacing: 0.7,
     color: COLORS.textSecondary,
     includeFontPadding: false,
   },
@@ -7293,14 +7415,13 @@ const styles = StyleSheet.create({
     borderColor: COLORS.borderActive,
   },
   weaponEquipButtonActive: {
-    backgroundColor: 'rgba(245, 158, 11, 0.2)',
+    backgroundColor: COLORS.playerGlowMedium,
     borderColor: COLORS.player,
   },
   weaponEquipName: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: 10,
-    letterSpacing: 0.9,
+    fontSize: 11,
+    letterSpacing: 0.8,
     color: COLORS.textSecondary,
     includeFontPadding: false,
   },
@@ -7308,16 +7429,15 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
     paddingVertical: 1.5,
     borderRadius: RADII.xs,
-    backgroundColor: 'rgba(241, 245, 249, 0.1)',
+    backgroundColor: COLORS.hudTrackBg,
   },
   weaponAmmoBadgeEmpty: {
     backgroundColor: 'rgba(244, 63, 94, 0.2)',
   },
   weaponAmmoText: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 10,
-    letterSpacing: 0.6,
+    fontSize: 11,
+    letterSpacing: 0.5,
     color: COLORS.textPrimary,
     includeFontPadding: false,
   },
@@ -7353,9 +7473,8 @@ const styles = StyleSheet.create({
   },
   sandboxBadgeText: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 9.5,
-    letterSpacing: 1.0,
+    fontSize: 11,
+    letterSpacing: 0.8,
     color: COLORS.warningText,
     includeFontPadding: false,
   },
@@ -7375,9 +7494,8 @@ const styles = StyleSheet.create({
   },
   sandboxHudButtonText: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 9.5,
-    letterSpacing: 0.75,
+    fontSize: 11,
+    letterSpacing: 0.65,
     color: COLORS.infoText,
     includeFontPadding: false,
   },

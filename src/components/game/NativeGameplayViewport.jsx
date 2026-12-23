@@ -29,7 +29,6 @@ import { createMazeSceneData } from '../../game/world/mazeSceneModel';
 import {
   COLORS,
   FONT_FAMILIES,
-  FONT_WEIGHTS,
   RADII,
   SPACING,
   TYPOGRAPHY,
@@ -2450,7 +2449,6 @@ const styles = StyleSheet.create({
   },
   initializingLabel: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
     fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 1.4,
     color: COLORS.textSecondary,
@@ -2479,7 +2477,6 @@ const styles = StyleSheet.create({
   },
   errorHeading: {
     fontFamily: FONT_FAMILIES.display.bold,
-    fontWeight: FONT_WEIGHTS.bold,
     fontSize: TYPOGRAPHY.sizes.base,
     letterSpacing: 1.4,
     color: COLORS.textPrimary,

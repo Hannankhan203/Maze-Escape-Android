@@ -14,7 +14,6 @@ import { useKeyboardMetrics } from '../../hooks/useKeyboardMetrics';
 import {
   COLORS,
   FONT_FAMILIES,
-  FONT_WEIGHTS,
   LAYOUT,
   SPACING,
   TYPOGRAPHY,
@@ -42,7 +41,7 @@ export default function SubPageShell({
   backDisabled = false,
   disableBackHandler = false,
   headerRight = null,
-  maxContentWidth = 1040,
+  maxContentWidth = LAYOUT.subPageMaxWidth,
   scrollable = true,
   testID,
   backTestID,
@@ -418,7 +417,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: 0,
     left: 0,
-    backgroundColor: 'rgba(6, 9, 15, 0.90)',
+    backgroundColor: COLORS.subPageRootBg,
     zIndex: LAYOUT.zIndex.backdrop,
     elevation: LAYOUT.zIndex.backdrop,
   },
@@ -430,7 +429,7 @@ const styles = StyleSheet.create({
     width: '100%',
     borderBottomWidth: 1,
     borderBottomColor: COLORS.borderStone,
-    backgroundColor: 'rgba(9, 13, 20, 0.72)',
+    backgroundColor: COLORS.subPageHeaderBg,
   },
   headerInner: {
     width: '100%',
@@ -446,7 +445,6 @@ const styles = StyleSheet.create({
   },
   title: {
     fontFamily: FONT_FAMILIES.display.bold,
-    fontWeight: FONT_WEIGHTS.bold,
     fontSize: 24,
     lineHeight: Math.round(24 * TYPOGRAPHY.lineHeights.tight),
     letterSpacing: 1.5,
@@ -465,7 +463,6 @@ const styles = StyleSheet.create({
   subtitle: {
     marginTop: 3,
     fontFamily: FONT_FAMILIES.body.regular,
-    fontWeight: FONT_WEIGHTS.regular,
     fontSize: TYPOGRAPHY.sizes.sm,
     lineHeight: Math.round(TYPOGRAPHY.sizes.sm * TYPOGRAPHY.lineHeights.snug),
     color: COLORS.textSecondary,

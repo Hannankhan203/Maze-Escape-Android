@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
-import { StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
+import { useKeyboardMetrics } from '../../hooks/useKeyboardMetrics';
 import {
   COLLECTIBLE_ACTIVATION_MODE,
   COLLECTIBLE_DEFINITIONS,
@@ -195,7 +196,7 @@ export default function AbilitiesContent({
   maxFlareAmmo = MAX_FLARE_AMMO,
   objectivesEnabled = true,
 }) {
-  const { width } = useWindowDimensions();
+  const { stableWidth: width } = useKeyboardMetrics();
 
   const columnCount = useMemo(() => {
     if (width >= 820) return 3;
@@ -657,13 +658,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: SPACING[4],
     borderRadius: RADII.md,
     borderWidth: 1,
-    backgroundColor: 'rgba(13, 19, 30, 0.9)',
+    backgroundColor: COLORS.hudSurfaceCard,
   },
   summaryCardKeys: {
     borderColor: 'rgba(245, 158, 11, 0.36)',
   },
   summaryCardShards: {
-    borderColor: 'rgba(168, 85, 247, 0.36)',
+    borderColor: COLORS.shardVioletBorder,
   },
   summaryIconBadge: {
     width: 34,
@@ -674,12 +675,12 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   summaryIconKeys: {
-    borderColor: 'rgba(245, 158, 11, 0.45)',
-    backgroundColor: 'rgba(245, 158, 11, 0.14)',
+    borderColor: COLORS.playerBorderStrong,
+    backgroundColor: COLORS.playerSubtleBg,
   },
   summaryIconShards: {
-    borderColor: 'rgba(168, 85, 247, 0.45)',
-    backgroundColor: 'rgba(168, 85, 247, 0.14)',
+    borderColor: COLORS.shardVioletBorderStrong,
+    backgroundColor: COLORS.shardVioletSubtleBg,
   },
   summaryCopy: {
     flex: 1,
@@ -687,7 +688,7 @@ const styles = StyleSheet.create({
   },
   summaryLabel: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontSize: 10.5,
+    fontSize: 12,
     letterSpacing: 1.1,
     color: COLORS.textSecondary,
   },
@@ -699,7 +700,7 @@ const styles = StyleSheet.create({
   },
   summaryHint: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: 11,
+    fontSize: 12,
     color: COLORS.textMuted,
   },
   grid: {
@@ -751,7 +752,7 @@ const styles = StyleSheet.create({
   },
   cardEffect: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: 11,
+    fontSize: 12,
     marginTop: 1,
   },
   badge: {
@@ -767,7 +768,7 @@ const styles = StyleSheet.create({
   },
   badgeText: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontSize: 10,
+    fontSize: 12,
     letterSpacing: 0.6,
     color: COLORS.textSecondary,
   },
@@ -787,12 +788,12 @@ const styles = StyleSheet.create({
   },
   cardStatus: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: 11,
+    fontSize: 12,
     color: COLORS.textMuted,
   },
   cardCategory: {
     fontFamily: FONT_FAMILIES.mono.regular,
-    fontSize: 10,
+    fontSize: 12,
     letterSpacing: 0.9,
     color: COLORS.textPlaceholder,
   },

@@ -44,7 +44,6 @@ import {
 import {
   COLORS,
   FONT_FAMILIES,
-  FONT_WEIGHTS,
   RADII,
   SPACING,
   TYPOGRAPHY,
@@ -1569,8 +1568,8 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   bannerSuccess: {
-    backgroundColor: 'rgba(139, 195, 74, 0.14)',
-    borderColor: 'rgba(139, 195, 74, 0.45)',
+    backgroundColor: COLORS.successSubtleBg,
+    borderColor: COLORS.successSubtleBorder,
   },
   bannerWarning: {
     backgroundColor: COLORS.warningBg,
@@ -1619,7 +1618,7 @@ const styles = StyleSheet.create({
   },
   nameFieldLabel: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: 11,
+    fontSize: TYPOGRAPHY.sizes.xs,
     textTransform: 'uppercase',
     letterSpacing: 0.5,
     color: COLORS.textSecondary,
@@ -1731,7 +1730,7 @@ const styles = StyleSheet.create({
   },
   slotTypeTagText: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: 10,
+    fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 0.4,
     includeFontPadding: false,
   },
@@ -1743,7 +1742,6 @@ const styles = StyleSheet.create({
   },
   slotName: {
     fontFamily: FONT_FAMILIES.body.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
     fontSize: TYPOGRAPHY.sizes.base,
     color: COLORS.textPrimary,
     includeFontPadding: false,
@@ -1751,7 +1749,7 @@ const styles = StyleSheet.create({
   },
   slotUpdatedText: {
     fontFamily: FONT_FAMILIES.mono.regular,
-    fontSize: 11.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textMuted,
     includeFontPadding: false,
   },
@@ -1762,7 +1760,7 @@ const styles = StyleSheet.create({
   },
   metaPill: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: 11,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textSecondary,
     backgroundColor: COLORS.bgRecessed,
     borderWidth: 1,
@@ -1796,7 +1794,7 @@ const styles = StyleSheet.create({
   },
   readOnlyNote: {
     fontFamily: FONT_FAMILIES.mono.regular,
-    fontSize: 11,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textMuted,
     includeFontPadding: false,
   },

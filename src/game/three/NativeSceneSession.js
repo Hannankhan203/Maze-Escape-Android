@@ -5608,6 +5608,7 @@ export class NativeSceneSession {
           col: resolvedCol,
           isGameOver,
           absorbedByWardingCharm: false,
+          damageFeedbackDurationSec: this.damageFeedbackTimer,
         });
       } catch {
         // Isolate damage listener errors from simulation loop.

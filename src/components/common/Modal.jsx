@@ -15,7 +15,6 @@ import { useModalPortalStore } from './ModalPortal';
 import {
   COLORS,
   FONT_FAMILIES,
-  FONT_WEIGHTS,
   LAYOUT,
   MODAL_DIMENSIONS,
   RADII,
@@ -397,7 +396,6 @@ const styles = StyleSheet.create({
   },
   title: {
     fontFamily: FONT_FAMILIES.display.bold,
-    fontWeight: FONT_WEIGHTS.bold,
     fontSize: TYPOGRAPHY.sizes.xl,
     lineHeight: Math.round(TYPOGRAPHY.sizes.xl * TYPOGRAPHY.lineHeights.tight),
     color: COLORS.textPrimary,
@@ -410,7 +408,6 @@ const styles = StyleSheet.create({
   subtitle: {
     marginTop: 3,
     fontFamily: FONT_FAMILIES.body.regular,
-    fontWeight: FONT_WEIGHTS.regular,
     fontSize: TYPOGRAPHY.sizes.sm,
     lineHeight: Math.round(TYPOGRAPHY.sizes.sm * TYPOGRAPHY.lineHeights.snug),
     color: COLORS.textSecondary,
@@ -432,8 +429,8 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.bgChamber,
   },
   closeButtonCompact: {
-    width: 34,
-    height: 34,
+    width: 40,
+    height: 40,
   },
   closeButtonPressed: {
     borderColor: COLORS.borderActive,

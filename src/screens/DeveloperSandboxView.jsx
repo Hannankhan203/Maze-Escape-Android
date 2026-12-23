@@ -37,7 +37,6 @@ import {
 import {
   COLORS,
   FONT_FAMILIES,
-  FONT_WEIGHTS,
   RADII,
   SPACING,
   TYPOGRAPHY,
@@ -633,6 +632,7 @@ export default function DeveloperSandboxView({
                   <Pressable
                     onPress={() => setStatusNotices([])}
                     hitSlop={6}
+                    style={styles.dismissNoticeBtn}
                     accessibilityRole="button"
                     accessibilityLabel="Dismiss notices"
                   >
@@ -808,8 +808,7 @@ const styles = StyleSheet.create({
   },
   barLabel: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 11,
+    fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 0.8,
     color: COLORS.player,
     includeFontPadding: false,
@@ -841,7 +840,7 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   presetChip: {
-    minHeight: 38,
+    minHeight: 44,
     paddingHorizontal: 10,
     paddingVertical: 6,
     alignItems: 'center',
@@ -853,7 +852,7 @@ const styles = StyleSheet.create({
   },
   presetChipActive: {
     borderColor: COLORS.player,
-    backgroundColor: 'rgba(245, 158, 11, 0.18)',
+    backgroundColor: COLORS.playerGlowSoft,
   },
   presetChipPressed: {
     borderColor: COLORS.player,
@@ -861,7 +860,7 @@ const styles = StyleSheet.create({
   },
   presetChipText: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: 11.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textSecondary,
     includeFontPadding: false,
   },
@@ -890,7 +889,7 @@ const styles = StyleSheet.create({
   },
   seedInput: {
     width: 142,
-    height: 38,
+    height: 44,
     paddingHorizontal: SPACING[2],
     paddingVertical: 0,
     borderRadius: RADII.xs,
@@ -907,7 +906,7 @@ const styles = StyleSheet.create({
   },
   seedStatusText: {
     fontFamily: FONT_FAMILIES.mono.regular,
-    fontSize: 11.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textMuted,
     includeFontPadding: false,
   },
@@ -937,7 +936,6 @@ const styles = StyleSheet.create({
   },
   fallbackTitle: {
     fontFamily: FONT_FAMILIES.body.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
     fontSize: TYPOGRAPHY.sizes.sm,
     color: COLORS.textPrimary,
     includeFontPadding: false,
@@ -992,22 +990,20 @@ const styles = StyleSheet.create({
   },
   tabLabel: {
     fontFamily: FONT_FAMILIES.body.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
     fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textSecondary,
     textAlign: 'center',
     includeFontPadding: false,
   },
   tabLabelNarrow: {
-    fontSize: 11,
+    fontSize: TYPOGRAPHY.sizes.xs,
   },
   tabLabelSelected: {
     color: COLORS.playerHover,
   },
   tabCount: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 11,
+    fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 0.6,
     color: COLORS.textMuted,
     includeFontPadding: false,
@@ -1068,7 +1064,7 @@ const styles = StyleSheet.create({
   },
   alertNoticeTitle: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontSize: 11.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     textTransform: 'uppercase',
     letterSpacing: 0.6,
     color: COLORS.playerHover,
@@ -1076,7 +1072,7 @@ const styles = StyleSheet.create({
   },
   alertWarningTitle: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontSize: 11.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     textTransform: 'uppercase',
     letterSpacing: 0.6,
     color: COLORS.cyan,
@@ -1084,7 +1080,7 @@ const styles = StyleSheet.create({
   },
   alertErrorTitle: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontSize: 11.5,
+    fontSize: TYPOGRAPHY.sizes.xs,
     textTransform: 'uppercase',
     letterSpacing: 0.6,
     color: COLORS.errorText,
@@ -1111,9 +1107,16 @@ const styles = StyleSheet.create({
     color: COLORS.dangerText,
     includeFontPadding: false,
   },
+  dismissNoticeBtn: {
+    minWidth: 44,
+    minHeight: 44,
+    paddingHorizontal: SPACING[2],
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   dismissNoticeText: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: 11,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.playerGlow,
     textDecorationLine: 'underline',
     includeFontPadding: false,
@@ -1123,7 +1126,7 @@ const styles = StyleSheet.create({
     borderRadius: RADII.md,
     borderWidth: 1,
     borderColor: COLORS.borderStone,
-    backgroundColor: 'rgba(12, 17, 26, 0.92)',
+    backgroundColor: COLORS.hudSurfaceDark,
     gap: SPACING[3],
   },
   summaryCardCompact: {
@@ -1139,7 +1142,6 @@ const styles = StyleSheet.create({
   },
   summaryTitle: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
     fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 0.9,
     color: COLORS.textPrimary,
@@ -1170,7 +1172,7 @@ const styles = StyleSheet.create({
   },
   summaryStatLabel: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: 11,
+    fontSize: TYPOGRAPHY.sizes.xs,
     textTransform: 'uppercase',
     letterSpacing: 0.6,
     color: COLORS.textSecondary,
@@ -1178,14 +1180,13 @@ const styles = StyleSheet.create({
   },
   summaryStatValue: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
     fontSize: TYPOGRAPHY.sizes.sm,
     color: COLORS.textPrimary,
     includeFontPadding: false,
   },
   summaryStatSub: {
     fontFamily: FONT_FAMILIES.mono.regular,
-    fontSize: 11,
+    fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.textMuted,
     includeFontPadding: false,
   },

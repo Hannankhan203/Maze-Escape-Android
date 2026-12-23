@@ -4,7 +4,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   COLORS,
   FONT_FAMILIES,
-  FONT_WEIGHTS,
   RADII,
   SHADOWS,
   SPACING,
@@ -193,15 +192,13 @@ const styles = StyleSheet.create({
   },
   eyebrow: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: 10,
+    fontSize: 12,
     letterSpacing: 1.8,
     color: COLORS.dangerHover,
     includeFontPadding: false,
   },
   title: {
     fontFamily: FONT_FAMILIES.display.bold,
-    fontWeight: FONT_WEIGHTS.bold,
     fontSize: 24,
     letterSpacing: 1.8,
     color: COLORS.textPrimary,
@@ -209,8 +206,7 @@ const styles = StyleSheet.create({
   },
   subtitle: {
     fontFamily: FONT_FAMILIES.mono.medium,
-    fontWeight: FONT_WEIGHTS.medium,
-    fontSize: 11,
+    fontSize: 12,
     letterSpacing: 1.2,
     color: COLORS.textSecondary,
     includeFontPadding: false,
@@ -237,7 +233,6 @@ const styles = StyleSheet.create({
   },
   summaryValue: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
     fontSize: 12.5,
     color: COLORS.textPrimary,
     includeFontPadding: false,
@@ -249,15 +244,13 @@ const styles = StyleSheet.create({
   },
   totalLabel: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
-    fontSize: 11.5,
+    fontSize: 12,
     letterSpacing: 0.9,
     color: COLORS.textPrimary,
     includeFontPadding: false,
   },
   totalValue: {
     fontFamily: FONT_FAMILIES.mono.bold,
-    fontWeight: FONT_WEIGHTS.bold,
     fontSize: 15,
     color: COLORS.cyan,
     includeFontPadding: false,

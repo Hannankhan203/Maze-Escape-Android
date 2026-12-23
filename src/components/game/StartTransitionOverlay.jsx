@@ -7,15 +7,14 @@ import {
   Platform,
   StyleSheet,
   Text,
-  useWindowDimensions,
   View,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useKeyboardMetrics } from '../../hooks/useKeyboardMetrics';
 import {
   COLORS,
   FONT_FAMILIES,
-  FONT_WEIGHTS,
   LAYOUT,
   RADII,
   SHADOWS,
@@ -124,7 +123,7 @@ function StartTransitionOverlay({
   const resolvedOpen = isOpen !== undefined ? Boolean(isOpen) : Boolean(visible);
   const resolvedReady = isMazeReady !== undefined ? Boolean(isMazeReady) : Boolean(isReady);
 
-  const { width, height } = useWindowDimensions();
+  const { stableWidth: width, stableHeight: height } = useKeyboardMetrics();
   const insets = useSafeAreaInsets();
 
   const [phaseIndex, setPhaseIndex] = useState(0);
@@ -897,7 +896,6 @@ const styles = StyleSheet.create({
   },
   levelText: {
     fontFamily: FONT_FAMILIES.display.bold,
-    fontWeight: FONT_WEIGHTS.bold,
     color: COLORS.cyan,
     textAlign: 'center',
     textTransform: 'uppercase',
@@ -913,7 +911,6 @@ const styles = StyleSheet.create({
   },
   titleText: {
     fontFamily: FONT_FAMILIES.display.bold,
-    fontWeight: FONT_WEIGHTS.bold,
     color: COLORS.textPrimary,
     textAlign: 'center',
     textTransform: 'uppercase',

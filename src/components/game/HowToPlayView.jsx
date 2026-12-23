@@ -10,7 +10,6 @@ import { useKeyboardMetrics } from '../../hooks/useKeyboardMetrics';
 import {
   COLORS,
   FONT_FAMILIES,
-  FONT_WEIGHTS,
   RADII,
   SPACING,
   TYPOGRAPHY,
@@ -315,7 +314,6 @@ const styles = StyleSheet.create({
   },
   scopeBannerTitle: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
     fontSize: TYPOGRAPHY.sizes.xs,
     letterSpacing: 0.6,
     textTransform: 'uppercase',
@@ -324,7 +322,6 @@ const styles = StyleSheet.create({
   },
   scopeBannerBody: {
     fontFamily: FONT_FAMILIES.body.regular,
-    fontWeight: FONT_WEIGHTS.regular,
     fontSize: 12.5,
     lineHeight: 18,
     color: COLORS.infoText,

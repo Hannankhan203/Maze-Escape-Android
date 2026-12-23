@@ -1233,6 +1233,7 @@ export function buildCeilingLights(
   }
 
   const pointLightPool = [];
+  const initialBudget = resolveOverheadPointLightBudget(presetId);
   for (let i = 0; i < CEILING_LIGHT_CONFIG.maxPoolPointLights; i += 1) {
     const pl = new THREE.PointLight(
       CEILING_LIGHT_PALETTE.pointLightColor,
@@ -1242,7 +1243,7 @@ export function buildCeilingLights(
     );
     pl.name = `maze-ceiling-pooled-light-${i}`;
     pl.castShadow = false;
-    pl.visible = false;
+    pl.visible = i < initialBudget;
     group.add(pl);
     pointLightPool.push(pl);
   }
@@ -1540,7 +1541,7 @@ export function stepCeilingLights(
   if (lightBudget <= 0 || effectivePowerLevel <= 0.01 || fixtures.length === 0) {
     for (let i = 0; i < pool.length; i += 1) {
       pool[i].intensity = 0;
-      pool[i].visible = false;
+      pool[i].visible = i < lightBudget;
     }
     return true;
   }
@@ -1578,10 +1579,11 @@ export function stepCeilingLights(
   const maxDistSq = 22 * 22;
   for (let k = 0; k < pool.length; k += 1) {
     const pl = pool[k];
-    const idx = k < lightBudget ? topIdx[k] : -1;
+    const withinBudget = k < lightBudget;
+    const idx = withinBudget ? topIdx[k] : -1;
     if (idx < 0 || topDistSq[k] > maxDistSq) {
       pl.intensity = 0;
-      pl.visible = false;
+      pl.visible = withinBudget;
       continue;
     }
     const f = fixtures[idx];
@@ -1590,8 +1592,9 @@ export function stepCeilingLights(
     if (f.condition === 'flickering' && f.currentFactor < 0.7) {
       pl.color.lerp(scratch.amberColor, clamp((0.7 - f.currentFactor) * 1.1, 0, 0.55));
     }
-    pl.intensity = f.baseIntensity * f.currentFactor * 3.1 * contrastGain;
-    pl.visible = pl.intensity > 0.04;
+    const targetIntensity = f.baseIntensity * f.currentFactor * 3.1 * contrastGain;
+    pl.intensity = targetIntensity > 0.04 ? targetIntensity : 0;
+    pl.visible = withinBudget;
   }
 
   return true;
@@ -1652,9 +1655,12 @@ export function syncCeilingLightsQuality(
   const budget = resolveOverheadPointLightBudget(presetId);
   ud.activeLightBudget = budget;
   if (Array.isArray(ud.pointLightPool)) {
-    for (let i = budget; i < ud.pointLightPool.length; i += 1) {
-      ud.pointLightPool[i].intensity = 0;
-      ud.pointLightPool[i].visible = false;
+    for (let i = 0; i < ud.pointLightPool.length; i += 1) {
+      const withinBudget = i < budget;
+      ud.pointLightPool[i].visible = withinBudget;
+      if (!withinBudget) {
+        ud.pointLightPool[i].intensity = 0;
+      }
     }
   }
 

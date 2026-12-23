@@ -1935,8 +1935,8 @@ export function updateEnemyVisualState(enemyGroup, state = 'patrol', statusOptio
   if (sensorLight) {
     sensorLight.color.copy(_tmpSlowColor);
     const activeLight = Boolean(enemyGroup.userData.sensorLightEnabled);
-    sensorLight.intensity = activeLight ? intensity : 0;
-    sensorLight.visible = Boolean(activeLight && !isIncapacitated);
+    sensorLight.intensity = activeLight && !isIncapacitated ? intensity : 0;
+    sensorLight.visible = activeLight;
   }
 
   enemyGroup.userData._visualState = cacheKey;

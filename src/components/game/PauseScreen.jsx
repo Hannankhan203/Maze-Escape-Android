@@ -23,7 +23,6 @@ import { MAX_FLARE_AMMO } from '../../game/mechanics/flareGunConfig';
 import {
   COLORS,
   FONT_FAMILIES,
-  FONT_WEIGHTS,
   LAYOUT,
   RADII,
   SPACING,
@@ -32,6 +31,8 @@ import {
 } from '../../theme/tokens';
 
 const PAUSE_BACKGROUND_ASSET = getStartScreenBackgroundAsset();
+const ORIENTATION_WIDTH_THRESHOLD = 20;
+const ROOT_LAYOUT_SETTLE_DELAY_MS = 250;
 
 const PAUSE_SCRIM_COLORS = [COLORS.pauseScrimTop, COLORS.pauseScrimBottom];
 const PAUSE_SCRIM_START = { x: 0.5, y: 0 };
@@ -39,7 +40,7 @@ const PAUSE_SCRIM_END = { x: 0.5, y: 1 };
 
 const PAUSE_EDGE_VIGNETTE_COLORS = [
   'rgba(5, 7, 11, 0.42)',
-  'rgba(5, 7, 11, 0)',
+  COLORS.scrimClear,
   'rgba(5, 7, 11, 0.42)',
 ];
 const PAUSE_EDGE_VIGNETTE_LOCATIONS = [0, 0.5, 1];
@@ -154,11 +155,40 @@ function PauseScreen({
   const [confirmDialog, setConfirmDialog] = useState(null); // 'restart' | 'main-menu' | null
   const [latchedRootSize, setLatchedRootSize] = useState(null);
   const latchedRootSizeRef = useRef(null);
+  const latestRootSizeRef = useRef(null);
+  const rootLayoutSettleTimerRef = useRef(null);
   const subPageScrollRef = useRef(null);
   const isRestartBusyRef = useRef(false);
   const restartBusyTimerRef = useRef(null);
   const isKeyboardVisibleRef = useRef(Boolean(isKeyboardVisible));
-  isKeyboardVisibleRef.current = Boolean(isKeyboardVisible);
+
+  const clearRootLayoutSettleTimer = useCallback(() => {
+    if (rootLayoutSettleTimerRef.current !== null) {
+      clearTimeout(rootLayoutSettleTimerRef.current);
+      rootLayoutSettleTimerRef.current = null;
+    }
+  }, []);
+
+  const commitLatchedRootSize = useCallback((nextSize) => {
+    const prev = latchedRootSizeRef.current;
+    if (nextSize === null) {
+      if (prev === null) {
+        return;
+      }
+      latchedRootSizeRef.current = null;
+      setLatchedRootSize(null);
+      return;
+    }
+    if (
+      prev !== null &&
+      prev.width === nextSize.width &&
+      prev.height === nextSize.height
+    ) {
+      return;
+    }
+    latchedRootSizeRef.current = nextSize;
+    setLatchedRootSize(nextSize);
+  }, []);
 
   const clearRestartBusy = useCallback(() => {
     if (restartBusyTimerRef.current !== null) {
@@ -170,18 +200,71 @@ function PauseScreen({
   }, []);
 
   useEffect(() => clearRestartBusy, [clearRestartBusy]);
+  useEffect(() => clearRootLayoutSettleTimer, [clearRootLayoutSettleTimer]);
 
   // Always reset to root Pause Menu whenever Pause closes
   useEffect(() => {
     if (!isVisible) {
       clearRestartBusy();
+      clearRootLayoutSettleTimer();
       setActiveView(PAUSE_VIEWS.MENU);
       setIsSaveLoadBusy(false);
       setConfirmDialog(null);
-      latchedRootSizeRef.current = null;
-      setLatchedRootSize(null);
+      latestRootSizeRef.current = null;
+      commitLatchedRootSize(null);
     }
-  }, [clearRestartBusy, isVisible]);
+  }, [
+    clearRestartBusy,
+    clearRootLayoutSettleTimer,
+    commitLatchedRootSize,
+    isVisible,
+  ]);
+
+  useEffect(() => {
+    const wasVisible = isKeyboardVisibleRef.current;
+    isKeyboardVisibleRef.current = Boolean(isKeyboardVisible);
+
+    if (!isVisible || isKeyboardVisible) {
+      clearRootLayoutSettleTimer();
+      return undefined;
+    }
+
+    if (wasVisible && latestRootSizeRef.current) {
+      const latest = latestRootSizeRef.current;
+      const prev = latchedRootSizeRef.current;
+      const isOrientationChanged =
+        prev === null ||
+        (latest.width > latest.height) !== (prev.width > prev.height) ||
+        Math.abs(latest.width - prev.width) > ORIENTATION_WIDTH_THRESHOLD;
+
+      if (isOrientationChanged || latest.height >= prev.height) {
+        clearRootLayoutSettleTimer();
+        commitLatchedRootSize(latest);
+        return undefined;
+      }
+
+      if (latest.width !== prev.width || latest.height !== prev.height) {
+        clearRootLayoutSettleTimer();
+        rootLayoutSettleTimerRef.current = setTimeout(() => {
+          rootLayoutSettleTimerRef.current = null;
+          if (isKeyboardVisibleRef.current) {
+            return;
+          }
+          const currentLatest = latestRootSizeRef.current;
+          if (currentLatest) {
+            commitLatchedRootSize(currentLatest);
+          }
+        }, ROOT_LAYOUT_SETTLE_DELAY_MS);
+      }
+    }
+
+    return undefined;
+  }, [
+    isVisible,
+    isKeyboardVisible,
+    clearRootLayoutSettleTimer,
+    commitLatchedRootSize,
+  ]);
 
   // Reset sub-page scroll offset cleanly whenever switching between subviews
   useEffect(() => {
@@ -195,29 +278,57 @@ function PauseScreen({
     }
   }, [activeView]);
 
-  const handleRootLayout = useCallback((event) => {
-    const layout = event?.nativeEvent?.layout;
-    const nextWidth = layout?.width;
-    const nextHeight = layout?.height;
-    if (
-      !Number.isFinite(nextWidth) ||
-      !Number.isFinite(nextHeight) ||
-      nextWidth <= 0 ||
-      nextHeight <= 0
-    ) {
-      return;
-    }
-    if (isKeyboardVisibleRef.current) {
-      return;
-    }
-    const prev = latchedRootSizeRef.current;
-    if (prev && prev.width === nextWidth && prev.height === nextHeight) {
-      return;
-    }
-    const nextSize = { width: nextWidth, height: nextHeight };
-    latchedRootSizeRef.current = nextSize;
-    setLatchedRootSize(nextSize);
-  }, []);
+  const handleRootLayout = useCallback(
+    (event) => {
+      const layout = event?.nativeEvent?.layout;
+      const nextWidth = layout?.width;
+      const nextHeight = layout?.height;
+      if (
+        !Number.isFinite(nextWidth) ||
+        !Number.isFinite(nextHeight) ||
+        nextWidth <= 0 ||
+        nextHeight <= 0
+      ) {
+        return;
+      }
+
+      const nextSize = { width: nextWidth, height: nextHeight };
+      latestRootSizeRef.current = nextSize;
+
+      const prev = latchedRootSizeRef.current;
+      const isOrientationChanged =
+        prev !== null &&
+        ((nextWidth > nextHeight) !== (prev.width > prev.height) ||
+          Math.abs(nextWidth - prev.width) > ORIENTATION_WIDTH_THRESHOLD);
+
+      if (isKeyboardVisibleRef.current) {
+        if (isOrientationChanged) {
+          clearRootLayoutSettleTimer();
+          commitLatchedRootSize(null);
+        }
+        return;
+      }
+
+      if (prev === null || isOrientationChanged || nextHeight >= prev.height) {
+        clearRootLayoutSettleTimer();
+        commitLatchedRootSize(nextSize);
+        return;
+      }
+
+      clearRootLayoutSettleTimer();
+      rootLayoutSettleTimerRef.current = setTimeout(() => {
+        rootLayoutSettleTimerRef.current = null;
+        if (isKeyboardVisibleRef.current) {
+          return;
+        }
+        const currentLatest = latestRootSizeRef.current;
+        if (currentLatest) {
+          commitLatchedRootSize(currentLatest);
+        }
+      }, ROOT_LAYOUT_SETTLE_DELAY_MS);
+    },
+    [clearRootLayoutSettleTimer, commitLatchedRootSize]
+  );
 
   const handleOpenSubView = useCallback(
     (targetView) => {
@@ -381,6 +492,18 @@ function PauseScreen({
       (windowWidth > windowHeight) !==
         (latchedRootSize.width > latchedRootSize.height)
   );
+
+  useEffect(() => {
+    if (isOrientationMismatchWithWindow) {
+      clearRootLayoutSettleTimer();
+      latestRootSizeRef.current = null;
+      commitLatchedRootSize(null);
+    }
+  }, [
+    isOrientationMismatchWithWindow,
+    clearRootLayoutSettleTimer,
+    commitLatchedRootSize,
+  ]);
 
   const backgroundLayerStyle = useMemo(() => {
     if (
@@ -755,7 +878,12 @@ function PauseScreen({
                 },
               ]}
             >
-              <View style={styles.subPageHeaderInner}>
+              <View
+                style={[
+                  styles.subPageHeaderInner,
+                  { maxWidth: LAYOUT.subPageMaxWidth },
+                ]}
+              >
                 <View style={styles.subPageHeading}>
                   <Text
                     style={[
@@ -805,6 +933,8 @@ function PauseScreen({
                 style={[
                   styles.subPageFixedBody,
                   {
+                    maxWidth:
+                      LAYOUT.subPageMaxWidth + subPagePadLeft + subPagePadRight,
                     paddingTop: isSubPageCompactHeight
                       ? SPACING[2]
                       : SPACING[3],
@@ -831,6 +961,8 @@ function PauseScreen({
                 contentContainerStyle={[
                   styles.subPageScrollContent,
                   {
+                    maxWidth:
+                      LAYOUT.subPageMaxWidth + subPagePadLeft + subPagePadRight,
                     paddingTop: isSubPageCompactHeight
                       ? SPACING[3]
                       : SPACING[4],
@@ -1115,9 +1247,8 @@ const styles = StyleSheet.create({
   },
   brandMark: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: 10.5,
-    lineHeight: 13,
+    fontSize: TYPOGRAPHY.sizes.xs,
+    lineHeight: 15,
     letterSpacing: 2.8,
     textTransform: 'uppercase',
     color: COLORS.textSecondary,
@@ -1126,7 +1257,6 @@ const styles = StyleSheet.create({
   },
   title: {
     fontFamily: FONT_FAMILIES.display.bold,
-    fontWeight: FONT_WEIGHTS.bold,
     letterSpacing: 3.4,
     textTransform: 'uppercase',
     color: COLORS.textPrimary,
@@ -1138,7 +1268,6 @@ const styles = StyleSheet.create({
   },
   subtitle: {
     fontFamily: FONT_FAMILIES.body.medium,
-    fontWeight: FONT_WEIGHTS.medium,
     fontSize: TYPOGRAPHY.sizes.sm,
     letterSpacing: 1.4,
     textTransform: 'uppercase',
@@ -1189,6 +1318,7 @@ const styles = StyleSheet.create({
   },
   subPageHeaderInner: {
     width: '100%',
+    alignSelf: 'center',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -1200,7 +1330,6 @@ const styles = StyleSheet.create({
   },
   subPageTitle: {
     fontFamily: FONT_FAMILIES.display.bold,
-    fontWeight: FONT_WEIGHTS.bold,
     fontSize: 24,
     lineHeight: Math.round(24 * TYPOGRAPHY.lineHeights.tight),
     letterSpacing: 1.5,
@@ -1220,7 +1349,6 @@ const styles = StyleSheet.create({
   subPageSubtitle: {
     marginTop: 3,
     fontFamily: FONT_FAMILIES.body.regular,
-    fontWeight: FONT_WEIGHTS.regular,
     fontSize: TYPOGRAPHY.sizes.sm,
     lineHeight: Math.round(TYPOGRAPHY.sizes.sm * TYPOGRAPHY.lineHeights.snug),
     color: COLORS.textSecondary,
@@ -1241,6 +1369,7 @@ const styles = StyleSheet.create({
     flex: 1,
     minHeight: 0,
     width: '100%',
+    alignSelf: 'center',
   },
   subPageScroll: {
     flex: 1,
@@ -1249,6 +1378,7 @@ const styles = StyleSheet.create({
   },
   subPageScrollContent: {
     width: '100%',
+    alignSelf: 'center',
     flexGrow: 1,
     gap: SPACING[3],
   },

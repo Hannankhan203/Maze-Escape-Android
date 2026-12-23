@@ -5,7 +5,6 @@ import {
   BUTTON_DIMENSIONS,
   COLORS,
   FONT_FAMILIES,
-  FONT_WEIGHTS,
   RADII,
   SHADOWS,
   TYPOGRAPHY,
@@ -360,7 +359,6 @@ const styles = StyleSheet.create({
   },
   label: {
     fontFamily: FONT_FAMILIES.body.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
     letterSpacing: TYPOGRAPHY.letterSpacing.button,
     textAlign: 'center',
     includeFontPadding: false,
