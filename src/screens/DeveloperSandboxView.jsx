@@ -1,7 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import {
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -10,21 +9,17 @@ import {
 import Button from '../components/common/Button';
 import Modal from '../components/common/Modal';
 import SubPageShell from '../components/common/SubPageShell';
-import SandboxCollectiblesConfigSection from '../components/sandbox/SandboxCollectiblesConfigSection';
-import SandboxEnemyConfigSection from '../components/sandbox/SandboxEnemyConfigSection';
-import SandboxEnvironmentalObjectsSection from '../components/sandbox/SandboxEnvironmentalObjectsSection';
-import SandboxHazardsConfigSection from '../components/sandbox/SandboxHazardsConfigSection';
-import SandboxHidingSpotTestingSection from '../components/sandbox/SandboxHidingSpotTestingSection';
+import SandboxCategorySection, {
+  SandboxSwitchIndicator,
+} from '../components/sandbox/SandboxCategorySection';
 import { useKeyboardMetrics } from '../hooks/useKeyboardMetrics';
 import {
   SANDBOX_CATEGORIES,
   SANDBOX_CATEGORY_IDS,
-  SANDBOX_GLOBAL_LIMITS,
   SANDBOX_PRESETS,
   applySandboxPreset,
   createDefaultSandboxConfig,
   getSandboxConfigSummary,
-  isSandboxCategorySupportedOnAndroid,
   resetSandboxConfig,
   setSandboxAllowFallback,
   setSandboxSeed,
@@ -33,7 +28,6 @@ import {
 } from '../game/sandbox/sandboxConfig';
 import { generateFreshSandboxBaseSeed } from '../game/sandbox/sandboxSession';
 import {
-  ACCESSIBILITY_DEFAULTS,
   COLORS,
   FONT_FAMILIES,
   FONT_WEIGHTS,
@@ -42,51 +36,11 @@ import {
   TYPOGRAPHY,
 } from '../theme/tokens';
 
-const ADDITIVE_PRESET_IDS = new Set([
-  'single_instance',
-  'dense_test',
-  'spread_test',
-]);
-
-const SANDBOX_TABS = Object.freeze([
-  Object.freeze({
-    id: SANDBOX_CATEGORY_IDS.HAZARDS,
-    label: 'Hazards',
-    shortLabel: 'Hazards',
-    supported: isSandboxCategorySupportedOnAndroid(
-      SANDBOX_CATEGORY_IDS.HAZARDS
-    ),
-  }),
-  Object.freeze({
-    id: SANDBOX_CATEGORY_IDS.COLLECTIBLES,
-    label: 'Collectibles',
-    shortLabel: 'Collectibles',
-    supported: true,
-  }),
-  Object.freeze({
-    id: SANDBOX_CATEGORY_IDS.HIDING_SPOTS,
-    label: 'Hiding Spots',
-    shortLabel: 'Hiding Spots',
-    supported: true,
-  }),
-  Object.freeze({
-    id: SANDBOX_CATEGORY_IDS.ENEMIES,
-    label: 'Enemies',
-    shortLabel: 'Enemies',
-    supported: true,
-  }),
-  Object.freeze({
-    id: SANDBOX_CATEGORY_IDS.ENVIRONMENTAL_OBJECTS,
-    label: 'Environment',
-    shortLabel: 'Environment',
-    supported: true,
-  }),
-]);
-
-const VALID_TAB_ID_SET = new Set(SANDBOX_TABS.map((tab) => tab.id));
+const PRESET_HIT_SLOP = Object.freeze({ top: 3, bottom: 3, left: 2, right: 2 });
+const VALID_CATEGORY_ID_SET = new Set(SANDBOX_CATEGORIES.map((cat) => cat.id));
 
 function resolveInitialTab(candidate) {
-  return VALID_TAB_ID_SET.has(candidate)
+  return VALID_CATEGORY_ID_SET.has(candidate)
     ? candidate
     : SANDBOX_CATEGORY_IDS.HAZARDS;
 }
@@ -94,13 +48,15 @@ function resolveInitialTab(candidate) {
 /**
  * Full-Screen Developer Sandbox Configurator for THE ABYSS (Android).
  *
- * Unifies all P01–P09 Sandbox capabilities into the Start Screen SubPageShell
- * navigation architecture:
- *  - Deterministic seed control + Randomize / Auto modes
- *  - 11 Testing Presets (with replacement confirmation for custom edits)
- *  - Category views matching the Web order: Hazards, Collectibles,
- *    Hiding Spots (including isolated launch), Enemies, and Environment
- *  - Reset Configuration confirmation + Start / Launch Sandbox session handoff
+ * Parity source: `reference/web-sandbox-mode/src/components/sandbox/DeveloperSandboxView.jsx`
+ * Preserves native Android SubPageShell navigation, safe-area insets, keyboard
+ * handling, hardware BackHandler behavior, and isolated AsyncStorage persistence:
+ *  - Inline 11-preset Testing Presets bar with one-tap application
+ *  - Deterministic seed controls + Allow Preference Fallback toggle
+ *  - Five equal-width category tabs (Hazards, Collectibles, Hiding Spots,
+ *    Enemies, Environment) backed by the unified `SandboxCategorySection`
+ *  - Single consolidated validation/notice feedback region
+ *  - Full Active Sandbox Configuration summary footer + Start Test Level CTA
  */
 export default function DeveloperSandboxView({
   visible = true,
@@ -117,7 +73,7 @@ export default function DeveloperSandboxView({
 }) {
   const { stableWidth, stableHeight } = useKeyboardMetrics();
   const isCompact = stableHeight > 0 && stableHeight < 460;
-  const useWideLayout = stableWidth >= 760;
+  const isNarrowWidth = stableWidth > 0 && stableWidth < 520;
 
   const [internalConfig, setInternalConfig] = useState(() =>
     createDefaultSandboxConfig()
@@ -127,9 +83,6 @@ export default function DeveloperSandboxView({
   const [seedValidationError, setSeedValidationError] = useState(null);
   const [statusNotices, setStatusNotices] = useState([]);
   const [localLaunchError, setLocalLaunchError] = useState(null);
-
-  const [isPresetsModalOpen, setIsPresetsModalOpen] = useState(false);
-  const [pendingPreset, setPendingPreset] = useState(null);
   const [isResetModalOpen, setIsResetModalOpen] = useState(false);
 
   const effectiveSourceConfig = sandboxConfig || internalConfig;
@@ -184,16 +137,28 @@ export default function DeveloperSandboxView({
 
   const handleChildSectionChange = useCallback(
     (nextConfig, sectionNotices = []) => {
+      const normalizedNotices = Array.isArray(sectionNotices)
+        ? Array.from(new Set(sectionNotices.filter(Boolean)))
+        : [];
       if (!sandboxConfig) {
         setInternalConfig(nextConfig);
       }
       setLocalLaunchError(null);
-      if (Array.isArray(sectionNotices) && sectionNotices.length > 0) {
-        setStatusNotices(sectionNotices);
-      }
-      onChangeConfig?.(nextConfig, sectionNotices);
+      setStatusNotices(normalizedNotices);
+      onChangeConfig?.(nextConfig, normalizedNotices);
     },
     [sandboxConfig, onChangeConfig]
+  );
+
+  const handleApplyPreset = useCallback(
+    (presetId) => {
+      if (isBusy || !presetId) return;
+      setSeedDraft(null);
+      setSeedValidationError(null);
+      const result = applySandboxPreset(normalizedConfig, presetId);
+      commitConfigResult(result);
+    },
+    [isBusy, normalizedConfig, commitConfigResult]
   );
 
   const handleSeedInputChange = useCallback(
@@ -222,54 +187,15 @@ export default function DeveloperSandboxView({
     const nextSeed = generateFreshSandboxBaseSeed(normalizedConfig.seed);
     setSeedDraft(null);
     setSeedValidationError(null);
-    commitConfigResult(setSandboxSeed(normalizedConfig, nextSeed), [
-      `Seed updated to ${nextSeed}.`,
-    ]);
+    commitConfigResult(setSandboxSeed(normalizedConfig, nextSeed));
   }, [isBusy, normalizedConfig, commitConfigResult]);
 
   const handleClearSeed = useCallback(() => {
     if (isBusy) return;
     setSeedDraft(null);
     setSeedValidationError(null);
-    commitConfigResult(setSandboxSeed(normalizedConfig, null), [
-      'Seed reset to Auto (random on launch).',
-    ]);
+    commitConfigResult(setSandboxSeed(normalizedConfig, null));
   }, [isBusy, normalizedConfig, commitConfigResult]);
-
-  const applyPresetConfirmed = useCallback(
-    (preset) => {
-      if (!preset) return;
-      setSeedDraft(null);
-      setSeedValidationError(null);
-      setPendingPreset(null);
-      setIsPresetsModalOpen(false);
-      const result = applySandboxPreset(normalizedConfig, preset.id);
-      commitConfigResult(result);
-    },
-    [normalizedConfig, commitConfigResult]
-  );
-
-  const handleSelectPreset = useCallback(
-    (preset) => {
-      if (isBusy || !preset) return;
-      const isAdditive = ADDITIVE_PRESET_IDS.has(preset.id);
-      const willOverwriteCustom =
-        !isAdditive &&
-        (normalizedConfig.customModified ||
-          normalizedConfig.activePreset !== 'default');
-      if (willOverwriteCustom && normalizedConfig.activePreset !== preset.id) {
-        setPendingPreset(preset);
-        return;
-      }
-      applyPresetConfirmed(preset);
-    },
-    [
-      isBusy,
-      normalizedConfig.customModified,
-      normalizedConfig.activePreset,
-      applyPresetConfirmed,
-    ]
-  );
 
   const handleToggleAllowFallback = useCallback(() => {
     if (isBusy) return;
@@ -297,44 +223,30 @@ export default function DeveloperSandboxView({
     }
   }, [sandboxConfig, onResetConfig, onChangeConfig]);
 
-  const handleLaunchWithConfig = useCallback(
-    (targetConfig = null) => {
-      if (isBusy) return;
-      const candidate = targetConfig || normalizedConfig;
-      const check = validateSandboxConfig(candidate);
-      if (!check.valid || (targetConfig === null && seedValidationError)) {
-        setLocalLaunchError(
-          check.errors[0] ||
-            seedValidationError ||
-            'Fix Sandbox configuration errors before launching.'
-        );
-        return;
-      }
+  const handleStartTest = useCallback(() => {
+    if (isBusy) return;
+    const check = validateSandboxConfig(normalizedConfig);
+    if (!check.valid || seedValidationError) {
+      setLocalLaunchError(
+        check.errors[0] ||
+          seedValidationError ||
+          'Fix Sandbox configuration errors before launching.'
+      );
+      return;
+    }
 
-      if (!sandboxConfig && targetConfig) {
-        setInternalConfig(check.config);
-      }
-
-      setLocalLaunchError(null);
-      if (typeof onStartSandbox !== 'function') {
-        setLocalLaunchError('Sandbox launch handler is unavailable.');
-        return;
-      }
-      const session = onStartSandbox(check.config);
-      if (!session) {
-        setLocalLaunchError(
-          'Unable to start Sandbox session. Check your configuration and try again.'
-        );
-      }
-    },
-    [
-      isBusy,
-      normalizedConfig,
-      seedValidationError,
-      sandboxConfig,
-      onStartSandbox,
-    ]
-  );
+    setLocalLaunchError(null);
+    if (typeof onStartSandbox !== 'function') {
+      setLocalLaunchError('Sandbox launch handler is unavailable.');
+      return;
+    }
+    const session = onStartSandbox(check.config);
+    if (!session) {
+      setLocalLaunchError(
+        'Unable to start Sandbox session. Check your configuration and try again.'
+      );
+    }
+  }, [isBusy, normalizedConfig, seedValidationError, onStartSandbox]);
 
   const seedInputValue =
     seedDraft !== null
@@ -345,16 +257,29 @@ export default function DeveloperSandboxView({
 
   const effectiveLaunchError = launchError || localLaunchError;
 
-  const headerLaunchButton = (
-    <Button
-      variant="primary"
-      size="sm"
-      disabled={!isConfigValid}
-      onPress={() => handleLaunchWithConfig(null)}
-      testID="sandbox-header-launch-btn"
-    >
-      {isLaunching ? 'Launching…' : 'Launch Sandbox'}
-    </Button>
+  const combinedErrors = useMemo(() => {
+    const list = [...validation.errors];
+    if (effectiveLaunchError) {
+      list.push(effectiveLaunchError);
+    }
+    return Array.from(new Set(list.filter(Boolean)));
+  }, [validation.errors, effectiveLaunchError]);
+
+  const combinedWarnings = useMemo(
+    () => Array.from(new Set((validation.warnings || []).filter(Boolean))),
+    [validation.warnings]
+  );
+
+  const combinedNotices = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          [...(statusNotices || []), ...(validation.notices || [])].filter(
+            Boolean
+          )
+        )
+      ),
+    [statusNotices, validation.notices]
   );
 
   return (
@@ -362,118 +287,79 @@ export default function DeveloperSandboxView({
       <SubPageShell
         visible={visible}
         title="DEVELOPER SANDBOX"
-        subtitle="Configure isolated test levels without affecting Adventure saves or checkpoints"
+        subtitle="Isolated Test Level Configuration & System Controls"
         onBack={onBackToMenu}
         backLabel="Main Menu"
         backDisabled={isLaunching}
-        headerRight={headerLaunchButton}
         maxContentWidth={1120}
         scrollable
         testID={testID}
         backTestID="sandbox-back-to-menu-btn"
         scrollTestID="sandbox-scroll-view"
       >
-        {/* Sandbox Mode Distinction & Overview Strip */}
+        {/* Inline Testing Presets Bar (all 11 presets, one-tap application) */}
         <View
-          style={[styles.overviewCard, isCompact && styles.overviewCardCompact]}
-          testID="sandbox-overview-card"
+          style={[styles.presetsBar, isCompact && styles.presetsBarCompact]}
+          testID="sandbox-presets-bar"
         >
-          <View style={styles.overviewTopRow}>
-            <View style={styles.overviewIdentity}>
-              <View style={styles.sandboxBadge}>
-                <Text style={styles.sandboxBadgeText}>SANDBOX TESTING MODE</Text>
-              </View>
-              <Text style={styles.overviewHint}>
-                Bypasses account auth gate, Adventure saves, and campaign
-                checkpoints.
-              </Text>
-            </View>
-
-            <View style={styles.overviewActions}>
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={isBusy}
-                onPress={() => setIsPresetsModalOpen(true)}
-                testID="sandbox-open-presets-btn"
-              >
-                {`Preset: ${activePresetMeta.label}`}
-              </Button>
-              <Button
-                variant="danger"
-                size="sm"
-                disabled={isBusy}
-                onPress={() => setIsResetModalOpen(true)}
-                testID="sandbox-open-reset-btn"
-              >
-                Reset Defaults
-              </Button>
-            </View>
+          <View style={styles.presetsHeaderRow}>
+            <Text style={styles.barLabel}>
+              {`TESTING PRESETS (${activePresetMeta.label}${
+                normalizedConfig.customModified ? ' · Modified' : ''
+              }):`}
+            </Text>
+            {/* Reserved slot for Phase 2 Manual Grid Editor trigger */}
           </View>
 
-          <View style={styles.overviewMetricsRow}>
-            <View style={styles.metricPill}>
-              <Text style={styles.metricPillLabel}>Seed</Text>
-              <Text style={styles.metricPillValue} testID="sandbox-status-seed">
-                {normalizedConfig.seed
-                  ? `Locked ${normalizedConfig.seed}`
-                  : 'Auto (Random)'}
-              </Text>
-            </View>
-
-            <View style={styles.metricPill}>
-              <Text style={styles.metricPillLabel}>Items</Text>
-              <Text style={styles.metricPillValue}>
-                {summary.totalEnabled}/{summary.totalItems} active
-              </Text>
-            </View>
-
-            <View style={styles.metricPill}>
-              <Text style={styles.metricPillLabel}>Explicit Spawns</Text>
-              <Text style={styles.metricPillValue}>
-                {summary.totalConfiguredSpawnCount}/
-                {SANDBOX_GLOBAL_LIMITS.maxTotalSpawnableEntities}
-              </Text>
-            </View>
-
-            <View style={styles.metricPill}>
-              <Text style={styles.metricPillLabel}>Exit Gate</Text>
-              <Text
-                style={[
-                  styles.metricPillValue,
-                  summary.objectivesEnabled
-                    ? styles.metricValueAmber
-                    : styles.metricValueCyan,
-                ]}
-              >
-                {summary.objectivesEnabled ? 'Keycard Locked' : 'Unlocked'}
-              </Text>
-            </View>
-
-            {normalizedConfig.customModified ? (
-              <View style={[styles.metricPill, styles.metricPillAmber]}>
-                <Text style={styles.metricValueAmber}>Modified</Text>
-              </View>
-            ) : null}
+          <View style={styles.presetsGrid}>
+            {SANDBOX_PRESETS.map((preset) => {
+              const isActive =
+                normalizedConfig.activePreset === preset.id &&
+                !normalizedConfig.customModified;
+              return (
+                <Pressable
+                  key={preset.id}
+                  onPress={() => handleApplyPreset(preset.id)}
+                  disabled={isBusy}
+                  hitSlop={PRESET_HIT_SLOP}
+                  accessibilityRole="button"
+                  accessibilityLabel={preset.label}
+                  accessibilityHint={preset.description}
+                  accessibilityState={{
+                    selected: isActive,
+                    disabled: isBusy,
+                  }}
+                  testID={`sandbox-preset-${preset.id}`}
+                  style={({ pressed }) => [
+                    styles.presetChip,
+                    isActive && styles.presetChipActive,
+                    pressed && !isBusy && !isActive && styles.presetChipPressed,
+                    isBusy && styles.controlDisabled,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.presetChipText,
+                      isActive && styles.presetChipTextActive,
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {preset.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
           </View>
         </View>
 
-        {/* Seed & Fallback Control Row */}
-        <View
-          style={[
-            styles.controlsRow,
-            useWideLayout && styles.controlsRowWide,
-          ]}
-        >
-          <View style={[styles.controlCard, useWideLayout && styles.controlCardWide]}>
-            <View style={styles.controlCardHeader}>
-              <Text style={styles.controlCardTitle}>Deterministic Seed</Text>
-              <Text style={styles.controlCardHint}>
-                1–2,147,483,647 or empty for Auto
-              </Text>
-            </View>
-
-            <View style={styles.seedInputRow}>
+        {/* Deterministic Seed Control Bar */}
+        <View style={styles.topControlsGroup} testID="sandbox-top-controls">
+          <View
+            style={[styles.seedBar, isCompact && styles.seedBarCompact]}
+            testID="sandbox-seed-bar"
+          >
+            <View style={styles.seedGroup}>
+              <Text style={styles.barLabel}>DETERMINISTIC SEED:</Text>
               <TextInput
                 value={seedInputValue}
                 onChangeText={handleSeedInputChange}
@@ -497,7 +383,7 @@ export default function DeveloperSandboxView({
                 onPress={handleRandomizeSeed}
                 testID="sandbox-randomize-seed-btn"
               >
-                Randomize
+                Randomize Seed
               </Button>
               <Button
                 variant="secondary"
@@ -509,201 +395,115 @@ export default function DeveloperSandboxView({
                 onPress={handleClearSeed}
                 testID="sandbox-clear-seed-btn"
               >
-                Auto
+                Clear (Auto)
               </Button>
-            </View>
-
-            {seedValidationError ? (
-              <Text
-                style={styles.inlineErrorText}
-                testID="sandbox-seed-error"
-              >
-                {seedValidationError}
+              <Text style={styles.seedStatusText} testID="sandbox-seed-status">
+                {normalizedConfig.seed
+                  ? `Locked: ${normalizedConfig.seed}`
+                  : 'Mode: Auto (Random on launch)'}
               </Text>
-            ) : null}
+            </View>
           </View>
 
-          <Pressable
-            onPress={handleToggleAllowFallback}
-            disabled={isBusy}
-            accessibilityRole="switch"
-            accessibilityLabel="Allow Preference Fallback"
-            accessibilityState={{
-              checked: Boolean(normalizedConfig.allowPreferenceFallback),
-              disabled: isBusy,
-            }}
-            testID="sandbox-global-fallback-toggle"
-            style={({ pressed }) => [
-              styles.controlCard,
-              styles.fallbackCard,
-              useWideLayout && styles.controlCardNarrowSide,
-              pressed && !isBusy && styles.fallbackCardPressed,
-            ]}
-          >
-            <View style={styles.fallbackCardCopy}>
-              <Text style={styles.controlCardTitle}>
-                Allow Preference Fallback
-              </Text>
-              <Text style={styles.controlCardDesc}>
-                {normalizedConfig.allowPreferenceFallback
-                  ? 'Enabled: falls back to valid safe cells when preferred cells are full.'
-                  : 'Off (Strict): preferred cells only; omits spawns if unavailable.'}
-              </Text>
-            </View>
+          {seedValidationError ? (
             <View
-              style={[
-                styles.switchBadge,
-                normalizedConfig.allowPreferenceFallback
-                  ? styles.switchBadgeOn
-                  : styles.switchBadgeOff,
-              ]}
+              style={[styles.alertBox, styles.alertError]}
+              testID="sandbox-seed-error"
             >
-              <Text
-                style={[
-                  styles.switchBadgeText,
-                  normalizedConfig.allowPreferenceFallback
-                    ? styles.switchBadgeTextOn
-                    : styles.switchBadgeTextOff,
-                ]}
-              >
-                {normalizedConfig.allowPreferenceFallback ? 'ON' : 'OFF'}
-              </Text>
+              <Text style={styles.alertErrorText}>{seedValidationError}</Text>
             </View>
-          </Pressable>
+          ) : null}
         </View>
 
-        {/* Global Notices / Warnings / Launch Errors */}
-        {effectiveLaunchError ? (
-          <View
-            style={[styles.callout, styles.calloutError]}
-            testID="sandbox-launch-error"
-          >
-            <Text style={styles.calloutErrorTitle}>Launch Blocked</Text>
-            <Text style={styles.calloutErrorText}>{effectiveLaunchError}</Text>
+        {/* Allow Preference Fallback Switch Row */}
+        <Pressable
+          onPress={handleToggleAllowFallback}
+          disabled={isBusy}
+          accessibilityRole="switch"
+          accessibilityLabel="Allow Preference Fallback"
+          accessibilityState={{
+            checked: Boolean(normalizedConfig.allowPreferenceFallback),
+            disabled: isBusy,
+          }}
+          testID="sandbox-global-fallback-toggle"
+          style={({ pressed }) => [
+            styles.fallbackRow,
+            isCompact && styles.fallbackRowCompact,
+            pressed && !isBusy && styles.fallbackRowPressed,
+            isBusy && styles.controlDisabled,
+          ]}
+        >
+          <View style={styles.fallbackCopy}>
+            <Text style={styles.fallbackTitle}>Allow Preference Fallback</Text>
+            <Text style={styles.fallbackDesc}>
+              When off (default), strict placement preferences fail transparently
+              rather than placing instances on non-matching cells.
+            </Text>
           </View>
-        ) : null}
+          <SandboxSwitchIndicator
+            checked={Boolean(normalizedConfig.allowPreferenceFallback)}
+            disabled={isBusy}
+          />
+        </Pressable>
 
-        {validation.errors.length > 0 ? (
-          <View
-            style={[styles.callout, styles.calloutError]}
-            testID="sandbox-validation-errors"
-          >
-            <Text style={styles.calloutErrorTitle}>Configuration Errors</Text>
-            {validation.errors.map((err, idx) => (
-              <Text key={`val-err-${idx}`} style={styles.calloutErrorText}>
-                {err}
-              </Text>
-            ))}
-          </View>
-        ) : null}
-
-        {validation.warnings.length > 0 ? (
-          <View
-            style={[styles.callout, styles.calloutWarning]}
-            testID="sandbox-validation-warnings"
-          >
-            <Text style={styles.calloutWarningTitle}>Warnings</Text>
-            {validation.warnings.map((warn, idx) => (
-              <Text key={`val-warn-${idx}`} style={styles.calloutWarningText}>
-                {warn}
-              </Text>
-            ))}
-          </View>
-        ) : null}
-
-        {statusNotices.length > 0 ? (
-          <View
-            style={[styles.callout, styles.calloutInfo]}
-            testID="sandbox-status-notices"
-          >
-            <View style={styles.calloutHeaderRow}>
-              <Text style={styles.calloutInfoTitle}>Configuration Notice</Text>
-              <Pressable
-                onPress={() => setStatusNotices([])}
-                hitSlop={6}
-                accessibilityRole="button"
-                accessibilityLabel="Dismiss configuration notices"
-              >
-                <Text style={styles.dismissNoticeText}>Dismiss</Text>
-              </Pressable>
-            </View>
-            {statusNotices.map((msg, idx) => (
-              <Text key={`notice-${idx}`} style={styles.calloutInfoText}>
-                {msg}
-              </Text>
-            ))}
-          </View>
-        ) : null}
-
-        {/* Category Navigation Tabs */}
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.tabsBarContent}
-          style={styles.tabsBar}
+        {/* Five Equal-Width Category Navigation Tabs */}
+        <View
+          accessibilityRole="tablist"
+          accessibilityLabel="Sandbox configuration categories"
+          style={[styles.tabsRow, isNarrowWidth && styles.tabsRowNarrow]}
           testID="sandbox-category-tabs"
         >
-          {SANDBOX_TABS.map((tab) => {
-            const selected = activeTab === tab.id;
-            const catSummary = summary.byCategory[tab.id];
-            const countLabel = !tab.supported
-              ? 'Unsupported'
-              : catSummary
-                ? `${catSummary.enabledCount}/${catSummary.totalCount}`
-                : '0/0';
+          {SANDBOX_CATEGORIES.map((cat) => {
+            const selected = activeTab === cat.id;
+            const catSummary = summary.byCategory[cat.id];
+            const countLabel = `${catSummary.enabledCount}/${catSummary.totalCount}`;
 
             return (
               <Pressable
-                key={tab.id}
-                onPress={() => setActiveTab(tab.id)}
+                key={cat.id}
+                onPress={() => setActiveTab(cat.id)}
                 accessibilityRole="tab"
                 accessibilityState={{ selected }}
-                accessibilityLabel={`${tab.label} tab (${countLabel})`}
-                testID={`sandbox-tab-${tab.id}`}
+                accessibilityLabel={`${cat.shortLabel} tab (${countLabel})`}
+                testID={`sandbox-tab-${cat.id}`}
                 style={({ pressed }) => [
                   styles.tabButton,
+                  isCompact && styles.tabButtonCompact,
+                  isNarrowWidth && styles.tabButtonNarrow,
                   selected && styles.tabButtonSelected,
-                  !tab.supported && styles.tabButtonMuted,
                   pressed && !selected && styles.tabButtonPressed,
                 ]}
               >
                 <Text
                   style={[
                     styles.tabLabel,
+                    isNarrowWidth && styles.tabLabelNarrow,
                     selected && styles.tabLabelSelected,
-                    !tab.supported && styles.tabLabelMuted,
                   ]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.76}
                 >
-                  {isCompact ? tab.shortLabel : tab.label}
+                  {cat.shortLabel}
                 </Text>
-                <View
+                <Text
                   style={[
-                    styles.tabCountBadge,
-                    selected && styles.tabCountBadgeSelected,
-                    !tab.supported && styles.tabCountBadgeUnsupported,
+                    styles.tabCount,
+                    selected && styles.tabCountSelected,
                   ]}
+                  testID={`sandbox-tab-count-${cat.id}`}
+                  numberOfLines={1}
                 >
-                  <Text
-                    style={[
-                      styles.tabCountText,
-                      selected && styles.tabCountTextSelected,
-                      !tab.supported && styles.tabCountTextUnsupported,
-                    ]}
-                  >
-                    {countLabel}
-                  </Text>
-                </View>
+                  {countLabel}
+                </Text>
               </Pressable>
             );
           })}
-        </ScrollView>
+        </View>
 
-        {/* Active Category Content */}
+        {/* Active Category Content (Unified Renderer) */}
         {isLoadingConfig && !sandboxConfig ? (
-          <View
-            style={styles.loadingCard}
-            testID="sandbox-loading-state"
-          >
+          <View style={styles.loadingCard} testID="sandbox-loading-state">
             <Text style={styles.loadingTitle}>
               Loading Saved Sandbox Configuration…
             </Text>
@@ -714,85 +514,110 @@ export default function DeveloperSandboxView({
           </View>
         ) : (
           <View style={styles.tabPanel} testID={`sandbox-panel-${activeTab}`}>
-            {activeTab === SANDBOX_CATEGORY_IDS.HAZARDS ? (
-              <SandboxHazardsConfigSection
-                sandboxConfig={normalizedConfig}
-                onChangeConfig={handleChildSectionChange}
-                disabled={isBusy}
-                loading={isLoadingConfig}
-                showFallbackToggle={false}
-              />
-            ) : null}
-
-            {activeTab === SANDBOX_CATEGORY_IDS.COLLECTIBLES ? (
-              <SandboxCollectiblesConfigSection
-                sandboxConfig={normalizedConfig}
-                onChangeConfig={handleChildSectionChange}
-                disabled={isBusy}
-                loading={isLoadingConfig}
-                showFallbackToggle={false}
-              />
-            ) : null}
-
-            {activeTab === SANDBOX_CATEGORY_IDS.HIDING_SPOTS ? (
-              <SandboxHidingSpotTestingSection
-                sandboxConfig={normalizedConfig}
-                onChangeConfig={handleChildSectionChange}
-                onLaunchIsolatedTest={(preparedConfig) =>
-                  handleLaunchWithConfig(preparedConfig)
-                }
-                disabled={isBusy}
-                loading={isLoadingConfig}
-                showFallbackToggle={false}
-              />
-            ) : null}
-
-            {activeTab === SANDBOX_CATEGORY_IDS.ENEMIES ? (
-              <SandboxEnemyConfigSection
-                sandboxConfig={normalizedConfig}
-                onChangeConfig={handleChildSectionChange}
-                disabled={isBusy}
-                loading={isLoadingConfig}
-                showFallbackToggle={false}
-              />
-            ) : null}
-
-            {activeTab === SANDBOX_CATEGORY_IDS.ENVIRONMENTAL_OBJECTS ? (
-              <SandboxEnvironmentalObjectsSection
-                sandboxConfig={normalizedConfig}
-                onChangeConfig={handleChildSectionChange}
-                disabled={isBusy}
-                loading={isLoadingConfig}
-                showFallbackToggle={false}
-              />
-            ) : null}
+            <SandboxCategorySection
+              categoryId={activeTab}
+              sandboxConfig={normalizedConfig}
+              onChangeConfig={handleChildSectionChange}
+              disabled={isBusy}
+              loading={isLoadingConfig}
+              compact={isCompact}
+            />
           </View>
         )}
 
-        {/* Active Configuration Summary & Footer Launch Bar */}
+        {/* Single Consolidated Validation Feedback Region (Web Semantic Colors) */}
+        {combinedNotices.length > 0 ||
+        combinedWarnings.length > 0 ||
+        combinedErrors.length > 0 ? (
+          <View
+            style={styles.feedbackRegion}
+            testID="sandbox-feedback-region"
+          >
+            {combinedNotices.length > 0 ? (
+              <View
+                style={[styles.alertBox, styles.alertNotice]}
+                testID="sandbox-dependency-notices"
+              >
+                <View style={styles.alertHeaderRow}>
+                  <Text style={styles.alertNoticeTitle}>Notice</Text>
+                  <Pressable
+                    onPress={() => setStatusNotices([])}
+                    hitSlop={6}
+                    accessibilityRole="button"
+                    accessibilityLabel="Dismiss notices"
+                  >
+                    <Text style={styles.dismissNoticeText}>Dismiss</Text>
+                  </Pressable>
+                </View>
+                {combinedNotices.map((notice, idx) => (
+                  <Text key={`notice-${idx}`} style={styles.alertNoticeText}>
+                    {notice}
+                  </Text>
+                ))}
+              </View>
+            ) : null}
+
+            {combinedWarnings.length > 0 ? (
+              <View
+                style={[styles.alertBox, styles.alertWarning]}
+                testID="sandbox-validation-warnings"
+              >
+                <Text style={styles.alertWarningTitle}>Warning</Text>
+                {combinedWarnings.map((warning, idx) => (
+                  <Text key={`warn-${idx}`} style={styles.alertWarningText}>
+                    {warning}
+                  </Text>
+                ))}
+              </View>
+            ) : null}
+
+            {combinedErrors.length > 0 ? (
+              <View
+                style={[styles.alertBox, styles.alertError]}
+                testID="sandbox-validation-errors"
+              >
+                <Text style={styles.alertErrorTitle}>
+                  Configuration Error
+                </Text>
+                {combinedErrors.map((err, idx) => (
+                  <Text key={`err-${idx}`} style={styles.alertErrorText}>
+                    {err}
+                  </Text>
+                ))}
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+
+        {/* Active Sandbox Configuration Summary & Footer Launch Bar */}
         <View
-          style={styles.summaryFooterCard}
+          style={[styles.summaryCard, isCompact && styles.summaryCardCompact]}
           testID="sandbox-summary-footer"
         >
+          <View style={styles.summaryHeader}>
+            <Text style={styles.summaryTitle}>
+              ACTIVE SANDBOX CONFIGURATION
+            </Text>
+            <Text style={styles.summaryMeta} testID="sandbox-summary-total">
+              {`Seed: ${normalizedConfig.seed ?? 'Auto'} · ${summary.totalEnabled} / ${summary.totalItems} Enabled · Explicit Spawns: ${summary.totalConfiguredSpawnCount} / ${summary.globalSpawnLimit} · Custom Qty: ${summary.customQuantityCount} · Manual: ${summary.manualPlacementCount || 0} · Exit Gate: ${summary.objectivesEnabled ? 'Keycard Locked' : 'Unlocked'}`}
+            </Text>
+          </View>
+
           <View style={styles.summaryGrid}>
             {SANDBOX_CATEGORIES.map((cat) => {
               const catSummary = summary.byCategory[cat.id];
-              const isSupported = cat.supportedOnAndroid !== false;
               return (
                 <View
                   key={cat.id}
                   style={styles.summaryStatBox}
                   testID={`sandbox-summary-${cat.id}`}
                 >
-                  <Text style={styles.summaryStatLabel}>
-                    {cat.shortLabel}
-                    {!isSupported ? ' (Inactive)' : ''}
-                  </Text>
+                  <Text style={styles.summaryStatLabel}>{cat.shortLabel}</Text>
                   <Text style={styles.summaryStatValue}>
-                    {catSummary.enabledCount}/{catSummary.totalCount}
+                    {catSummary.enabledCount} / {catSummary.totalCount}
                   </Text>
                   <Text style={styles.summaryStatSub}>
-                    {catSummary.explicitSpawnTotal} explicit
+                    {`${catSummary.customQuantityCount} qty (${catSummary.explicitSpawnTotal} spawns) · ${catSummary.manualSpawnTotal || 0} manual`}
                   </Text>
                 </View>
               );
@@ -802,7 +627,7 @@ export default function DeveloperSandboxView({
           <View style={styles.footerActionsRow}>
             <View style={styles.footerSecondaryActions}>
               <Button
-                variant="danger"
+                variant="secondary"
                 size="md"
                 disabled={isBusy}
                 onPress={() => setIsResetModalOpen(true)}
@@ -812,13 +637,13 @@ export default function DeveloperSandboxView({
               </Button>
               {typeof onBackToMenu === 'function' ? (
                 <Button
-                  variant="secondary"
+                  variant="ghost"
                   size="md"
                   disabled={isLaunching}
                   onPress={onBackToMenu}
                   testID="sandbox-footer-menu-btn"
                 >
-                  Main Menu
+                  Back to Main Menu
                 </Button>
               ) : null}
             </View>
@@ -827,117 +652,20 @@ export default function DeveloperSandboxView({
               variant="primary"
               size="lg"
               disabled={!isConfigValid}
-              onPress={() => handleLaunchWithConfig(null)}
+              onPress={handleStartTest}
               testID="sandbox-start-test-btn"
             >
-              {isLaunching ? 'Launching Sandbox…' : 'Launch Sandbox'}
+              {isLaunching ? 'Launching…' : 'Start Test Level'}
             </Button>
           </View>
         </View>
       </SubPageShell>
 
-      {/* Testing Presets Selection Modal */}
-      <Modal
-        visible={visible && isPresetsModalOpen}
-        onClose={() => {
-          setPendingPreset(null);
-          setIsPresetsModalOpen(false);
-        }}
-        title="SANDBOX PRESETS"
-        subtitle={
-          pendingPreset
-            ? `Applying "${pendingPreset.label}" will replace your custom Sandbox settings.`
-            : 'Choose a baseline or stress-test preset (preserves pinned seed unless additive)'
-        }
-        size="lg"
-        testID="sandbox-presets-modal"
-      >
-        {pendingPreset ? (
-          <View style={styles.confirmBox} testID="sandbox-preset-confirm">
-            <Text style={styles.confirmTitle}>
-              Replace Current Configuration?
-            </Text>
-            <Text style={styles.confirmCopy}>
-              Applying {pendingPreset.label} will replace your customized
-              Sandbox toggles and quantities. Your current pinned seed (
-              {normalizedConfig.seed ?? 'Auto'}) is preserved.
-            </Text>
-            <View style={styles.confirmActions}>
-              <Button
-                variant="secondary"
-                size="sm"
-                onPress={() => setPendingPreset(null)}
-                testID="sandbox-preset-cancel-btn"
-              >
-                Cancel
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                onPress={() => applyPresetConfirmed(pendingPreset)}
-                testID="sandbox-preset-confirm-btn"
-              >
-                Apply Preset
-              </Button>
-            </View>
-          </View>
-        ) : (
-          <View style={styles.modalList}>
-            {SANDBOX_PRESETS.map((preset) => {
-              const isSelected =
-                normalizedConfig.activePreset === preset.id &&
-                !normalizedConfig.customModified;
-              const isAdditive = ADDITIVE_PRESET_IDS.has(preset.id);
-              return (
-                <Pressable
-                  key={preset.id}
-                  onPress={() => handleSelectPreset(preset)}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: isSelected }}
-                  testID={`sandbox-preset-option-${preset.id}`}
-                  style={({ pressed }) => [
-                    styles.presetRow,
-                    isSelected && styles.presetRowSelected,
-                    pressed && !isSelected && styles.presetRowPressed,
-                  ]}
-                >
-                  <View style={styles.presetRowCopy}>
-                    <View style={styles.presetRowHeader}>
-                      <Text
-                        style={[
-                          styles.presetRowTitle,
-                          isSelected && styles.presetRowTitleSelected,
-                        ]}
-                      >
-                        {preset.label}
-                      </Text>
-                      {isAdditive ? (
-                        <View style={styles.statusTagCyan}>
-                          <Text style={styles.statusTagCyanText}>Modifier</Text>
-                        </View>
-                      ) : null}
-                      {isSelected ? (
-                        <View style={styles.statusTagAmber}>
-                          <Text style={styles.statusTagAmberText}>Active</Text>
-                        </View>
-                      ) : null}
-                    </View>
-                    <Text style={styles.presetRowDesc}>
-                      {preset.description}
-                    </Text>
-                  </View>
-                </Pressable>
-              );
-            })}
-          </View>
-        )}
-      </Modal>
-
-      {/* Reset Configuration Confirmation Modal */}
+      {/* Lightweight Mobile Safety Confirmation for Reset Configuration */}
       <Modal
         visible={visible && isResetModalOpen}
         onClose={() => setIsResetModalOpen(false)}
-        title="RESET SANDBOX CONFIGURATION"
+        title="RESET CONFIGURATION"
         subtitle="Restore all categories, quantities, and seed to Sandbox defaults"
         size="sm"
         testID="sandbox-reset-modal"
@@ -957,14 +685,14 @@ export default function DeveloperSandboxView({
               onPress={handleConfirmReset}
               testID="sandbox-reset-confirm-btn"
             >
-              Reset Defaults
+              Reset Configuration
             </Button>
           </View>
         }
       >
-        <View style={[styles.callout, styles.calloutError]}>
-          <Text style={styles.calloutErrorTitle}>Confirm Reset</Text>
-          <Text style={styles.calloutErrorText}>
+        <View style={[styles.alertBox, styles.alertNotice]}>
+          <Text style={styles.alertNoticeTitle}>Confirm Reset</Text>
+          <Text style={styles.alertNoticeText}>
             This resets your saved Sandbox seed, category toggles, quantities,
             and placement preferences back to the default baseline. Adventure
             saves and settings are unaffected.
@@ -976,363 +704,217 @@ export default function DeveloperSandboxView({
 }
 
 const styles = StyleSheet.create({
-  overviewCard: {
-    padding: SPACING[3],
-    borderRadius: RADII.md,
+  controlDisabled: {
+    opacity: 0.5,
+  },
+  barLabel: {
+    fontFamily: FONT_FAMILIES.mono.bold,
+    fontWeight: FONT_WEIGHTS.bold,
+    fontSize: 11,
+    letterSpacing: 0.8,
+    color: COLORS.player,
+    includeFontPadding: false,
+  },
+  presetsBar: {
+    paddingVertical: SPACING[2],
+    paddingHorizontal: SPACING[3],
+    borderRadius: RADII.sm,
     borderWidth: 1,
     borderColor: COLORS.borderStone,
-    backgroundColor: COLORS.bgRecessed,
-    gap: SPACING[3],
-  },
-  overviewCardCompact: {
-    padding: SPACING[2],
+    backgroundColor: 'rgba(18, 24, 38, 0.78)',
     gap: SPACING[2],
   },
-  overviewTopRow: {
+  presetsBarCompact: {
+    paddingVertical: SPACING[2],
+    paddingHorizontal: SPACING[3],
+  },
+  presetsHeaderRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: SPACING[2],
   },
-  overviewIdentity: {
-    flex: 1,
-    minWidth: 220,
-    gap: 5,
-  },
-  sandboxBadge: {
-    alignSelf: 'flex-start',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: RADII.xs,
-    borderWidth: 1,
-    borderColor: COLORS.borderAmber,
-    backgroundColor: COLORS.warningBg,
-  },
-  sandboxBadgeText: {
-    fontFamily: FONT_FAMILIES.mono.bold,
-    fontSize: 10.5,
-    letterSpacing: 0.7,
-    color: COLORS.player,
-    includeFontPadding: false,
-  },
-  overviewHint: {
-    fontFamily: FONT_FAMILIES.body.regular,
-    fontSize: 12,
-    lineHeight: 16,
-    color: COLORS.textSecondary,
-    includeFontPadding: false,
-  },
-  overviewActions: {
+  presetsGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: SPACING[2],
-  },
-  overviewMetricsRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: SPACING[2],
-    paddingTop: SPACING[2],
-    borderTopWidth: 1,
-    borderTopColor: COLORS.borderStone,
-  },
-  metricPill: {
-    flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
+  },
+  presetChip: {
+    minHeight: 38,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
     borderRadius: RADII.xs,
-    borderWidth: 1,
-    borderColor: COLORS.borderStone,
-    backgroundColor: COLORS.bgChamber,
-  },
-  metricPillAmber: {
-    borderColor: COLORS.borderAmber,
-    backgroundColor: COLORS.warningBg,
-  },
-  metricPillLabel: {
-    fontFamily: FONT_FAMILIES.mono.regular,
-    fontSize: 11,
-    color: COLORS.textMuted,
-    includeFontPadding: false,
-  },
-  metricPillValue: {
-    fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: 11,
-    color: COLORS.textPrimary,
-    includeFontPadding: false,
-  },
-  metricValueAmber: {
-    fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: 11,
-    color: COLORS.player,
-    includeFontPadding: false,
-  },
-  metricValueCyan: {
-    color: COLORS.shardGlow,
-  },
-  controlsRow: {
-    gap: SPACING[3],
-  },
-  controlsRowWide: {
-    flexDirection: 'row',
-    alignItems: 'stretch',
-  },
-  controlCard: {
-    padding: SPACING[3],
-    borderRadius: RADII.md,
     borderWidth: 1,
     borderColor: COLORS.borderStone,
     backgroundColor: COLORS.bgElevated,
-    gap: SPACING[2],
   },
-  controlCardWide: {
-    flex: 1.15,
-    minWidth: 0,
+  presetChipActive: {
+    borderColor: COLORS.player,
+    backgroundColor: 'rgba(245, 158, 11, 0.18)',
   },
-  controlCardNarrowSide: {
-    flex: 1,
-    minWidth: 0,
+  presetChipPressed: {
+    borderColor: COLORS.player,
+    backgroundColor: COLORS.bgElevatedHover,
   },
-  controlCardHeader: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: SPACING[2],
-  },
-  controlCardTitle: {
-    fontFamily: FONT_FAMILIES.body.semiBold,
-    fontSize: TYPOGRAPHY.sizes.sm,
-    color: COLORS.textPrimary,
-    includeFontPadding: false,
-  },
-  controlCardHint: {
-    fontFamily: FONT_FAMILIES.mono.regular,
-    fontSize: 11,
-    color: COLORS.textMuted,
-    includeFontPadding: false,
-  },
-  controlCardDesc: {
-    fontFamily: FONT_FAMILIES.body.regular,
-    fontSize: 12,
-    lineHeight: 16,
+  presetChipText: {
+    fontFamily: FONT_FAMILIES.mono.semiBold,
+    fontSize: 11.5,
     color: COLORS.textSecondary,
     includeFontPadding: false,
   },
-  seedInputRow: {
+  presetChipTextActive: {
+    color: COLORS.playerHover,
+  },
+  topControlsGroup: {
+    gap: SPACING[2],
+  },
+  seedBar: {
+    paddingVertical: SPACING[2],
+    paddingHorizontal: SPACING[3],
+    borderRadius: RADII.sm,
+    borderWidth: 1,
+    borderColor: COLORS.borderStone,
+    backgroundColor: 'rgba(12, 17, 26, 0.90)',
+  },
+  seedBarCompact: {
+    paddingVertical: SPACING[2],
+  },
+  seedGroup: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     alignItems: 'center',
     gap: SPACING[2],
   },
   seedInput: {
-    flex: 1,
-    minWidth: 130,
-    height: 40,
-    paddingHorizontal: SPACING[3],
-    borderRadius: RADII.sm,
-    borderWidth: 1,
-    borderColor: COLORS.borderStone,
-    backgroundColor: COLORS.bgChamber,
-    fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: 13.5,
-    color: COLORS.textPrimary,
-  },
-  seedInputError: {
-    borderColor: COLORS.danger,
-  },
-  inlineErrorText: {
-    fontFamily: FONT_FAMILIES.body.medium,
-    fontSize: 12,
-    color: COLORS.errorText,
-    includeFontPadding: false,
-  },
-  fallbackCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: SPACING[3],
-  },
-  fallbackCardPressed: {
-    borderColor: COLORS.borderActive,
-    backgroundColor: COLORS.bgElevatedHover,
-  },
-  fallbackCardCopy: {
-    flex: 1,
-    minWidth: 0,
-    gap: 4,
-  },
-  switchBadge: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: RADII.full,
-    borderWidth: 1,
-    flexShrink: 0,
-  },
-  switchBadgeOn: {
-    borderColor: COLORS.player,
-    backgroundColor: 'rgba(245, 158, 11, 0.2)',
-  },
-  switchBadgeOff: {
-    borderColor: COLORS.borderStone,
-    backgroundColor: COLORS.bgChamber,
-  },
-  switchBadgeText: {
-    fontFamily: FONT_FAMILIES.mono.bold,
-    fontSize: 11,
-    includeFontPadding: false,
-  },
-  switchBadgeTextOn: {
-    color: COLORS.player,
-  },
-  switchBadgeTextOff: {
-    color: COLORS.textMuted,
-  },
-  callout: {
-    padding: SPACING[3],
-    borderRadius: RADII.sm,
-    borderWidth: 1,
-    gap: 5,
-  },
-  calloutHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: SPACING[2],
-  },
-  calloutInfo: {
-    borderColor: COLORS.infoBorder,
-    backgroundColor: COLORS.infoBg,
-  },
-  calloutWarning: {
-    borderColor: COLORS.warningBorder,
-    backgroundColor: COLORS.warningBg,
-  },
-  calloutError: {
-    borderColor: COLORS.errorBorder,
-    backgroundColor: COLORS.errorBg,
-  },
-  calloutInfoTitle: {
-    fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: 12,
-    color: COLORS.infoText,
-    includeFontPadding: false,
-  },
-  calloutWarningTitle: {
-    fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: 12,
-    color: COLORS.warningText,
-    includeFontPadding: false,
-  },
-  calloutErrorTitle: {
-    fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: 12,
-    color: COLORS.errorText,
-    includeFontPadding: false,
-  },
-  calloutInfoText: {
-    fontFamily: FONT_FAMILIES.body.regular,
-    fontSize: 12,
-    lineHeight: 17,
-    color: COLORS.infoText,
-    includeFontPadding: false,
-  },
-  calloutWarningText: {
-    fontFamily: FONT_FAMILIES.body.regular,
-    fontSize: 12,
-    lineHeight: 17,
-    color: COLORS.warningText,
-    includeFontPadding: false,
-  },
-  calloutErrorText: {
-    fontFamily: FONT_FAMILIES.body.medium,
-    fontSize: 12,
-    lineHeight: 17,
-    color: COLORS.errorText,
-    includeFontPadding: false,
-  },
-  dismissNoticeText: {
-    fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: 11,
-    color: COLORS.infoText,
-    textDecorationLine: 'underline',
-    includeFontPadding: false,
-  },
-  tabsBar: {
-    flexGrow: 0,
-  },
-  tabsBarContent: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: SPACING[2],
-    paddingVertical: 2,
-  },
-  tabButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    minHeight: ACCESSIBILITY_DEFAULTS.minTouchTarget,
-    paddingHorizontal: SPACING[3],
-    paddingVertical: SPACING[2],
-    borderRadius: RADII.sm,
-    borderWidth: 1,
-    borderColor: COLORS.borderStone,
-    backgroundColor: COLORS.bgRecessed,
-  },
-  tabButtonSelected: {
-    borderColor: COLORS.player,
-    backgroundColor: 'rgba(245, 158, 11, 0.12)',
-  },
-  tabButtonMuted: {
-    opacity: 0.85,
-  },
-  tabButtonPressed: {
-    borderColor: COLORS.borderActive,
-    backgroundColor: COLORS.bgElevated,
-  },
-  tabLabel: {
-    fontFamily: FONT_FAMILIES.body.semiBold,
-    fontSize: 13,
-    color: COLORS.textSecondary,
-    includeFontPadding: false,
-  },
-  tabLabelSelected: {
-    color: COLORS.player,
-  },
-  tabLabelMuted: {
-    color: COLORS.textMuted,
-  },
-  tabCountBadge: {
-    paddingHorizontal: 6,
-    paddingVertical: 2,
+    width: 142,
+    height: 38,
+    paddingHorizontal: SPACING[2],
+    paddingVertical: 0,
     borderRadius: RADII.xs,
     borderWidth: 1,
     borderColor: COLORS.borderStone,
     backgroundColor: COLORS.bgChamber,
-  },
-  tabCountBadgeSelected: {
-    borderColor: COLORS.borderAmber,
-    backgroundColor: COLORS.warningBg,
-  },
-  tabCountBadgeUnsupported: {
-    borderColor: COLORS.warningBorder,
-    backgroundColor: COLORS.warningBg,
-  },
-  tabCountText: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: 10.5,
+    fontSize: 13,
+    color: COLORS.textPrimary,
+    includeFontPadding: false,
+  },
+  seedInputError: {
+    borderColor: COLORS.danger,
+  },
+  seedStatusText: {
+    fontFamily: FONT_FAMILIES.mono.regular,
+    fontSize: 11.5,
     color: COLORS.textMuted,
     includeFontPadding: false,
   },
-  tabCountTextSelected: {
-    color: COLORS.player,
+  fallbackRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: SPACING[3],
+    paddingVertical: SPACING[3],
+    paddingHorizontal: SPACING[3],
+    borderRadius: RADII.sm,
+    borderWidth: 1,
+    borderColor: COLORS.borderStone,
+    backgroundColor: 'rgba(14, 20, 32, 0.88)',
   },
-  tabCountTextUnsupported: {
-    color: COLORS.warningText,
+  fallbackRowCompact: {
+    paddingVertical: SPACING[2],
+  },
+  fallbackRowPressed: {
+    borderColor: COLORS.borderActive,
+    backgroundColor: COLORS.bgElevated,
+  },
+  fallbackCopy: {
+    flex: 1,
+    minWidth: 0,
+    gap: 3,
+  },
+  fallbackTitle: {
+    fontFamily: FONT_FAMILIES.body.semiBold,
+    fontWeight: FONT_WEIGHTS.semiBold,
+    fontSize: TYPOGRAPHY.sizes.sm,
+    color: COLORS.textPrimary,
+    includeFontPadding: false,
+  },
+  fallbackDesc: {
+    fontFamily: FONT_FAMILIES.body.regular,
+    fontSize: TYPOGRAPHY.sizes.xs,
+    lineHeight: 16,
+    color: COLORS.textSecondary,
+    includeFontPadding: false,
+  },
+  tabsRow: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    gap: SPACING[2],
+    paddingBottom: SPACING[3],
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.borderStone,
+  },
+  tabsRowNarrow: {
+    gap: SPACING[1],
+  },
+  tabButton: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 54,
+    paddingHorizontal: 6,
+    paddingVertical: 7,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    borderRadius: RADII.sm,
+    borderWidth: 1,
+    borderColor: COLORS.borderStone,
+    backgroundColor: COLORS.bgChamber,
+  },
+  tabButtonCompact: {
+    minHeight: 48,
+    paddingVertical: 5,
+    gap: 3,
+  },
+  tabButtonNarrow: {
+    paddingHorizontal: 3,
+  },
+  tabButtonSelected: {
+    borderColor: COLORS.player,
+    backgroundColor: COLORS.bgElevated,
+  },
+  tabButtonPressed: {
+    borderColor: COLORS.borderActive,
+    backgroundColor: COLORS.bgElevatedHover,
+  },
+  tabLabel: {
+    fontFamily: FONT_FAMILIES.body.semiBold,
+    fontWeight: FONT_WEIGHTS.semiBold,
+    fontSize: TYPOGRAPHY.sizes.xs,
+    color: COLORS.textSecondary,
+    textAlign: 'center',
+    includeFontPadding: false,
+  },
+  tabLabelNarrow: {
+    fontSize: 11,
+  },
+  tabLabelSelected: {
+    color: COLORS.playerHover,
+  },
+  tabCount: {
+    fontFamily: FONT_FAMILIES.mono.bold,
+    fontWeight: FONT_WEIGHTS.bold,
+    fontSize: 11,
+    letterSpacing: 0.6,
+    color: COLORS.textMuted,
+    includeFontPadding: false,
+  },
+  tabCountSelected: {
+    color: COLORS.player,
   },
   tabPanel: {
     width: '100%',
@@ -1357,13 +939,119 @@ const styles = StyleSheet.create({
     color: COLORS.textSecondary,
     includeFontPadding: false,
   },
-  summaryFooterCard: {
-    padding: SPACING[3],
+  feedbackRegion: {
+    gap: SPACING[2],
+  },
+  alertBox: {
+    paddingVertical: SPACING[3],
+    paddingHorizontal: SPACING[4],
+    borderRadius: RADII.md,
+    borderWidth: 1,
+    gap: 4,
+  },
+  alertHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: SPACING[2],
+  },
+  alertNotice: {
+    borderColor: COLORS.warningBorder,
+    backgroundColor: COLORS.warningBg,
+  },
+  alertWarning: {
+    borderColor: COLORS.infoBorder,
+    backgroundColor: COLORS.infoBg,
+  },
+  alertError: {
+    borderColor: COLORS.danger,
+    backgroundColor: COLORS.errorBg,
+  },
+  alertNoticeTitle: {
+    fontFamily: FONT_FAMILIES.mono.bold,
+    fontSize: 11.5,
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
+    color: COLORS.playerHover,
+    includeFontPadding: false,
+  },
+  alertWarningTitle: {
+    fontFamily: FONT_FAMILIES.mono.bold,
+    fontSize: 11.5,
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
+    color: COLORS.cyan,
+    includeFontPadding: false,
+  },
+  alertErrorTitle: {
+    fontFamily: FONT_FAMILIES.mono.bold,
+    fontSize: 11.5,
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
+    color: COLORS.errorText,
+    includeFontPadding: false,
+  },
+  alertNoticeText: {
+    fontFamily: FONT_FAMILIES.body.regular,
+    fontSize: TYPOGRAPHY.sizes.xs,
+    lineHeight: 17,
+    color: COLORS.playerGlow,
+    includeFontPadding: false,
+  },
+  alertWarningText: {
+    fontFamily: FONT_FAMILIES.body.regular,
+    fontSize: TYPOGRAPHY.sizes.xs,
+    lineHeight: 17,
+    color: COLORS.infoText,
+    includeFontPadding: false,
+  },
+  alertErrorText: {
+    fontFamily: FONT_FAMILIES.body.medium,
+    fontSize: TYPOGRAPHY.sizes.xs,
+    lineHeight: 17,
+    color: COLORS.dangerText,
+    includeFontPadding: false,
+  },
+  dismissNoticeText: {
+    fontFamily: FONT_FAMILIES.mono.semiBold,
+    fontSize: 11,
+    color: COLORS.playerGlow,
+    textDecorationLine: 'underline',
+    includeFontPadding: false,
+  },
+  summaryCard: {
+    padding: SPACING[4],
     borderRadius: RADII.md,
     borderWidth: 1,
     borderColor: COLORS.borderStone,
-    backgroundColor: COLORS.bgRecessed,
+    backgroundColor: 'rgba(12, 17, 26, 0.92)',
     gap: SPACING[3],
+  },
+  summaryCardCompact: {
+    padding: SPACING[3],
+    gap: SPACING[2],
+  },
+  summaryHeader: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: SPACING[2],
+  },
+  summaryTitle: {
+    fontFamily: FONT_FAMILIES.mono.bold,
+    fontWeight: FONT_WEIGHTS.bold,
+    fontSize: TYPOGRAPHY.sizes.xs,
+    letterSpacing: 0.9,
+    color: COLORS.textPrimary,
+    includeFontPadding: false,
+  },
+  summaryMeta: {
+    fontFamily: FONT_FAMILIES.mono.regular,
+    fontSize: TYPOGRAPHY.sizes.xs,
+    lineHeight: 17,
+    color: COLORS.playerHover,
+    includeFontPadding: false,
   },
   summaryGrid: {
     flexDirection: 'row',
@@ -1371,9 +1059,10 @@ const styles = StyleSheet.create({
     gap: SPACING[2],
   },
   summaryStatBox: {
-    flexBasis: 135,
+    flexBasis: 150,
     flexGrow: 1,
-    padding: SPACING[2],
+    paddingVertical: SPACING[2],
+    paddingHorizontal: SPACING[3],
     borderRadius: RADII.sm,
     borderWidth: 1,
     borderColor: COLORS.borderStone,
@@ -1383,13 +1072,15 @@ const styles = StyleSheet.create({
   summaryStatLabel: {
     fontFamily: FONT_FAMILIES.mono.semiBold,
     fontSize: 11,
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
     color: COLORS.textSecondary,
     includeFontPadding: false,
   },
   summaryStatValue: {
-    fontFamily: FONT_FAMILIES.display.bold,
+    fontFamily: FONT_FAMILIES.mono.bold,
     fontWeight: FONT_WEIGHTS.bold,
-    fontSize: TYPOGRAPHY.sizes.base,
+    fontSize: TYPOGRAPHY.sizes.sm,
     color: COLORS.textPrimary,
     includeFontPadding: false,
   },
@@ -1405,7 +1096,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: SPACING[3],
-    paddingTop: SPACING[2],
+    paddingTop: SPACING[3],
     borderTopWidth: 1,
     borderTopColor: COLORS.borderStone,
   },
@@ -1414,106 +1105,6 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     alignItems: 'center',
     gap: SPACING[2],
-  },
-  modalList: {
-    gap: SPACING[2],
-  },
-  presetRow: {
-    padding: SPACING[3],
-    borderRadius: RADII.sm,
-    borderWidth: 1,
-    borderColor: COLORS.borderStone,
-    backgroundColor: COLORS.bgChamber,
-  },
-  presetRowSelected: {
-    borderColor: COLORS.player,
-    backgroundColor: 'rgba(245, 158, 11, 0.1)',
-  },
-  presetRowPressed: {
-    borderColor: COLORS.borderActive,
-    backgroundColor: COLORS.bgElevatedHover,
-  },
-  presetRowCopy: {
-    gap: 4,
-  },
-  presetRowHeader: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: SPACING[2],
-  },
-  presetRowTitle: {
-    fontFamily: FONT_FAMILIES.display.semiBold,
-    fontWeight: FONT_WEIGHTS.semiBold,
-    fontSize: 14,
-    color: COLORS.textPrimary,
-    includeFontPadding: false,
-  },
-  presetRowTitleSelected: {
-    color: COLORS.player,
-  },
-  presetRowDesc: {
-    fontFamily: FONT_FAMILIES.body.regular,
-    fontSize: 12,
-    lineHeight: 17,
-    color: COLORS.textSecondary,
-    includeFontPadding: false,
-  },
-  statusTagAmber: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: RADII.xs,
-    borderWidth: 1,
-    borderColor: COLORS.borderAmber,
-    backgroundColor: COLORS.warningBg,
-  },
-  statusTagAmberText: {
-    fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: 10,
-    color: COLORS.player,
-    includeFontPadding: false,
-  },
-  statusTagCyan: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: RADII.xs,
-    borderWidth: 1,
-    borderColor: COLORS.infoBorder,
-    backgroundColor: COLORS.infoBg,
-  },
-  statusTagCyanText: {
-    fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: 10,
-    color: COLORS.shardGlow,
-    includeFontPadding: false,
-  },
-  confirmBox: {
-    padding: SPACING[3],
-    borderRadius: RADII.sm,
-    borderWidth: 1,
-    borderColor: COLORS.warningBorder,
-    backgroundColor: COLORS.warningBg,
-    gap: SPACING[2],
-  },
-  confirmTitle: {
-    fontFamily: FONT_FAMILIES.mono.semiBold,
-    fontSize: 12.5,
-    color: COLORS.warningText,
-    includeFontPadding: false,
-  },
-  confirmCopy: {
-    fontFamily: FONT_FAMILIES.body.regular,
-    fontSize: 12.5,
-    lineHeight: 17,
-    color: COLORS.textPrimary,
-    includeFontPadding: false,
-  },
-  confirmActions: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'flex-end',
-    gap: SPACING[2],
-    marginTop: 4,
   },
   resetModalFooter: {
     width: '100%',

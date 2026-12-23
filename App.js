@@ -816,7 +816,6 @@ function StartLaunchCoordinator({
           onResetConfig={handleResetSandboxConfig}
           onStartSandbox={handleStartSandboxSession}
           onBackToMenu={handleCloseDeveloperSandbox}
-          onOpenSettings={handleOpenSettings}
         />
       ) : null}
       <SettingsView
