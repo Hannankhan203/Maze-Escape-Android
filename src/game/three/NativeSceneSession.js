@@ -87,10 +87,38 @@ import {
   computeAdaptiveFov,
   normalizeCameraMode,
   resolveRenderConfig,
-  shouldUseBumpMaps,
-  shouldUseRoughnessMaps,
-  shouldUseSecondaryFillLight,
 } from './renderConfig';
+import {
+  buildShaderCompileSignature,
+  buildVisualConfigSignature,
+  hasPendingVisualConfigChange,
+  prepareMazeSwapConfig,
+  resolveStagedHighFirstFrameConfig,
+} from './session/visualConfigSignatures';
+import {
+  applyBatteryValue,
+  canToggleFlashlightState,
+  resolveFlashlightActiveState,
+  stepFlashlightBatteryState,
+} from './session/flashlightBatteryController';
+import {
+  createMinimapTelemetryState,
+  evaluateMinimapPublishGate,
+  populateMinimapFrameScratch,
+  resetMinimapTelemetryState,
+  shouldSkipStationaryMinimapPublish,
+} from './session/minimapTelemetry';
+import {
+  populateDuctClearingStageAudioEvent,
+  populateHazardInteractionAudioEvent,
+  populateStopDuctAudioEvent,
+  safeInvokeAudioCallback,
+} from './session/sessionAudioCoordinator';
+import {
+  cancelAnimationFrameHandle,
+  computeClampedFrameDelta,
+  scheduleAnimationFrameHandle,
+} from './session/frameScheduler';
 import {
   acquireSharedPools,
   releaseSharedPools,
@@ -171,11 +199,7 @@ const FP_HAZARD_MIN_TORSO_CLEARANCE = 0.186;
 const FP_HAZARD_MAX_EXTRA_REAR_Z = 0.065;
 const FP_HAZARD_REAR_WALL_RADIUS = 0.24;
 
-// Minimap telemetry publish cadence (~18 Hz; ~8 Hz enemy heartbeat when stationary; immediate flush on discrete transitions)
-const MINIMAP_TELEMETRY_INTERVAL_MS = 55;
-const MINIMAP_ENEMY_TELEMETRY_INTERVAL_MS = 128;
-const MINIMAP_POS_DELTA_SQ_EPSILON = 1e-4;
-const MINIMAP_YAW_DELTA_EPSILON = 0.005;
+// Minimap telemetry constants now live in ./session/minimapTelemetry.js
 
 const WRAITH_HIDING_DENIAL_MESSAGE = "WRAITH IS NEARBY — YOU CAN'T HIDE!";
 const PHANTOM_HIDING_DENIAL_MESSAGE =
@@ -490,16 +514,7 @@ export class NativeSceneSession {
       hazardManager: null,
     };
     this._minimapHazardMetaScratch = { count: 0, signature: 0 };
-    this._lastMinimapPublishMs = -Infinity;
-    this._lastMinimapEnemyPublishMs = -Infinity;
-    this._lastMinimapEnemyCount = -1;
-    this._lastMinimapHazardCount = -1;
-    this._lastMinimapHazardSignature = 0;
-    this._lastMinimapCellRow = -1;
-    this._lastMinimapCellCol = -1;
-    this._lastMinimapWorldX = NaN;
-    this._lastMinimapWorldZ = NaN;
-    this._lastMinimapYaw = NaN;
+    this._minimapTelemetry = createMinimapTelemetryState();
     this._minimapDirty = true;
     this._currCellScratch = { row: 1, col: 1 };
     this._lastEmittedCellRow = -1;
@@ -1089,43 +1104,16 @@ export class NativeSceneSession {
   }
 
   _buildVisualConfigSignature(config) {
-    if (!config) return '';
-    return [
-      config.presetId || '',
-      config.renderer?.shadowsEnabled ? '1' : '0',
-      config.environment?.fogEnabled ? '1' : '0',
-      config.environment?.particlesEnabled ? '1' : '0',
-      config.highContrast ? '1' : '0',
-      config.reducedMotion ? '1' : '0',
-      Number.isFinite(config.pixelRatioCap) ? config.pixelRatioCap.toFixed(3) : '0',
-    ].join('|');
+    return buildVisualConfigSignature(config);
   }
 
   _buildShaderCompileSignature(config) {
-    if (!config) return '';
-    const presetId = config.presetId || '';
-    const useLambert = presetId === 'performance';
-    const useBump = shouldUseBumpMaps(presetId);
-    const useRoughness = shouldUseRoughnessMaps(presetId);
-    const useFill = shouldUseSecondaryFillLight(presetId);
-    const shadowsEnabled = Boolean(config.renderer?.shadowsEnabled);
-    const maxDynamicLights = config.environment?.maxDynamicLights || 0;
-    const fogEnabled = Boolean(config.environment?.fogEnabled);
-    return [
-      useLambert ? 'flat' : 'pbr',
-      useBump ? 'bm1' : 'bm0',
-      useRoughness ? 'rm1' : 'rm0',
-      useFill ? 'fl1' : 'fl0',
-      shadowsEnabled ? 'sh1' : 'sh0',
-      `dl${maxDynamicLights}`,
-      fogEnabled ? 'fog1' : 'fog0',
-    ].join('|');
+    return buildShaderCompileSignature(config);
   }
 
   hasPendingVisualConfig() {
-    if (!this._pendingVisualConfig) return false;
-    return (
-      this._buildVisualConfigSignature(this._pendingVisualConfig) !==
+    return hasPendingVisualConfigChange(
+      this._pendingVisualConfig,
       this._appliedVisualSignature
     );
   }
@@ -1138,14 +1126,10 @@ export class NativeSceneSession {
   }
 
   _resolveStagedHighFirstFrameConfig(targetConfig = null) {
-    const resolvedTarget = targetConfig || this._renderConfig;
-    if (!resolvedTarget || resolvedTarget.presetId !== 'high') {
-      return resolvedTarget;
-    }
-    return resolveRenderConfig({
-      ...this._renderConfigInput,
-      qualityPreset: 'balanced',
-    });
+    return resolveStagedHighFirstFrameConfig(
+      targetConfig || this._renderConfig,
+      this._renderConfigInput
+    );
   }
 
   _completeSceneSetup(
@@ -2270,20 +2254,12 @@ export class NativeSceneSession {
 
   _emitElevatorAudioEvent(payload) {
     if (this.isDisposed || !this._onElevatorAudioEvent || !payload) return;
-    try {
-      this._onElevatorAudioEvent(payload);
-    } catch {
-      // Isolate audio listener errors from simulation loop.
-    }
+    safeInvokeAudioCallback(this._onElevatorAudioEvent, payload);
   }
 
   _emitFurnitureCue(payload) {
     if (this.isDisposed || !this._onFurnitureCue || !payload) return;
-    try {
-      this._onFurnitureCue(payload);
-    } catch {
-      // Isolate furniture cue listener errors from simulation loop.
-    }
+    safeInvokeAudioCallback(this._onFurnitureCue, payload);
   }
 
   _dispatchSpotManagerAudioEvent(payload) {
@@ -2297,11 +2273,7 @@ export class NativeSceneSession {
 
   _emitHidingAudioEvent(payload) {
     if (this.isDisposed || !this._onHidingAudioEvent || !payload) return;
-    try {
-      this._onHidingAudioEvent(payload);
-    } catch {
-      // Isolate hiding-spot audio listener errors from simulation loop.
-    }
+    safeInvokeAudioCallback(this._onHidingAudioEvent, payload);
   }
 
   _emitEnemyAudioEvent(payload) {
@@ -2312,11 +2284,7 @@ export class NativeSceneSession {
     ) {
       return;
     }
-    try {
-      this._onEnemyAudioEvent(payload);
-    } catch {
-      // Isolate enemy audio listener errors from simulation loop.
-    }
+    safeInvokeAudioCallback(this._onEnemyAudioEvent, payload);
   }
 
   _syncHazardAudioListenerPos() {
@@ -2342,12 +2310,9 @@ export class NativeSceneSession {
     ) {
       return false;
     }
-    try {
-      return Boolean(this._onHazardAudioEvent(payload));
-    } catch {
-      // Isolate hazard audio listener errors from simulation loop.
-      return false;
-    }
+    return safeInvokeAudioCallback(this._onHazardAudioEvent, payload, {
+      returnBoolean: true,
+    });
   }
 
   _emitHazardInteractionAudio(action, hazardType = null, worldPos = null) {
@@ -2363,23 +2328,15 @@ export class NativeSceneSession {
     const ev = this._hazardAudioEventScratch;
     if (!ev) return false;
     const lPos = this._syncHazardAudioListenerPos();
-    const wPos = this._hazardAudioWorldPosScratch;
-    if (worldPos && wPos) {
-      wPos.x = Number(worldPos.x) || 0;
-      wPos.y = Number(worldPos.y) || 0;
-      wPos.z = Number(worldPos.z) || 0;
-      ev.worldPos = wPos;
-    } else {
-      ev.worldPos = lPos;
-    }
-    ev.action = 'interaction';
-    ev.interactionAction = action;
-    ev.hazardType = hazardType || null;
-    ev.stage = null;
-    ev.immediate = false;
-    ev.listenerPos = lPos;
-    ev.maze = this.mazeSceneData?.maze ?? this._currentMaze ?? null;
-    ev.nowMs = nowMilliseconds();
+    populateHazardInteractionAudioEvent(ev, {
+      action,
+      hazardType,
+      worldPos,
+      worldPosScratch: this._hazardAudioWorldPosScratch,
+      listenerPos: lPos,
+      maze: this.mazeSceneData?.maze ?? this._currentMaze ?? null,
+      nowMs: nowMilliseconds(),
+    });
     return this._emitHazardAudioEvent(ev);
   }
 
@@ -2396,23 +2353,14 @@ export class NativeSceneSession {
     const ev = this._hazardAudioEventScratch;
     if (!ev) return false;
     const lPos = this._syncHazardAudioListenerPos();
-    const wPos = this._hazardAudioWorldPosScratch;
-    if (worldPos && wPos) {
-      wPos.x = Number(worldPos.x) || 0;
-      wPos.y = Number(worldPos.y) || 0;
-      wPos.z = Number(worldPos.z) || 0;
-      ev.worldPos = wPos;
-    } else {
-      ev.worldPos = lPos;
-    }
-    ev.action = 'duct_stage';
-    ev.interactionAction = null;
-    ev.hazardType = null;
-    ev.stage = stage;
-    ev.immediate = false;
-    ev.listenerPos = lPos;
-    ev.maze = this.mazeSceneData?.maze ?? this._currentMaze ?? null;
-    ev.nowMs = nowMilliseconds();
+    populateDuctClearingStageAudioEvent(ev, {
+      stage,
+      worldPos,
+      worldPosScratch: this._hazardAudioWorldPosScratch,
+      listenerPos: lPos,
+      maze: this.mazeSceneData?.maze ?? this._currentMaze ?? null,
+      nowMs: nowMilliseconds(),
+    });
     return this._emitHazardAudioEvent(ev);
   }
 
@@ -2420,15 +2368,10 @@ export class NativeSceneSession {
     if (this.isDisposed && !this._isDisposing) return false;
     const ev = this._hazardAudioEventScratch;
     if (!ev) return false;
-    ev.action = 'stop_duct';
-    ev.interactionAction = null;
-    ev.hazardType = null;
-    ev.stage = null;
-    ev.immediate = Boolean(opts?.immediate);
-    ev.worldPos = null;
-    ev.listenerPos = null;
-    ev.maze = null;
-    ev.nowMs = nowMilliseconds();
+    populateStopDuctAudioEvent(ev, {
+      immediate: Boolean(opts?.immediate),
+      nowMs: nowMilliseconds(),
+    });
     return this._emitHazardAudioEvent(ev);
   }
 
@@ -8323,46 +8266,40 @@ export class NativeSceneSession {
   }
 
   _stepFlashlightAndBattery(dt) {
-    const safeDt = Number.isFinite(dt) && dt > 0 ? dt : 0;
-    const freezeBattery = this.isSequenceProtected();
-    if (!freezeBattery && safeDt > 0) {
-      if (this._flashlightActive && !this._isGameOver && !this._hasWon) {
-        this._battery = Math.max(
-          0,
-          this._battery - this._batteryDrainRate * safeDt
-        );
-        if (this._battery <= 0) {
-          this._flashlightActive = false;
-          this._applySpotlightLightState(this._elapsedSec);
-          this._publishFlashlightHud(true, 'depleted');
-          this._publishSpecialCameraState(false);
-          return;
-        }
-      } else if (!this._flashlightActive && !this._isGameOver && !this._hasWon) {
-        this._battery = Math.min(
-          this._maxBattery,
-          this._battery + this._batteryRechargeRate * safeDt
-        );
-      }
-    }
-
+    const next = stepFlashlightBatteryState({
+      active: this._flashlightActive,
+      battery: this._battery,
+      maxBattery: this._maxBattery,
+      drainRate: this._batteryDrainRate,
+      rechargeRate: this._batteryRechargeRate,
+      dt,
+      isGameOver: this._isGameOver,
+      hasWon: this._hasWon,
+      freezeBattery: this.isSequenceProtected(),
+    });
+    this._battery = next.battery;
+    this._flashlightActive = next.active;
     this._applySpotlightLightState(this._elapsedSec);
+    if (next.depleted) {
+      this._publishFlashlightHud(true, 'depleted');
+      this._publishSpecialCameraState(false);
+    }
   }
 
   toggleFlashlight() {
     if (
-      this.isDisposed ||
-      !this._initialized ||
-      this._paused ||
-      this._isGameOver ||
-      this._hasWon ||
-      this.isSequenceProtected() ||
-      this._arrivalInteraction?.active
+      !canToggleFlashlightState({
+        isDisposed: this.isDisposed,
+        initialized: this._initialized,
+        paused: this._paused,
+        isGameOver: this._isGameOver,
+        hasWon: this._hasWon,
+        sequenceProtected: this.isSequenceProtected(),
+        arrivalActive: Boolean(this._arrivalInteraction?.active),
+        active: this._flashlightActive,
+        battery: this._battery,
+      })
     ) {
-      return false;
-    }
-
-    if (!this._flashlightActive && this._battery <= 0) {
       return false;
     }
 
@@ -8378,9 +8315,12 @@ export class NativeSceneSession {
 
   setFlashlightActive(nextActive, options = {}) {
     if (this.isDisposed) return false;
-    const requested = Boolean(nextActive);
-    const resolved =
-      requested && !this._isGameOver && !this._hasWon && this._battery > 0;
+    const resolved = resolveFlashlightActiveState({
+      requested: nextActive,
+      isGameOver: this._isGameOver,
+      hasWon: this._hasWon,
+      battery: this._battery,
+    });
     const changed = this._flashlightActive !== resolved;
     this._flashlightActive = resolved;
 
@@ -8398,24 +8338,21 @@ export class NativeSceneSession {
 
   setBattery(nextBattery, options = {}) {
     if (this.isDisposed) return this._battery;
-    const raw = Number(nextBattery);
-    const clamped = Number.isFinite(raw)
-      ? clampBattery(raw, this._maxBattery)
-      : this._battery;
-    this._battery = clamped;
-
-    let depleted = false;
-    if (this._battery <= 0 && this._flashlightActive) {
-      this._flashlightActive = false;
-      depleted = true;
-    }
+    const next = applyBatteryValue({
+      currentBattery: this._battery,
+      maxBattery: this._maxBattery,
+      nextBattery,
+      active: this._flashlightActive,
+    });
+    this._battery = next.battery;
+    this._flashlightActive = next.active;
 
     if (this._initialized) {
       this._applySpotlightLightState(this._elapsedSec);
       this._updateFlashlightShadowCache();
       this._publishFlashlightHud(
         true,
-        depleted ? 'depleted' : options?.reason || 'restore'
+        next.depleted ? 'depleted' : options?.reason || 'restore'
       );
       this._publishSpecialCameraState(false);
     }
@@ -8983,12 +8920,15 @@ export class NativeSceneSession {
     }
     const scratch = this._minimapFrameScratch;
     if (!scratch) return;
+    if (!this._minimapTelemetry) {
+      this._minimapTelemetry = createMinimapTelemetryState();
+    }
+    const telemetry = this._minimapTelemetry;
 
     const liveEnemies = this.enemyManager?.getEnemies?.() || null;
     const enemyCount = Array.isArray(liveEnemies)
       ? liveEnemies.length
       : liveEnemies?.size || 0;
-    const enemyCountChanged = enemyCount !== this._lastMinimapEnemyCount;
     const liveHazardManager =
       this.hazardManager && !this.hazardManager.isDisposed
         ? this.hazardManager
@@ -8998,13 +8938,16 @@ export class NativeSceneSession {
       liveHazards,
       this._minimapHazardMetaScratch
     );
-    const hazardChanged =
-      hazardMeta.count !== this._lastMinimapHazardCount ||
-      hazardMeta.signature !== this._lastMinimapHazardSignature;
-    const immediate =
-      force || this._minimapDirty || enemyCountChanged || hazardChanged;
     const nowMs = nowMilliseconds();
-    if (!immediate && nowMs - this._lastMinimapPublishMs < MINIMAP_TELEMETRY_INTERVAL_MS) {
+    const gate = evaluateMinimapPublishGate(telemetry, {
+      force,
+      dirty: this._minimapDirty,
+      nowMs,
+      enemyCount,
+      hazardCount: hazardMeta.count,
+      hazardSignature: hazardMeta.signature,
+    });
+    if (!gate.shouldAttempt) {
       return;
     }
 
@@ -9032,50 +8975,48 @@ export class NativeSceneSession {
         : this.playerController.yaw;
     const yaw = Number.isFinite(rawYaw) ? rawYaw : 0;
 
-    if (!immediate) {
-      const dx = x - this._lastMinimapWorldX;
-      const dz = z - this._lastMinimapWorldZ;
-      const yawDelta = Math.abs(normalizeAngle(yaw - this._lastMinimapYaw));
-      const isPlayerStationary =
-        cellRow === this._lastMinimapCellRow &&
-        cellCol === this._lastMinimapCellCol &&
-        dx * dx + dz * dz < MINIMAP_POS_DELTA_SQ_EPSILON &&
-        yawDelta < MINIMAP_YAW_DELTA_EPSILON;
-      if (isPlayerStationary) {
-        const enemyHeartbeatDue =
-          enemyCount > 0 &&
-          nowMs - this._lastMinimapEnemyPublishMs >=
-            MINIMAP_ENEMY_TELEMETRY_INTERVAL_MS;
-        if (!enemyHeartbeatDue) {
-          return;
-        }
-      }
+    if (
+      !gate.immediate &&
+      shouldSkipStationaryMinimapPublish(telemetry, {
+        cellRow,
+        cellCol,
+        worldX: x,
+        worldZ: z,
+        yaw,
+        enemyCount,
+        nowMs,
+        normalizeAngleFn: normalizeAngle,
+      })
+    ) {
+      return;
     }
 
-    this._lastMinimapPublishMs = nowMs;
-    if (enemyCount > 0 || enemyCountChanged) {
-      this._lastMinimapEnemyPublishMs = nowMs;
+    telemetry.lastPublishMs = nowMs;
+    if (enemyCount > 0 || gate.enemyCountChanged) {
+      telemetry.lastEnemyPublishMs = nowMs;
     }
-    this._lastMinimapEnemyCount = enemyCount;
-    this._lastMinimapHazardCount = hazardMeta.count;
-    this._lastMinimapHazardSignature = hazardMeta.signature;
-    this._lastMinimapCellRow = cellRow;
-    this._lastMinimapCellCol = cellCol;
-    this._lastMinimapWorldX = x;
-    this._lastMinimapWorldZ = z;
-    this._lastMinimapYaw = yaw;
+    telemetry.lastEnemyCount = enemyCount;
+    telemetry.lastHazardCount = hazardMeta.count;
+    telemetry.lastHazardSignature = hazardMeta.signature;
+    telemetry.lastCellRow = cellRow;
+    telemetry.lastCellCol = cellCol;
+    telemetry.lastWorldX = x;
+    telemetry.lastWorldZ = z;
+    telemetry.lastYaw = yaw;
     this._minimapDirty = false;
 
-    scratch.maze = maze;
-    scratch.playerWorldPos.x = x;
-    scratch.playerWorldPos.y = y;
-    scratch.playerWorldPos.z = z;
-    scratch.playerGridCell.row = cellRow;
-    scratch.playerGridCell.col = cellCol;
-    scratch.yaw = yaw;
-    scratch.enemies = liveEnemies;
-    scratch.hazards = liveHazards;
-    scratch.hazardManager = liveHazardManager;
+    populateMinimapFrameScratch(scratch, {
+      maze,
+      x,
+      y,
+      z,
+      cellRow,
+      cellCol,
+      yaw,
+      enemies: liveEnemies,
+      hazards: liveHazards,
+      hazardManager: liveHazardManager,
+    });
 
     try {
       this._onMinimapFrame(scratch);
@@ -9089,17 +9030,13 @@ export class NativeSceneSession {
   // =========================================================================
 
   _scheduleNextFrame() {
-    if (
-      this.isDisposed ||
-      !this._running ||
-      this._paused ||
-      this._rafId !== null
-    ) {
-      return;
-    }
-    if (typeof requestAnimationFrame === 'function') {
-      this._rafId = requestAnimationFrame(this._handleAnimationFrame);
-    }
+    this._rafId = scheduleAnimationFrameHandle({
+      currentRafId: this._rafId,
+      isDisposed: this.isDisposed,
+      running: this._running,
+      paused: this._paused,
+      callback: this._handleAnimationFrame,
+    });
   }
 
   _handleAnimationFrame = (timestampMs) => {
@@ -9125,11 +9062,12 @@ export class NativeSceneSession {
       typeof timestampMs === 'number' && Number.isFinite(timestampMs)
         ? timestampMs
         : nowMilliseconds();
-    const rawDt =
-      this._lastFrameTimeMs !== null ? (nowMs - this._lastFrameTimeMs) / 1000 : 0;
-    this._lastFrameTimeMs = nowMs;
-    const dt =
-      rawDt > 0 ? Math.min(rawDt, FRAME_LOOP_DEFAULTS.maxDeltaSec) : 0;
+    const { dt, nextLastFrameTimeMs } = computeClampedFrameDelta(
+      this._lastFrameTimeMs,
+      nowMs,
+      FRAME_LOOP_DEFAULTS.maxDeltaSec
+    );
+    this._lastFrameTimeMs = nextLastFrameTimeMs;
     this._elapsedSec += dt;
 
     try {
@@ -10269,10 +10207,7 @@ export class NativeSceneSession {
     this._running = false;
     this._lastFrameTimeMs = null;
     this.horrorDirector?.setPaused?.(true);
-    if (this._rafId !== null && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(this._rafId);
-      this._rafId = null;
-    }
+    this._rafId = cancelAnimationFrameHandle({ currentRafId: this._rafId });
     if (this._hidingCoordinator?.isTransitioning?.()) {
       this._hidingCoordinator.cancel({
         immediate: true,
@@ -10310,29 +10245,15 @@ export class NativeSceneSession {
   }
 
   _prepareMazeSwapConfig(options = {}) {
-    const targetConfig = this._renderConfig;
-    const stageHighOnSwap = Boolean(
-      targetConfig?.presetId === 'high' &&
-        !areMazeScenePresetTexturesCached('high')
-    );
-    const builtConfig = stageHighOnSwap
-      ? this._resolveStagedHighFirstFrameConfig(targetConfig)
-      : targetConfig;
-    const deferSwapInactiveShadow = Boolean(
-      targetConfig?.presetId === 'high' &&
-        !(
-          this._flashlightActive &&
-          Number(this._battery) > 0 &&
-          !options?.isGameOver &&
-          !options?.hasWon
-        )
-    );
-    return {
-      targetConfig,
-      stageHighOnSwap,
-      builtConfig,
-      deferSwapInactiveShadow,
-    };
+    return prepareMazeSwapConfig({
+      renderConfig: this._renderConfig,
+      renderConfigInput: this._renderConfigInput,
+      isHighPresetCached: areMazeScenePresetTexturesCached('high'),
+      flashlightActive: this._flashlightActive,
+      battery: this._battery,
+      isGameOver: Boolean(options?.isGameOver),
+      hasWon: Boolean(options?.hasWon),
+    });
   }
 
   _rollbackFailedMazeSwap(nextController, nextPlayerController) {
@@ -10987,10 +10908,12 @@ export class NativeSceneSession {
         this._lastEmittedCellKey = initialCell
           ? `${initialCell.row},${initialCell.col}`
           : null;
-        this._lastMinimapEnemyPublishMs = -Infinity;
-        this._lastMinimapEnemyCount = -1;
-        this._lastMinimapHazardCount = -1;
-        this._lastMinimapHazardSignature = 0;
+        if (this._minimapTelemetry) {
+          this._minimapTelemetry.lastEnemyPublishMs = -Infinity;
+          this._minimapTelemetry.lastEnemyCount = -1;
+          this._minimapTelemetry.lastHazardCount = -1;
+          this._minimapTelemetry.lastHazardSignature = 0;
+        }
         this._minimapDirty = true;
 
         const hasRestoredPlayer = Boolean(snapshot && snapshot.player);
@@ -11513,10 +11436,7 @@ export class NativeSceneSession {
     this._initialized = false;
     this._initializing = false;
 
-    if (this._rafId !== null && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(this._rafId);
-      this._rafId = null;
-    }
+    this._rafId = cancelAnimationFrameHandle({ currentRafId: this._rafId });
 
     this.resetMovementInput();
 
@@ -11690,11 +11610,7 @@ export class NativeSceneSession {
     this._minimapFrameScratch = null;
     this._minimapHazardMetaScratch = null;
     this._currCellScratch = null;
-    this._lastMinimapPublishMs = -Infinity;
-    this._lastMinimapEnemyPublishMs = -Infinity;
-    this._lastMinimapEnemyCount = -1;
-    this._lastMinimapHazardCount = -1;
-    this._lastMinimapHazardSignature = 0;
+    resetMinimapTelemetryState(this._minimapTelemetry);
     this._minimapDirty = false;
     this._lastRejectedNotifyById?.clear?.();
     this._rejectedProximityById?.clear?.();
