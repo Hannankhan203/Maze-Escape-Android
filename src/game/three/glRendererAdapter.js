@@ -332,6 +332,82 @@ function ensureGlContextCompatibility(gl, renderConfig, hasWebCanvas, canvas) {
   return { attachedCanvasToGl };
 }
 
+/**
+ * Validates the currently bound framebuffer using standard WebGL / OpenGL ES
+ * completeness status when genuinely supported by the runtime context.
+ *
+ * Returns:
+ * - { state: 'complete', status, reason: null } when FRAMEBUFFER_COMPLETE.
+ * - { state: 'incomplete', status, reason: 'framebuffer_incomplete' } for a
+ *   verified non-zero, non-complete GL framebuffer status.
+ * - { state: 'inconclusive', status, reason } when the context is lost, the
+ *   validation API/constants are unavailable, the driver throws, or status is
+ *   0 / non-finite. Inconclusive results must never permanently disable scaled
+ *   rendering.
+ */
+export function validateScaledFramebufferStatus(gl) {
+  if (!gl || typeof gl !== 'object') {
+    return { state: 'inconclusive', status: null, reason: 'unsupported_api' };
+  }
+
+  if (typeof gl.isContextLost === 'function') {
+    try {
+      if (gl.isContextLost()) {
+        return { state: 'inconclusive', status: null, reason: 'context_lost' };
+      }
+    } catch {
+      return { state: 'inconclusive', status: null, reason: 'context_lost' };
+    }
+  }
+
+  if (
+    typeof gl.checkFramebufferStatus !== 'function' ||
+    typeof gl.FRAMEBUFFER !== 'number' ||
+    typeof gl.FRAMEBUFFER_COMPLETE !== 'number'
+  ) {
+    return { state: 'inconclusive', status: null, reason: 'unsupported_api' };
+  }
+
+  let status;
+  try {
+    status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+  } catch {
+    if (typeof gl.isContextLost === 'function') {
+      try {
+        if (gl.isContextLost()) {
+          return { state: 'inconclusive', status: null, reason: 'context_lost' };
+        }
+      } catch {
+        return { state: 'inconclusive', status: null, reason: 'context_lost' };
+      }
+    }
+    return { state: 'inconclusive', status: null, reason: 'exception' };
+  }
+
+  if (typeof status !== 'number' || !Number.isFinite(status) || status === 0) {
+    if (typeof gl.isContextLost === 'function') {
+      try {
+        if (gl.isContextLost()) {
+          return { state: 'inconclusive', status: status === 0 ? 0 : null, reason: 'context_lost' };
+        }
+      } catch {
+        return { state: 'inconclusive', status: status === 0 ? 0 : null, reason: 'context_lost' };
+      }
+    }
+    return {
+      state: 'inconclusive',
+      status: status === 0 ? 0 : null,
+      reason: 'gl_error_status',
+    };
+  }
+
+  if (status === gl.FRAMEBUFFER_COMPLETE) {
+    return { state: 'complete', status, reason: null };
+  }
+
+  return { state: 'incomplete', status, reason: 'framebuffer_incomplete' };
+}
+
 export function readSurfaceDimensions({
   gl,
   layoutWidth,
@@ -428,14 +504,9 @@ export function createExpoWebGLRenderer({
   let scaledTargetWidth = 0;
   let scaledTargetHeight = 0;
   let scaledTargetVerified = false;
-  let scaledTargetPixelVerified = false;
-  let scaledTargetPixelVerifiedOnce = false;
-  let scaledTargetPresentCount = 0;
   let scaledTargetFailed = false;
   let useScaledTarget = false;
   let presentSceneCompiled = false;
-  const pixelProbeBuffer =
-    typeof Uint8Array === 'function' ? new Uint8Array(4) : null;
 
   let presentScene = null;
   let presentCamera = null;
@@ -550,8 +621,6 @@ export function createExpoWebGLRenderer({
     scaledTargetWidth = 0;
     scaledTargetHeight = 0;
     scaledTargetVerified = false;
-    scaledTargetPixelVerified = false;
-    scaledTargetPresentCount = 0;
   }
 
   function disposePresentResources() {
@@ -626,23 +695,29 @@ export function createExpoWebGLRenderer({
     const safeHeight = Math.max(1, Math.floor(Number(height) || 1));
 
     if (!scaledRenderTarget) {
-      scaledRenderTarget = createScaledRenderTarget(safeWidth, safeHeight);
+      try {
+        scaledRenderTarget = createScaledRenderTarget(safeWidth, safeHeight);
+      } catch {
+        disableScaledTargetFallback();
+        return null;
+      }
       scaledTargetWidth = safeWidth;
       scaledTargetHeight = safeHeight;
       scaledTargetVerified = false;
-      scaledTargetPixelVerified = false;
-      scaledTargetPresentCount = 0;
       ensurePresentResources(scaledRenderTarget.texture);
       return scaledRenderTarget;
     }
 
     if (scaledTargetWidth !== safeWidth || scaledTargetHeight !== safeHeight) {
-      scaledRenderTarget.setSize(safeWidth, safeHeight);
+      try {
+        scaledRenderTarget.setSize(safeWidth, safeHeight);
+      } catch {
+        disableScaledTargetFallback();
+        return null;
+      }
       scaledTargetWidth = safeWidth;
       scaledTargetHeight = safeHeight;
       scaledTargetVerified = false;
-      scaledTargetPixelVerified = false;
-      scaledTargetPresentCount = 0;
     }
     ensurePresentResources(scaledRenderTarget.texture);
     return scaledRenderTarget;
@@ -661,21 +736,28 @@ export function createExpoWebGLRenderer({
       return null;
     }
 
-    renderer.setRenderTarget(target);
-
-    if (!scaledTargetVerified && typeof gl.checkFramebufferStatus === 'function') {
-      let status = gl.FRAMEBUFFER_COMPLETE;
-      try {
-        status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
-      } catch {
-        status = 0;
+    try {
+      renderer.setRenderTarget(target);
+    } catch {
+      if (isContextLost()) {
+        return null;
       }
+      disableScaledTargetFallback();
+      return null;
+    }
 
-      if (status !== gl.FRAMEBUFFER_COMPLETE) {
+    if (!scaledTargetVerified) {
+      const validation = validateScaledFramebufferStatus(gl);
+      if (validation.state === 'incomplete') {
         disableScaledTargetFallback();
         return null;
       }
-
+      if (validation.reason === 'context_lost') {
+        return null;
+      }
+      // Mark checked for both complete and non-context-loss inconclusive results
+      // so we never issue blocking checkFramebufferStatus calls every frame or
+      // permanently disable scaled rendering on unsupported/inconclusive drivers.
       scaledTargetVerified = true;
     }
 
@@ -784,23 +866,29 @@ export function createExpoWebGLRenderer({
       (candidateRenderWidth < targetBufferWidth ||
         candidateRenderHeight < targetBufferHeight);
 
-    useScaledTarget = shouldScale;
-    const renderWidth = shouldScale ? candidateRenderWidth : targetBufferWidth;
-    const renderHeight = shouldScale ? candidateRenderHeight : targetBufferHeight;
+    let activeScaled = shouldScale;
+    let renderWidth = shouldScale ? candidateRenderWidth : targetBufferWidth;
+    let renderHeight = shouldScale ? candidateRenderHeight : targetBufferHeight;
 
     if (shouldScale) {
-      ensureScaledRenderTarget(renderWidth, renderHeight);
+      const target = ensureScaledRenderTarget(renderWidth, renderHeight);
+      if (!target || scaledTargetFailed) {
+        activeScaled = false;
+        renderWidth = targetBufferWidth;
+        renderHeight = targetBufferHeight;
+      }
     } else if (scaledRenderTarget) {
       disposeScaledTargetOnly();
     }
+    useScaledTarget = activeScaled;
 
     lastMetrics = {
       bufferWidth: targetBufferWidth,
       bufferHeight: targetBufferHeight,
       renderWidth,
       renderHeight,
-      renderScale: shouldScale ? rawScale : 1,
-      usesScaledRenderTarget: shouldScale,
+      renderScale: activeScaled ? rawScale : 1,
+      usesScaledRenderTarget: activeScaled,
       logicalWidth,
       logicalHeight,
       pixelRatio: cappedPixelRatio,
@@ -870,51 +958,6 @@ export function createExpoWebGLRenderer({
     }
   }
 
-  function verifyPresentedCenterPixel() {
-    if (
-      scaledTargetPixelVerified ||
-      scaledTargetPixelVerifiedOnce ||
-      scaledTargetPresentCount < 2 ||
-      hasWebCanvas ||
-      !pixelProbeBuffer ||
-      typeof gl.readPixels !== 'function' ||
-      lastMetrics.bufferWidth <= 0 ||
-      lastMetrics.bufferHeight <= 0
-    ) {
-      return true;
-    }
-    scaledTargetPixelVerified = true;
-    scaledTargetPixelVerifiedOnce = true;
-    try {
-      const sampleX = Math.floor(lastMetrics.bufferWidth * 0.5);
-      const sampleY = Math.floor(lastMetrics.bufferHeight * 0.5);
-      pixelProbeBuffer[0] = 0;
-      pixelProbeBuffer[1] = 0;
-      pixelProbeBuffer[2] = 0;
-      pixelProbeBuffer[3] = 0;
-      gl.readPixels(
-        sampleX,
-        sampleY,
-        1,
-        1,
-        gl.RGBA,
-        gl.UNSIGNED_BYTE,
-        pixelProbeBuffer
-      );
-      if (
-        pixelProbeBuffer[3] > 0 &&
-        pixelProbeBuffer[0] === 0 &&
-        pixelProbeBuffer[1] === 0 &&
-        pixelProbeBuffer[2] === 0
-      ) {
-        return false;
-      }
-    } catch {
-      // Ignore readPixels driver errors; leave current rendering path active.
-    }
-    return true;
-  }
-
   function renderScene(
     scene,
     camera,
@@ -945,7 +988,6 @@ export function createExpoWebGLRenderer({
     const prevShadowAutoUpdate = renderer.shadowMap
       ? renderer.shadowMap.autoUpdate
       : true;
-    let needsDirectFallbackRender = false;
     try {
       renderer.render(scene, camera);
       renderer.setRenderTarget(null);
@@ -961,10 +1003,6 @@ export function createExpoWebGLRenderer({
           renderer.shadowMap.autoUpdate = false;
         }
         renderer.render(presentScene, presentCamera);
-        scaledTargetPresentCount += 1;
-        if (!verifyPresentedCenterPixel()) {
-          needsDirectFallbackRender = true;
-        }
       }
     } finally {
       renderer.setRenderTarget(null);
@@ -974,12 +1012,6 @@ export function createExpoWebGLRenderer({
       if (renderer.shadowMap) {
         renderer.shadowMap.autoUpdate = prevShadowAutoUpdate;
       }
-    }
-
-    if (needsDirectFallbackRender) {
-      disableScaledTargetFallback();
-      renderer.setRenderTarget(null);
-      renderer.render(scene, camera);
     }
   }
 
@@ -1002,9 +1034,6 @@ export function createExpoWebGLRenderer({
 
   function dispatchContextLost() {
     scaledTargetVerified = false;
-    scaledTargetPixelVerified = false;
-    scaledTargetPixelVerifiedOnce = false;
-    scaledTargetPresentCount = 0;
     presentSceneCompiled = false;
     if (!hasWebCanvas && typeof canvas.dispatchEvent === 'function') {
       canvas.dispatchEvent({
