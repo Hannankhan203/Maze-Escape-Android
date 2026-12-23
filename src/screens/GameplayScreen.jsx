@@ -3508,6 +3508,7 @@ export default function GameplayScreen({
         if (
           !isTransitioning &&
           !levelTransitionRef.current?.active &&
+          !isDiagnosticsOpenRef.current &&
           !hasWonRef.current &&
           !isGameOverRef.current
         ) {
@@ -3542,6 +3543,28 @@ export default function GameplayScreen({
       setDevBrightnessOverride(false);
     }
   }, [effectiveIsSandbox]);
+
+  useEffect(() => {
+    if (
+      isDiagnosticsOpen &&
+      (isTransitioning ||
+        levelTransitionActive ||
+        isExternalOverlayOpen ||
+        isPauseMenuOpen ||
+        hasWon ||
+        isGameOver)
+    ) {
+      setIsDiagnosticsOpen(false);
+    }
+  }, [
+    hasWon,
+    isDiagnosticsOpen,
+    isExternalOverlayOpen,
+    isGameOver,
+    isPauseMenuOpen,
+    isTransitioning,
+    levelTransitionActive,
+  ]);
 
   const handleOpenDiagnostics = useCallback(() => {
     if (
@@ -5228,6 +5251,7 @@ export default function GameplayScreen({
       isTransitioning ||
       isLevelTransitionActive ||
       isPauseMenuOpen ||
+      isDiagnosticsOpen ||
       hasWon ||
       isGameOver
   );
@@ -5777,7 +5801,14 @@ export default function GameplayScreen({
             onLayout={handleSandboxHudLayout}
             style={[
               styles.sandboxHudCluster,
-              { top: sandboxHudTopOffset, left: leftInset },
+              {
+                top: sandboxHudTopOffset,
+                left: leftInset,
+                maxWidth:
+                  windowWidth > 0
+                    ? Math.min(420, Math.max(200, windowWidth - leftInset - rightInset))
+                    : 420,
+              },
             ]}
             testID="gameplay-sandbox-hud"
           >

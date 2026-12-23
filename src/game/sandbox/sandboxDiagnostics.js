@@ -1136,7 +1136,7 @@ export function generateLiveVerificationReport(
     const catId = catMeta.id;
     const catItems = categories[catId]?.items || {};
     for (const [itemId, itemCfg] of Object.entries(catItems)) {
-      if (!itemCfg?.enabled) continue;
+      if (!itemCfg?.enabled || itemCfg?.quantity === 0) continue;
       const manuals = Array.isArray(itemCfg.manualPlacements)
         ? itemCfg.manualPlacements
         : [];
@@ -1185,13 +1185,15 @@ export function generateLiveVerificationReport(
             ? matchedLive.spawnGridCoord || matchedLive.gridCoord
             : null,
           matchedEntityId: matchedLive?.id || null,
-          status: matchedLive
-            ? coordMatches
-              ? 'MATCHED'
-              : 'OFFSET'
-            : failureMatch
-              ? 'FAILED'
-              : 'MISSING',
+          status: !ctx.hasSession
+            ? 'UNAVAILABLE'
+            : matchedLive
+              ? coordMatches
+                ? 'MATCHED'
+                : 'OFFSET'
+              : failureMatch
+                ? 'FAILED'
+                : 'MISSING',
           reason: failureMatch?.reason || null,
         });
       }
@@ -1202,10 +1204,17 @@ export function generateLiveVerificationReport(
   // 3. Seven Live Verification Rules (Web Parity)
   // -------------------------------------------------------------------------
   const rules = [];
+  const managersAvailability = liveData.availability.managers;
+  const availableManagerCount =
+    Object.values(managersAvailability).filter(Boolean).length;
+  const hasRuntimeEntitiesSource = Boolean(
+    ctx.hasSession && availableManagerCount > 0
+  );
 
   // Rule 1: Bounds check
   const outOfBounds = [];
-  if (Number.isInteger(rows) && Number.isInteger(cols)) {
+  const hasValidDims = Number.isInteger(rows) && Number.isInteger(cols);
+  if (hasValidDims && hasRuntimeEntitiesSource) {
     for (let i = 0; i < liveEntities.length; i += 1) {
       const e = liveEntities[i];
       if (!e.gridCoord) continue;
@@ -1223,23 +1232,26 @@ export function generateLiveVerificationReport(
     id: 'bounds_check',
     title: 'Maze Grid Bounds Compliance',
     status:
-      !Number.isInteger(rows) || !Number.isInteger(cols)
+      !hasValidDims || !hasRuntimeEntitiesSource
         ? 'UNAVAILABLE'
         : outOfBounds.length === 0
           ? 'PASS'
           : 'FAIL',
-    detail:
-      !Number.isInteger(rows) || !Number.isInteger(cols)
-        ? 'Maze grid dimensions unavailable.'
+    detail: !hasValidDims
+      ? 'Maze grid dimensions unavailable.'
+      : !hasRuntimeEntitiesSource
+        ? 'Active 3D scene session or entity managers unavailable.'
         : outOfBounds.length === 0
           ? `All ${liveEntities.length} live entities reside within ${rows}x${cols} grid bounds.`
           : `${outOfBounds.length} live entity(s) outside ${rows}x${cols} bounds.`,
-    violations: outOfBounds.slice(0, 8).map((e) => `${e.label} (${e.gridCoord?.row},${e.gridCoord?.col})`),
+    violations: outOfBounds
+      .slice(0, 8)
+      .map((e) => `${e.label} (${e.gridCoord?.row},${e.gridCoord?.col})`),
   });
 
   // Rule 2: Path walkability
   const nonWalkable = [];
-  if (grid) {
+  if (grid && hasRuntimeEntitiesSource) {
     for (let i = 0; i < liveEntities.length; i += 1) {
       const e = liveEntities[i];
       if (!e.gridCoord) continue;
@@ -1253,22 +1265,36 @@ export function generateLiveVerificationReport(
   rules.push({
     id: 'path_walkability',
     title: 'Walkable Cell Placement Compliance',
-    status: !grid
-      ? 'UNAVAILABLE'
-      : nonWalkable.length === 0
-        ? 'PASS'
-        : 'FAIL',
+    status:
+      !grid || !hasRuntimeEntitiesSource
+        ? 'UNAVAILABLE'
+        : nonWalkable.length === 0
+          ? 'PASS'
+          : 'FAIL',
     detail: !grid
       ? 'Maze grid data unavailable.'
-      : nonWalkable.length === 0
-        ? 'All gameplay entities occupy valid walkable corridor cells.'
-        : `${nonWalkable.length} gameplay entity(s) found on non-walkable cells.`,
-    violations: nonWalkable.slice(0, 8).map((e) => `${e.label} (${e.gridCoord?.row},${e.gridCoord?.col})`),
+      : !hasRuntimeEntitiesSource
+        ? 'Active 3D scene session or entity managers unavailable.'
+        : nonWalkable.length === 0
+          ? 'All gameplay entities occupy valid walkable corridor cells.'
+          : `${nonWalkable.length} gameplay entity(s) found on non-walkable cells.`,
+    violations: nonWalkable
+      .slice(0, 8)
+      .map((e) => `${e.label} (${e.gridCoord?.row},${e.gridCoord?.col})`),
   });
 
   // Rule 3: Player start clearance
+  const hasHostileManagers = Boolean(
+    ctx.hasSession &&
+      (managersAvailability.hazards || managersAvailability.enemies)
+  );
   const startCollisions = [];
-  if (startCell && Number.isInteger(startCell.row) && Number.isInteger(startCell.col)) {
+  if (
+    startCell &&
+    Number.isInteger(startCell.row) &&
+    Number.isInteger(startCell.col) &&
+    hasHostileManagers
+  ) {
     for (let i = 0; i < liveEntities.length; i += 1) {
       const e = liveEntities[i];
       const checkCoord = e.spawnGridCoord || e.gridCoord;
@@ -1286,16 +1312,19 @@ export function generateLiveVerificationReport(
   rules.push({
     id: 'player_start_clearance',
     title: 'Player Start Cell Clearance',
-    status: !startCell
-      ? 'UNAVAILABLE'
-      : startCollisions.length === 0
-        ? 'PASS'
-        : 'FAIL',
+    status:
+      !startCell || !hasHostileManagers
+        ? 'UNAVAILABLE'
+        : startCollisions.length === 0
+          ? 'PASS'
+          : 'FAIL',
     detail: !startCell
       ? 'Player start cell unavailable.'
-      : startCollisions.length === 0
-        ? `Start cell (${startCell.row}, ${startCell.col}) is clear of hazards and enemies.`
-        : `${startCollisions.length} hostile entity(s) spawned on start cell (${startCell.row}, ${startCell.col}).`,
+      : !hasHostileManagers
+        ? 'Active hazard and enemy runtime managers unavailable.'
+        : startCollisions.length === 0
+          ? `Start cell (${startCell.row}, ${startCell.col}) is clear of hazards and enemies.`
+          : `${startCollisions.length} hostile entity(s) spawned on start cell (${startCell.row}, ${startCell.col}).`,
     violations: startCollisions.map((e) => `${e.label} (${e.id})`),
   });
 
@@ -1303,11 +1332,12 @@ export function generateLiveVerificationReport(
   const bfsDistances = maze ? computeBfsDistancesFromStart(maze) : null;
   const safetyZones = maze ? getEnemySafetyZonesForMaze(maze) : null;
   const minSafeDist = safetyZones?.minStartDistance ?? 4;
+  const hasEnemyManager = Boolean(ctx.hasSession && managersAvailability.enemies);
   const enemyDistanceViolations = [];
   const liveEnemies = liveEntities.filter(
     (e) => e.categoryId === SANDBOX_CATEGORY_IDS.ENEMIES
   );
-  if (bfsDistances && liveEnemies.length > 0) {
+  if (bfsDistances && hasEnemyManager && liveEnemies.length > 0) {
     for (let i = 0; i < liveEnemies.length; i += 1) {
       const e = liveEnemies[i];
       if (e.isManual) continue;
@@ -1326,18 +1356,21 @@ export function generateLiveVerificationReport(
   rules.push({
     id: 'enemy_min_distance',
     title: 'Enemy Minimum Safe Distance',
-    status: !bfsDistances
-      ? 'UNAVAILABLE'
-      : enemyDistanceViolations.length === 0
-        ? 'PASS'
-        : 'WARNING',
+    status:
+      !bfsDistances || !hasEnemyManager
+        ? 'UNAVAILABLE'
+        : enemyDistanceViolations.length === 0
+          ? 'PASS'
+          : 'WARNING',
     detail: !bfsDistances
       ? 'Start BFS distance field unavailable.'
-      : liveEnemies.length === 0
-        ? 'No active enemies spawned in current session.'
-        : enemyDistanceViolations.length === 0
-          ? `All automatic enemies meet the >=${minSafeDist}-cell BFS start clearance.`
-          : `${enemyDistanceViolations.length} automatic enemy(s) within ${minSafeDist} BFS cells of start.`,
+      : !hasEnemyManager
+        ? 'Active enemy runtime manager unavailable.'
+        : liveEnemies.length === 0
+          ? 'No active enemies spawned in current session.'
+          : enemyDistanceViolations.length === 0
+            ? `All automatic enemies meet the >=${minSafeDist}-cell BFS start clearance.`
+            : `${enemyDistanceViolations.length} automatic enemy(s) within ${minSafeDist} BFS cells of start.`,
     violations: enemyDistanceViolations.map(
       (v) => `${v.label} at (${v.coord.row},${v.coord.col}) dist=${v.dist}`
     ),
@@ -1348,33 +1381,44 @@ export function generateLiveVerificationReport(
   rules.push({
     id: 'manual_coordinate_fidelity',
     title: 'Manual Placement Coordinate Fidelity',
-    status:
-      manualChecks.length === 0
+    status: !sandboxConfig
+      ? 'UNAVAILABLE'
+      : manualChecks.length === 0
         ? 'PASS'
-        : failedManuals.length === 0
-          ? 'PASS'
-          : 'FAIL',
-    detail:
-      manualChecks.length === 0
+        : !ctx.hasSession
+          ? 'UNAVAILABLE'
+          : failedManuals.length === 0
+            ? 'PASS'
+            : 'FAIL',
+    detail: !sandboxConfig
+      ? 'Sandbox configuration unavailable.'
+      : manualChecks.length === 0
         ? 'No manual coordinate placements configured.'
-        : failedManuals.length === 0
-          ? `All ${manualChecks.length} manual placement(s) matched exact grid coordinates.`
-          : `${failedManuals.length} of ${manualChecks.length} manual placement(s) did not match expected coordinates.`,
-    violations: failedManuals
-      .slice(0, 8)
-      .map(
-        (m) =>
-          `${m.label} (${m.requestedRow},${m.requestedCol}): ${m.status}${m.reason ? ` - ${m.reason}` : ''}`
-      ),
+        : !ctx.hasSession
+          ? 'Active 3D scene session unavailable to verify manual coordinates.'
+          : failedManuals.length === 0
+            ? `All ${manualChecks.length} manual placement(s) matched exact grid coordinates.`
+            : `${failedManuals.length} of ${manualChecks.length} manual placement(s) did not match expected coordinates.`,
+    violations:
+      ctx.hasSession
+        ? failedManuals
+            .slice(0, 8)
+            .map(
+              (m) =>
+                `${m.label} (${m.requestedRow},${m.requestedCol}): ${m.status}${m.reason ? ` - ${m.reason}` : ''}`
+            )
+        : [],
   });
 
   // Rule 6: Automatic quantity & disabled exclusions
   const disabledLeaks = [];
-  for (let i = 0; i < liveEntities.length; i += 1) {
-    const e = liveEntities[i];
-    const cfgItem = categories[e.categoryId]?.items?.[e.entityType];
-    if (cfgItem && cfgItem.enabled === false) {
-      disabledLeaks.push(e);
+  if (sandboxConfig && hasRuntimeEntitiesSource) {
+    for (let i = 0; i < liveEntities.length; i += 1) {
+      const e = liveEntities[i];
+      const cfgItem = categories[e.categoryId]?.items?.[e.entityType];
+      if (cfgItem && (cfgItem.enabled === false || cfgItem.quantity === 0)) {
+        disabledLeaks.push(e);
+      }
     }
   }
   const totalFailedGen =
@@ -1382,28 +1426,29 @@ export function generateLiveVerificationReport(
   rules.push({
     id: 'automatic_quantity_and_exclusions',
     title: 'Requested Quantities & Disabled Exclusions',
-    status: !sandboxConfig
-      ? 'UNAVAILABLE'
-      : disabledLeaks.length > 0
-        ? 'FAIL'
-        : totalFailedGen > 0
-          ? 'WARNING'
-          : 'PASS',
+    status:
+      !sandboxConfig || !hasRuntimeEntitiesSource
+        ? 'UNAVAILABLE'
+        : disabledLeaks.length > 0
+          ? 'FAIL'
+          : totalFailedGen > 0
+            ? 'WARNING'
+            : 'PASS',
     detail: !sandboxConfig
       ? 'Sandbox configuration unavailable.'
-      : disabledLeaks.length > 0
-        ? `${disabledLeaks.length} disabled entity type(s) found active in scene.`
-        : totalFailedGen > 0
-          ? `Zero disabled leaks; ${totalFailedGen} requested placement(s) could not be satisfied by maze constraints.`
-          : 'All disabled types excluded and all requested placements satisfied.',
+      : !hasRuntimeEntitiesSource
+        ? 'Active 3D scene session or entity managers unavailable.'
+        : disabledLeaks.length > 0
+          ? `${disabledLeaks.length} disabled or zero-quantity entity(s) found active in scene.`
+          : totalFailedGen > 0
+            ? `Zero disabled leaks; ${totalFailedGen} requested placement(s) could not be satisfied by maze constraints.`
+            : 'All disabled types excluded and all requested placements satisfied.',
     violations: disabledLeaks
       .slice(0, 8)
       .map((e) => `${e.label} (${e.categoryId}:${e.entityType})`),
   });
 
   // Rule 7: Engine registration alignment
-  const managersAvailability = liveData.availability.managers;
-  const availableManagerCount = Object.values(managersAvailability).filter(Boolean).length;
   const managerMismatchIssues = [];
   if (maze && ctx.hasSession) {
     if (Array.isArray(maze.hazards) && managersAvailability.hazards) {
@@ -1430,7 +1475,30 @@ export function generateLiveVerificationReport(
         );
       }
     }
+    if (managersAvailability.collectibles) {
+      let expectedCollectiblesCount = Array.isArray(maze.keycards)
+        ? maze.keycards.length
+        : 0;
+      if (maze.collectibles && typeof maze.collectibles === 'object') {
+        for (const list of Object.values(maze.collectibles)) {
+          if (Array.isArray(list)) {
+            expectedCollectiblesCount += list.length;
+          }
+        }
+      }
+      const liveCollectiblesCount = liveData.countsByCategory.collectibles;
+      // Picked-up items are removed from CollectibleManager, so live count may
+      // be <= expected during play, but never > expected.
+      if (liveCollectiblesCount > expectedCollectiblesCount) {
+        managerMismatchIssues.push(
+          `Collectibles: maze=${expectedCollectiblesCount}, live=${liveCollectiblesCount}`
+        );
+      }
+    }
   }
+  const missingManagers = Object.entries(managersAvailability)
+    .filter(([, present]) => !present)
+    .map(([name]) => name);
   rules.push({
     id: 'engine_registration',
     title: 'Runtime Engine Registration Alignment',
@@ -1438,7 +1506,7 @@ export function generateLiveVerificationReport(
       ? 'UNAVAILABLE'
       : availableManagerCount === 0
         ? 'UNAVAILABLE'
-        : managerMismatchIssues.length > 0
+        : managerMismatchIssues.length > 0 || availableManagerCount < 4
           ? 'WARNING'
           : 'PASS',
     detail: !ctx.hasSession
@@ -1447,8 +1515,15 @@ export function generateLiveVerificationReport(
         ? 'No runtime entity managers are currently initialized.'
         : managerMismatchIssues.length > 0
           ? `Manager count variance detected (${managerMismatchIssues.join('; ')}).`
-          : `${availableManagerCount}/4 runtime managers connected and aligned with maze data.`,
-    violations: managerMismatchIssues,
+          : availableManagerCount < 4
+            ? `${availableManagerCount}/4 runtime managers connected (unavailable: ${missingManagers.join(', ')}).`
+            : `${availableManagerCount}/4 runtime managers connected and aligned with maze data.`,
+    violations:
+      managerMismatchIssues.length > 0
+        ? managerMismatchIssues
+        : availableManagerCount > 0 && availableManagerCount < 4
+          ? missingManagers.map((m) => `Manager unavailable: ${m}`)
+          : [],
   });
 
   // -------------------------------------------------------------------------

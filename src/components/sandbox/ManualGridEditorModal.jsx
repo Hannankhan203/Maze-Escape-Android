@@ -207,14 +207,17 @@ export default function ManualGridEditorModal({
   const isWideLayout = stableWidth >= 680;
   const isCompactHeight = stableHeight > 0 && stableHeight < 460;
 
-  const [draftConfig, setDraftConfig] = useState(() =>
-    normalizeSandboxConfig(sandboxConfig).config
-  );
-  const [undoStack, setUndoStack] = useState([]);
-  const [redoStack, setRedoStack] = useState([]);
-  const [previewFallbackSeed, setPreviewFallbackSeed] = useState(
-    DEFAULT_SANDBOX_PREVIEW_SEED
-  );
+  const [historyState, setHistoryState] = useState(() => {
+    const initial = normalizeSandboxConfig(sandboxConfig).config;
+    const initialSeed =
+      Number.isInteger(initial.seed) && initial.seed > 0
+        ? initial.seed
+        : DEFAULT_SANDBOX_PREVIEW_SEED;
+    return {
+      entries: [{ config: initial, previewSeed: initialSeed }],
+      index: 0,
+    };
+  });
   const [selectedCategory, setSelectedCategory] = useState(
     SANDBOX_CATEGORY_IDS.HAZARDS
   );
@@ -231,17 +234,27 @@ export default function ManualGridEditorModal({
   useEffect(() => {
     if (!visible) return;
     const initial = normalizeSandboxConfig(sandboxConfig).config;
-    setDraftConfig(initial);
-    setUndoStack([]);
-    setRedoStack([]);
-    setFocusedCell(null);
-    setFeedback(null);
-    setPreviewFallbackSeed(
+    const initialSeed =
       Number.isInteger(initial.seed) && initial.seed > 0
         ? initial.seed
-        : DEFAULT_SANDBOX_PREVIEW_SEED
-    );
+        : DEFAULT_SANDBOX_PREVIEW_SEED;
+    setHistoryState({
+      entries: [{ config: initial, previewSeed: initialSeed }],
+      index: 0,
+    });
+    setFocusedCell(null);
+    setFeedback(null);
   }, [visible, sandboxConfig]);
+
+  const currentHistoryEntry =
+    historyState.entries[historyState.index] || historyState.entries[0];
+  const draftConfig = currentHistoryEntry.config;
+  const previewFallbackSeed = currentHistoryEntry.previewSeed;
+  const undoCount = historyState.index;
+  const redoCount = Math.max(
+    0,
+    historyState.entries.length - 1 - historyState.index
+  );
 
   const effectivePreviewSeed = useMemo(
     () => resolveEffectiveSandboxSeed(draftConfig, previewFallbackSeed),
@@ -311,8 +324,24 @@ export default function ManualGridEditorModal({
     [draftConfig]
   );
 
+  const activeManualCount = useMemo(
+    () => getActiveManualPlacementCount(configValidation.config),
+    [configValidation.config]
+  );
+
   const topologyValidation = useMemo(() => {
     if (!previewMaze) {
+      if (activeManualCount > 0) {
+        return {
+          valid: false,
+          invalidPlacements: [],
+          invalidKeys: new Set(),
+          invalidCellKeys: new Set(),
+          errors: [
+            'Unable to generate preview maze to validate manual placements.',
+          ],
+        };
+      }
       return {
         valid: true,
         invalidPlacements: [],
@@ -325,12 +354,7 @@ export default function ManualGridEditorModal({
       previewMaze,
       configValidation.config
     );
-  }, [previewMaze, configValidation.config]);
-
-  const activeManualCount = useMemo(
-    () => getActiveManualPlacementCount(configValidation.config),
-    [configValidation.config]
-  );
+  }, [previewMaze, configValidation.config, activeManualCount]);
 
   const combinedErrors = useMemo(
     () =>
@@ -418,16 +442,37 @@ export default function ManualGridEditorModal({
     enemySafetyZones,
   ]);
 
-  const pushDraftUpdate = useCallback((nextConfig, feedbackEntry = null) => {
-    setDraftConfig((prev) => {
-      setUndoStack((stack) => [...stack.slice(-(MAX_UNDO_HISTORY - 1)), prev]);
-      setRedoStack([]);
-      return nextConfig;
-    });
-    if (feedbackEntry) {
-      setFeedback(feedbackEntry);
-    }
-  }, []);
+  const pushDraftUpdate = useCallback(
+    (nextConfig, feedbackEntry = null, nextPreviewSeed = undefined) => {
+      setHistoryState((prev) => {
+        const baseEntries = prev.entries.slice(0, prev.index + 1);
+        const currentEntry = baseEntries[baseEntries.length - 1];
+        const resolvedSeed =
+          Number.isInteger(nextPreviewSeed) && nextPreviewSeed > 0
+            ? nextPreviewSeed
+            : Number.isInteger(nextConfig?.seed) && nextConfig.seed > 0
+              ? nextConfig.seed
+              : currentEntry.previewSeed;
+        const appended = [
+          ...baseEntries,
+          { config: nextConfig, previewSeed: resolvedSeed },
+        ];
+        const maxEntries = MAX_UNDO_HISTORY + 1;
+        const trimmed =
+          appended.length > maxEntries
+            ? appended.slice(appended.length - maxEntries)
+            : appended;
+        return {
+          entries: trimmed,
+          index: trimmed.length - 1,
+        };
+      });
+      if (feedbackEntry) {
+        setFeedback(feedbackEntry);
+      }
+    },
+    []
+  );
 
   const handleSelectCategory = useCallback((categoryId) => {
     setSelectedCategory(categoryId);
@@ -436,61 +481,98 @@ export default function ManualGridEditorModal({
   }, []);
 
   const handleUndo = useCallback(() => {
-    setUndoStack((stack) => {
-      if (stack.length === 0) return stack;
-      const previous = stack[stack.length - 1];
-      setDraftConfig((current) => {
-        setRedoStack((rStack) => [
-          ...rStack.slice(-(MAX_UNDO_HISTORY - 1)),
-          current,
-        ]);
-        return previous;
-      });
-      setFeedback({ type: 'info', text: 'Undid last manual grid change.' });
-      return stack.slice(0, -1);
+    if (undoCount <= 0) return;
+    setHistoryState((prev) => {
+      if (prev.index <= 0) return prev;
+      return {
+        ...prev,
+        index: prev.index - 1,
+      };
     });
-  }, []);
+    setFeedback({ type: 'info', text: 'Undid last manual grid change.' });
+  }, [undoCount]);
 
   const handleRedo = useCallback(() => {
-    setRedoStack((stack) => {
-      if (stack.length === 0) return stack;
-      const next = stack[stack.length - 1];
-      setDraftConfig((current) => {
-        setUndoStack((uStack) => [
-          ...uStack.slice(-(MAX_UNDO_HISTORY - 1)),
-          current,
-        ]);
-        return next;
-      });
-      setFeedback({ type: 'info', text: 'Redid manual grid change.' });
-      return stack.slice(0, -1);
+    if (redoCount <= 0) return;
+    setHistoryState((prev) => {
+      if (prev.index >= prev.entries.length - 1) return prev;
+      return {
+        ...prev,
+        index: prev.index + 1,
+      };
     });
-  }, []);
+    setFeedback({ type: 'info', text: 'Redid manual grid change.' });
+  }, [redoCount]);
 
   const handleNewPreviewSeed = useCallback(() => {
     const freshSeed = generateFreshSandboxBaseSeed(effectivePreviewSeed);
-    setPreviewFallbackSeed(freshSeed);
-    if (isSeedLocked) {
-      const seeded = setSandboxSeed(draftConfig, freshSeed);
-      pushDraftUpdate(seeded.config, {
-        type: 'info',
-        text: `Switched locked seed to ${freshSeed} and revalidated manual placements.`,
-      });
-    } else {
-      setFeedback({
-        type: 'info',
-        text: `Generated new preview maze (Seed ${freshSeed}).`,
-      });
+    const nextConfig = isSeedLocked
+      ? setSandboxSeed(draftConfig, freshSeed).config
+      : draftConfig;
+
+    let conflictCount = 0;
+    if (activeManualCount > 0) {
+      try {
+        const nextPreviewMaze = generateSandboxPreviewMaze(nextConfig, freshSeed);
+        const check = validateAllManualPlacementsAgainstTopology(
+          nextPreviewMaze,
+          nextConfig
+        );
+        conflictCount = check.invalidPlacements?.length || 0;
+      } catch (_err) {
+        conflictCount = 0;
+      }
     }
-  }, [effectivePreviewSeed, isSeedLocked, draftConfig, pushDraftUpdate]);
+
+    if (conflictCount > 0) {
+      pushDraftUpdate(
+        nextConfig,
+        {
+          type: 'warning',
+          text: `Switched to Seed ${freshSeed}. ${conflictCount} existing manual placement${
+            conflictCount === 1 ? '' : 's'
+          } conflict with the new maze layout — remove or adjust highlighted cells before applying.`,
+        },
+        freshSeed
+      );
+    } else if (isSeedLocked) {
+      pushDraftUpdate(
+        nextConfig,
+        {
+          type: 'info',
+          text: `Switched locked seed to ${freshSeed} and revalidated manual placements.`,
+        },
+        freshSeed
+      );
+    } else {
+      pushDraftUpdate(
+        nextConfig,
+        {
+          type: 'info',
+          text: `Generated new preview maze (Seed ${freshSeed}).`,
+        },
+        freshSeed
+      );
+    }
+  }, [
+    activeManualCount,
+    draftConfig,
+    effectivePreviewSeed,
+    isSeedLocked,
+    pushDraftUpdate,
+  ]);
 
   const handleLockPreviewSeed = useCallback(() => {
     const seeded = setSandboxSeed(draftConfig, effectivePreviewSeed);
     if (seeded.valid) {
-      pushDraftUpdate(seeded.config, {
-        type: 'success',
-        text: `Locked Deterministic Seed to ${effectivePreviewSeed}.`,
-      });
+      pushDraftUpdate(
+        seeded.config,
+        {
+          type: 'success',
+          text: `Locked Deterministic Seed to ${effectivePreviewSeed}.`,
+        },
+        effectivePreviewSeed
+      );
     }
   }, [draftConfig, effectivePreviewSeed, pushDraftUpdate]);
 
@@ -856,33 +938,35 @@ export default function ManualGridEditorModal({
 
         <Pressable
           onPress={handleUndo}
-          disabled={undoStack.length === 0}
+          disabled={undoCount === 0}
           hitSlop={TOOLBAR_HIT_SLOP}
           accessibilityRole="button"
           accessibilityLabel="Undo manual placement change"
+          accessibilityState={{ disabled: undoCount === 0 }}
           testID="manual-editor-undo-btn"
           style={({ pressed }) => [
             styles.toolChip,
-            undoStack.length === 0 && styles.toolChipDisabled,
-            pressed && undoStack.length > 0 && styles.toolChipPressed,
+            undoCount === 0 && styles.toolChipDisabled,
+            pressed && undoCount > 0 && styles.toolChipPressed,
           ]}
         >
           <Text style={styles.toolChipText}>
-            {undoStack.length > 0 ? `Undo (${undoStack.length})` : 'Undo'}
+            {undoCount > 0 ? `Undo (${undoCount})` : 'Undo'}
           </Text>
         </Pressable>
 
         <Pressable
           onPress={handleRedo}
-          disabled={redoStack.length === 0}
+          disabled={redoCount === 0}
           hitSlop={TOOLBAR_HIT_SLOP}
           accessibilityRole="button"
           accessibilityLabel="Redo manual placement change"
+          accessibilityState={{ disabled: redoCount === 0 }}
           testID="manual-editor-redo-btn"
           style={({ pressed }) => [
             styles.toolChip,
-            redoStack.length === 0 && styles.toolChipDisabled,
-            pressed && redoStack.length > 0 && styles.toolChipPressed,
+            redoCount === 0 && styles.toolChipDisabled,
+            pressed && redoCount > 0 && styles.toolChipPressed,
           ]}
         >
           <Text style={styles.toolChipText}>Redo</Text>
@@ -968,9 +1052,12 @@ export default function ManualGridEditorModal({
             draftConfig.categories?.[selectedCategory]?.items?.[item.id];
           const eligible = isItemQuantityEligible(selectedCategory, item.id);
           const limits = getItemQuantityLimits(selectedCategory, item.id);
-          const placedCount = Array.isArray(entry?.manualPlacements)
-            ? entry.manualPlacements.length
-            : 0;
+          const isRuntimeEnabled =
+            Boolean(entry?.enabled) && entry?.quantity !== 0;
+          const placedCount =
+            isRuntimeEnabled && Array.isArray(entry?.manualPlacements)
+              ? entry.manualPlacements.length
+              : 0;
           const isSelected = selectedItemId === item.id;
           const modeLabel = getPlacementModeBadge(entry, eligible);
           const qtyLabel =
@@ -989,7 +1076,7 @@ export default function ManualGridEditorModal({
               }}
               accessibilityRole="button"
               accessibilityState={{ selected: isSelected, disabled: !eligible }}
-              accessibilityLabel={`${formatSandboxItemDisplayLabel(item)}, ${placedCount} placed`}
+              accessibilityLabel={`${formatSandboxItemDisplayLabel(item)}, ${placedCount} placed${!isRuntimeEnabled ? ', disabled' : ''}`}
               testID={`manual-editor-item-${item.id}`}
               style={({ pressed }) => [
                 styles.paletteItem,
@@ -1010,8 +1097,8 @@ export default function ManualGridEditorModal({
                 </Text>
                 <Text style={styles.paletteItemMeta} numberOfLines={1}>
                   {eligible
-                    ? `Qty: ${qtyLabel} · Placed: ${placedCount}/${limits.max}`
-                    : 'Architectural / Auto placement only'}
+                    ? `Qty: ${qtyLabel} · Placed: ${placedCount}/${limits.max}${!isRuntimeEnabled ? ' · Disabled' : ''}`
+                    : `Architectural / Auto placement only${!isRuntimeEnabled ? ' · Disabled' : ''}`}
                 </Text>
               </View>
               <View

@@ -318,13 +318,16 @@ export default function SandboxDiagnosticsModal({
         <View style={styles.headerActions}>
           <Pressable
             onPress={handleManualRefresh}
+            disabled={isBusy}
             hitSlop={6}
             accessibilityRole="button"
             accessibilityLabel="Refresh diagnostics snapshot"
+            accessibilityState={{ disabled: isBusy }}
             testID="sandbox-diagnostics-refresh-btn"
             style={({ pressed }) => [
               styles.headerIconBtn,
-              pressed ? styles.headerIconBtnPressed : null,
+              isBusy ? { opacity: 0.48 } : null,
+              pressed && !isBusy ? styles.headerIconBtnPressed : null,
             ]}
           >
             <Text style={styles.headerRefreshText}>REFRESH</Text>
@@ -737,6 +740,8 @@ export default function SandboxDiagnosticsModal({
         >
           <Pressable
             onPress={() => setComparisonCategory('all')}
+            accessibilityRole="button"
+            accessibilityState={{ selected: comparisonCategory === 'all' }}
             style={[
               styles.catChip,
               comparisonCategory === 'all' ? styles.catChipActive : null,
@@ -757,6 +762,8 @@ export default function SandboxDiagnosticsModal({
               <Pressable
                 key={cat.id}
                 onPress={() => setComparisonCategory(cat.id)}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
                 style={[styles.catChip, active ? styles.catChipActive : null]}
               >
                 <Text
@@ -1091,6 +1098,8 @@ export default function SandboxDiagnosticsModal({
         >
           <Pressable
             onPress={() => setInspectorCategory('all')}
+            accessibilityRole="button"
+            accessibilityState={{ selected: inspectorCategory === 'all' }}
             style={[
               styles.catChip,
               inspectorCategory === 'all' ? styles.catChipActive : null,
@@ -1112,6 +1121,8 @@ export default function SandboxDiagnosticsModal({
               <Pressable
                 key={cat.id}
                 onPress={() => setInspectorCategory(cat.id)}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
                 style={[styles.catChip, active ? styles.catChipActive : null]}
               >
                 <Text
@@ -1147,6 +1158,9 @@ export default function SandboxDiagnosticsModal({
                     <Pressable
                       key={entity.id}
                       onPress={() => setSelectedEntityId(entity.id)}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: isSelected }}
+                      accessibilityLabel={`Inspect ${entity.label}`}
                       style={[
                         styles.entityRow,
                         isSelected ? styles.entityRowSelected : null,
@@ -1208,6 +1222,9 @@ export default function SandboxDiagnosticsModal({
                   <Pressable
                     key={entity.id}
                     onPress={() => setSelectedEntityId(entity.id)}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: isSelected }}
+                    accessibilityLabel={`Inspect ${entity.label}`}
                     style={[
                       styles.entityRow,
                       isSelected ? styles.entityRowSelected : null,
