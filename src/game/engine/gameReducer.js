@@ -2672,8 +2672,9 @@ export function gameReducer(state, action) {
     }
 
     case 'TICK_ABILITIES': {
-      const deltaMs = action.deltaMs || 0;
-      if (deltaMs <= 0) return state;
+      if (state.hasWon || state.isGameOver) return state;
+      const deltaMs = Number(action.deltaMs);
+      if (!Number.isFinite(deltaMs) || deltaMs <= 0) return state;
 
       const prevEcho = state.activeEffects.echoRevealRemainingMs || 0;
       const prevVeil = state.activeEffects.phantomVeilRemainingMs || 0;
@@ -2897,10 +2898,10 @@ export function gameReducer(state, action) {
     }
 
     case 'SET_HEALTH': {
-      const nextHealth = Math.max(
-        0,
-        Math.min(state.maxHealth, Number(action.health) || 0)
-      );
+      if (state.hasWon) return state;
+      const rawHealth = Number(action.health);
+      if (!Number.isFinite(rawHealth)) return state;
+      const nextHealth = Math.max(0, Math.min(state.maxHealth, rawHealth));
       const isGameOver = nextHealth <= 0;
       return {
         ...state,
@@ -2913,6 +2914,7 @@ export function gameReducer(state, action) {
     }
 
     case 'RESET_HEALTH': {
+      if (state.hasWon) return state;
       return {
         ...state,
         health: state.maxHealth,
