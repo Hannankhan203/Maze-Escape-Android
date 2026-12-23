@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
   BackHandler,
@@ -12,7 +12,9 @@ import {
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
+  ELEVATOR_PROGRESS_STOPS,
   ELEVATOR_TRANSITION_PHASES,
+  resolveElevatorOverlayPhasePlan,
   resolveElevatorTransitionTimings,
 } from '../../game/engine/elevatorLevelTransition';
 import {
@@ -101,7 +103,13 @@ export default function ElevatorTransitionOverlay({
 
   const [cabinVibeX] = useState(() => new Animated.Value(0));
   const [cabinVibeY] = useState(() => new Animated.Value(0));
+  const [doorProgressAnim] = useState(() => new Animated.Value(0));
+  const [progressAnim] = useState(
+    () => new Animated.Value(ELEVATOR_PROGRESS_STOPS.INITIAL)
+  );
   const [revealedTransitionId, setRevealedTransitionId] = useState(null);
+  const activePhaseAnimRef = useRef(null);
+  const lastAnimKeyRef = useRef({ transitionId: 0, phase: ELEVATOR_TRANSITION_PHASES.IDLE });
 
   const isActive = Boolean(
     transitionState?.active &&
@@ -204,16 +212,137 @@ export default function ElevatorTransitionOverlay({
   }, [cabinVibeX, cabinVibeY, isActive, isTraveling, reducedMotion]);
 
   const effectiveTransitionConfig = transitionConfig || timingsProp;
+  const configCloseMs = effectiveTransitionConfig?.doorsCloseDurationMs;
+  const configTravelMs = effectiveTransitionConfig?.travelMinDurationMs;
+  const configOpenMs = effectiveTransitionConfig?.doorsOpenDurationMs;
+  const configMaxTravelMs = effectiveTransitionConfig?.maxTravelTimeoutMs;
+  const configReducedCloseMs = effectiveTransitionConfig?.reducedMotionCloseMs;
+  const configReducedTravelMs = effectiveTransitionConfig?.reducedMotionTravelMs;
+  const configReducedOpenMs = effectiveTransitionConfig?.reducedMotionOpenMs;
+
+  // Memoize by primitive durations so unstable object literals cannot restart in-flight animations.
+  const resolvedTimings = useMemo(
+    () =>
+      resolveElevatorTransitionTimings(
+        {
+          doorsCloseDurationMs: configCloseMs,
+          travelMinDurationMs: configTravelMs,
+          doorsOpenDurationMs: configOpenMs,
+          maxTravelTimeoutMs: configMaxTravelMs,
+          reducedMotionCloseMs: configReducedCloseMs,
+          reducedMotionTravelMs: configReducedTravelMs,
+          reducedMotionOpenMs: configReducedOpenMs,
+        },
+        Boolean(reducedMotion)
+      ),
+    [
+      configCloseMs,
+      configMaxTravelMs,
+      configOpenMs,
+      configReducedCloseMs,
+      configReducedOpenMs,
+      configReducedTravelMs,
+      configTravelMs,
+      reducedMotion,
+    ]
+  );
+
+  // Drive smooth native-driver door slide and travel progress bar without per-frame React re-renders.
+  useEffect(() => {
+    if (activePhaseAnimRef.current) {
+      activePhaseAnimRef.current.stop();
+      activePhaseAnimRef.current = null;
+    }
+
+    if (!isActive || !transitionId) {
+      lastAnimKeyRef.current = {
+        transitionId: 0,
+        phase: ELEVATOR_TRANSITION_PHASES.IDLE,
+      };
+      doorProgressAnim.setValue(0);
+      progressAnim.setValue(ELEVATOR_PROGRESS_STOPS.INITIAL);
+      return undefined;
+    }
+
+    const plan = resolveElevatorOverlayPhasePlan(phase, resolvedTimings);
+    if (!plan) {
+      return undefined;
+    }
+
+    const prevKey = lastAnimKeyRef.current;
+    const isNewPhaseOrTransition =
+      prevKey.transitionId !== transitionId || prevKey.phase !== phase;
+    lastAnimKeyRef.current = { transitionId, phase };
+
+    if (isNewPhaseOrTransition) {
+      doorProgressAnim.setValue(plan.doorFrom);
+      if (plan.progressFrom !== null) {
+        progressAnim.setValue(plan.progressFrom);
+      }
+    }
+
+    const doorEasing = plan.useDoorEasing
+      ? Easing.inOut(Easing.cubic)
+      : Easing.linear;
+    const progressEasing = plan.useDoorEasing
+      ? Easing.inOut(Easing.cubic)
+      : Easing.out(Easing.quad);
+
+    const animations = [];
+    if (plan.doorDurationMs > 0 && plan.doorFrom !== plan.doorTo) {
+      animations.push(
+        Animated.timing(doorProgressAnim, {
+          toValue: plan.doorTo,
+          duration: plan.doorDurationMs,
+          easing: doorEasing,
+          useNativeDriver: true,
+        })
+      );
+    }
+    if (plan.progressDurationMs > 0) {
+      animations.push(
+        Animated.timing(progressAnim, {
+          toValue: plan.progressTo,
+          duration: plan.progressDurationMs,
+          easing: progressEasing,
+          useNativeDriver: true,
+        })
+      );
+    }
+
+    if (animations.length === 0) {
+      return undefined;
+    }
+
+    const composite =
+      animations.length === 1 ? animations[0] : Animated.parallel(animations);
+    activePhaseAnimRef.current = composite;
+    composite.start(() => {
+      if (activePhaseAnimRef.current === composite) {
+        activePhaseAnimRef.current = null;
+      }
+    });
+
+    return () => {
+      composite.stop();
+      if (activePhaseAnimRef.current === composite) {
+        activePhaseAnimRef.current = null;
+      }
+    };
+  }, [
+    doorProgressAnim,
+    isActive,
+    phase,
+    progressAnim,
+    resolvedTimings,
+    transitionId,
+  ]);
 
   // Schedule destination level indicator flip at 45% through travel phase
   useEffect(() => {
     if (!isActive || !isTraveling || !transitionId) {
       return undefined;
     }
-    const resolvedTimings = resolveElevatorTransitionTimings(
-      effectiveTransitionConfig,
-      Boolean(reducedMotion)
-    );
     const delayMs = Math.max(
       16,
       Math.round(resolvedTimings.travelMinDurationMs * 0.45)
@@ -223,14 +352,9 @@ export default function ElevatorTransitionOverlay({
     }, delayMs);
     return () => {
       clearTimeout(timer);
+      setRevealedTransitionId((prev) => (prev === transitionId ? null : prev));
     };
-  }, [
-    effectiveTransitionConfig,
-    isActive,
-    isTraveling,
-    reducedMotion,
-    transitionId,
-  ]);
+  }, [isActive, isTraveling, resolvedTimings, transitionId]);
 
   const layoutMetrics = useMemo(() => {
     const safeTop = insets?.top || 0;
@@ -272,40 +396,82 @@ export default function ElevatorTransitionOverlay({
     };
   }, [width, height, insets.top, insets.bottom, insets.left, insets.right]);
 
+  const leftTranslateX = useMemo(
+    () =>
+      doorProgressAnim.interpolate({
+        inputRange: [0, 1],
+        outputRange: [-layoutMetrics.halfWidth, 0],
+        extrapolate: 'clamp',
+      }),
+    [doorProgressAnim, layoutMetrics.halfWidth]
+  );
+
+  const rightTranslateX = useMemo(
+    () =>
+      doorProgressAnim.interpolate({
+        inputRange: [0, 1],
+        outputRange: [layoutMetrics.halfWidth, 0],
+        extrapolate: 'clamp',
+      }),
+    [doorProgressAnim, layoutMetrics.halfWidth]
+  );
+
+  const seamOpacity = useMemo(
+    () =>
+      doorProgressAnim.interpolate({
+        inputRange: [0, 0.88, 1],
+        outputRange: [0, 0, 1],
+        extrapolate: 'clamp',
+      }),
+    [doorProgressAnim]
+  );
+
+  const closingPanelOpacity = useMemo(
+    () =>
+      doorProgressAnim.interpolate({
+        inputRange: [0, 0.55, 1],
+        outputRange: [0, 0, 1],
+        extrapolate: 'clamp',
+      }),
+    [doorProgressAnim]
+  );
+
+  const openingPanelOpacity = useMemo(
+    () =>
+      doorProgressAnim.interpolate({
+        inputRange: [0, 0.35, 1],
+        outputRange: [0, 0, 1],
+        extrapolate: 'clamp',
+      }),
+    [doorProgressAnim]
+  );
+
+  const progressTranslateX = useMemo(
+    () =>
+      progressAnim.interpolate({
+        inputRange: [0, 1],
+        outputRange: [-layoutMetrics.progressBarWidth / 2, 0],
+        extrapolate: 'clamp',
+      }),
+    [layoutMetrics.progressBarWidth, progressAnim]
+  );
+
   if (!isActive) {
     return null;
   }
 
   const fromLevel = transitionState.fromLevel ?? 1;
   const toLevel = transitionState.toLevel ?? fromLevel + 1;
-  const clampedDoor = Math.max(
-    0,
-    Math.min(1, Number(transitionState.doorProgress) || 0)
-  );
   const clampedTravel = Math.max(
     0,
     Math.min(1, Number(transitionState.travelProgress) || 0)
   );
-  const easedDoor = isTraveling ? 1 : clampedDoor;
 
-  // easedDoor = 0 => doors retracted off screen edges (±halfWidth); easedDoor = 1 => sealed at center seam
-  const slideOffsetPx = (1 - easedDoor) * layoutMetrics.halfWidth;
-  const leftTranslateX = -slideOffsetPx;
-  const rightTranslateX = slideOffsetPx;
-
-  const seamOpacity =
-    easedDoor > 0.88 ? Math.min(1, (easedDoor - 0.88) / 0.12) : 0;
   const panelOpacity = isTraveling
     ? 1
     : isClosing
-      ? Math.max(0, (easedDoor - 0.55) / 0.45)
-      : Math.max(0, (easedDoor - 0.35) / 0.65);
-
-  const progressFillScale = isOpening
-    ? 1
-    : isTraveling
-      ? Math.max(0.18, clampedTravel)
-      : Math.max(0.06, easedDoor * 0.25);
+      ? closingPanelOpacity
+      : openingPanelOpacity;
 
   const showDestinationFloor =
     isOpening ||
@@ -338,7 +504,7 @@ export default function ElevatorTransitionOverlay({
       testID="elevator-level-transition"
     >
       {/* Left Steel Bi-Parting Door */}
-      <View
+      <Animated.View
         pointerEvents="none"
         style={[
           styles.doorLeaf,
@@ -361,10 +527,10 @@ export default function ElevatorTransitionOverlay({
         ) : null}
         <HazardStripeBar />
         <View style={[styles.doorEdge, styles.doorEdgeLeft]} />
-      </View>
+      </Animated.View>
 
       {/* Right Steel Bi-Parting Door */}
-      <View
+      <Animated.View
         pointerEvents="none"
         style={[
           styles.doorLeaf,
@@ -387,10 +553,10 @@ export default function ElevatorTransitionOverlay({
         {layoutMetrics.showDoorRibs ? (
           <View style={[styles.doorRib, styles.doorRibRight]} />
         ) : null}
-      </View>
+      </Animated.View>
 
       {/* Center Vertical Shaft Seam Glow */}
-      <View
+      <Animated.View
         pointerEvents="none"
         style={[styles.seamGlowWrap, { opacity: seamOpacity }]}
       >
@@ -400,7 +566,7 @@ export default function ElevatorTransitionOverlay({
           end={{ x: 0.5, y: 1 }}
           style={styles.seamGlowLine}
         />
-      </View>
+      </Animated.View>
 
       {/* Subtle CRT Scanline Tint */}
       <ScanlineVeil />
@@ -458,19 +624,14 @@ export default function ElevatorTransitionOverlay({
                 { width: layoutMetrics.progressBarWidth },
               ]}
             >
-              <View
+              <Animated.View
                 style={[
                   styles.progressFill,
                   {
                     width: layoutMetrics.progressBarWidth,
                     transform: [
-                      {
-                        translateX:
-                          -((1 - progressFillScale) *
-                            layoutMetrics.progressBarWidth) /
-                          2,
-                      },
-                      { scaleX: progressFillScale },
+                      { translateX: progressTranslateX },
+                      { scaleX: progressAnim },
                     ],
                   },
                 ]}

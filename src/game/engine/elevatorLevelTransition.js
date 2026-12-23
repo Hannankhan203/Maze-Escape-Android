@@ -226,3 +226,120 @@ export function cancelElevatorTransitionState(state, error = null) {
     error: error ? String(error?.message || error) : null,
   };
 }
+
+export const ELEVATOR_PROGRESS_STOPS = Object.freeze({
+  INITIAL: 0.06,
+  DOORS_CLOSED: 0.25,
+  TRAVEL_TARGET: 0.92,
+  COMPLETE: 1,
+});
+
+/**
+ * Returns the native-driver animation targets and durations for the active
+ * elevator transition phase, keeping door and progress-bar timing aligned with
+ * the authoritative phase state machine.
+ */
+export function resolveElevatorOverlayPhasePlan(phase, timings = null) {
+  const resolved = resolveElevatorTransitionTimings(timings, false);
+
+  if (phase === ELEVATOR_TRANSITION_PHASES.CLOSING_DOORS) {
+    return {
+      phase,
+      doorFrom: 0,
+      doorTo: 1,
+      doorDurationMs: resolved.doorsCloseDurationMs,
+      progressFrom: ELEVATOR_PROGRESS_STOPS.INITIAL,
+      progressTo: ELEVATOR_PROGRESS_STOPS.DOORS_CLOSED,
+      progressDurationMs: resolved.doorsCloseDurationMs,
+      useDoorEasing: true,
+    };
+  }
+
+  if (phase === ELEVATOR_TRANSITION_PHASES.TRAVELING) {
+    return {
+      phase,
+      doorFrom: 1,
+      doorTo: 1,
+      doorDurationMs: 0,
+      progressFrom: ELEVATOR_PROGRESS_STOPS.DOORS_CLOSED,
+      progressTo: ELEVATOR_PROGRESS_STOPS.TRAVEL_TARGET,
+      progressDurationMs: resolved.travelMinDurationMs,
+      useDoorEasing: false,
+    };
+  }
+
+  if (phase === ELEVATOR_TRANSITION_PHASES.OPENING_DOORS) {
+    return {
+      phase,
+      doorFrom: 1,
+      doorTo: 0,
+      doorDurationMs: resolved.doorsOpenDurationMs,
+      // Continue smoothly from the current animated travel bar position to 1.0.
+      progressFrom: null,
+      progressTo: ELEVATOR_PROGRESS_STOPS.COMPLETE,
+      progressDurationMs: Math.min(
+        140,
+        Math.max(16, Math.round(resolved.doorsOpenDurationMs * 0.35))
+      ),
+      useDoorEasing: true,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Computes clamped door, seam glow, panel opacity, and left-anchored progress
+ * bar transform values for a single transition frame.
+ */
+export function computeElevatorVisualFrame({
+  phase = ELEVATOR_TRANSITION_PHASES.IDLE,
+  doorProgress = 0,
+  progressValue = ELEVATOR_PROGRESS_STOPS.INITIAL,
+  halfWidth = 360,
+  progressBarWidth = 180,
+} = {}) {
+  const safeHalfWidth = Number.isFinite(halfWidth) && halfWidth > 0 ? halfWidth : 0;
+  const safeBarWidth =
+    Number.isFinite(progressBarWidth) && progressBarWidth > 0 ? progressBarWidth : 0;
+  const clampedDoor = clamp01(doorProgress);
+  const clampedProgress = clamp01(progressValue);
+  const isTraveling = phase === ELEVATOR_TRANSITION_PHASES.TRAVELING;
+  const isClosing = phase === ELEVATOR_TRANSITION_PHASES.CLOSING_DOORS;
+  const isOpening = phase === ELEVATOR_TRANSITION_PHASES.OPENING_DOORS;
+
+  const effectiveDoor = isTraveling ? 1 : clampedDoor;
+  const slideOffsetPx = (1 - effectiveDoor) * safeHalfWidth;
+  const seamOpacity =
+    effectiveDoor >= 1
+      ? 1
+      : effectiveDoor > 0.88
+        ? clamp01((effectiveDoor - 0.88) / 0.12)
+        : 0;
+  const panelOpacity = isTraveling
+    ? 1
+    : isClosing
+      ? effectiveDoor >= 1
+        ? 1
+        : effectiveDoor > 0.55
+          ? clamp01((effectiveDoor - 0.55) / 0.45)
+          : 0
+      : isOpening
+        ? effectiveDoor >= 1
+          ? 1
+          : effectiveDoor > 0.35
+            ? clamp01((effectiveDoor - 0.35) / 0.65)
+            : 0
+        : 0;
+
+  return {
+    doorProgress: effectiveDoor,
+    leftTranslateX: -slideOffsetPx,
+    rightTranslateX: slideOffsetPx,
+    seamOpacity,
+    panelOpacity,
+    progressFillScale: clampedProgress,
+    progressTranslateX: -((1 - clampedProgress) * safeBarWidth) / 2,
+  };
+}
+

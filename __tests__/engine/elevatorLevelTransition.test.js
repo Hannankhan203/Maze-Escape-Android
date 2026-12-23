@@ -1,15 +1,18 @@
 import {
   DEFAULT_ELEVATOR_TRANSITION_CONFIG,
+  ELEVATOR_PROGRESS_STOPS,
   ELEVATOR_TRANSITION_PHASES,
   advanceElevatorTransitionToOpening,
   advanceElevatorTransitionToTraveling,
   beginElevatorTransitionState,
   cancelElevatorTransitionState,
+  computeElevatorVisualFrame,
   createIdleElevatorTransitionState,
   easeElevatorDoorProgress,
   finishElevatorTransitionState,
   markElevatorTransitionMazeCommitted,
   markElevatorTransitionSceneReady,
+  resolveElevatorOverlayPhasePlan,
   resolveElevatorTransitionTimings,
   updateElevatorDoorProgress,
   updateElevatorTravelProgress,
@@ -373,3 +376,264 @@ describe('progress updates and invalid transition guards', () => {
     expect(second.toLevel).toBe(3);
   });
 });
+
+describe('elevator overlay animation plan and visual frames', () => {
+  it('defines strictly monotonic progress stops within [0, 1]', () => {
+    expect(ELEVATOR_PROGRESS_STOPS.INITIAL).toBeGreaterThan(0);
+    expect(ELEVATOR_PROGRESS_STOPS.INITIAL).toBeLessThan(
+      ELEVATOR_PROGRESS_STOPS.DOORS_CLOSED
+    );
+    expect(ELEVATOR_PROGRESS_STOPS.DOORS_CLOSED).toBeLessThan(
+      ELEVATOR_PROGRESS_STOPS.TRAVEL_TARGET
+    );
+    expect(ELEVATOR_PROGRESS_STOPS.TRAVEL_TARGET).toBeLessThan(
+      ELEVATOR_PROGRESS_STOPS.COMPLETE
+    );
+    expect(ELEVATOR_PROGRESS_STOPS.COMPLETE).toBe(1);
+  });
+
+  it('resolves aligned phase plans for closing, traveling, opening, and null for idle', () => {
+    const timings = resolveElevatorTransitionTimings(null, false);
+
+    expect(resolveElevatorOverlayPhasePlan(ELEVATOR_TRANSITION_PHASES.IDLE, timings)).toBeNull();
+    expect(resolveElevatorOverlayPhasePlan('unknown', timings)).toBeNull();
+
+    const closing = resolveElevatorOverlayPhasePlan(
+      ELEVATOR_TRANSITION_PHASES.CLOSING_DOORS,
+      timings
+    );
+    expect(closing).toEqual({
+      phase: ELEVATOR_TRANSITION_PHASES.CLOSING_DOORS,
+      doorFrom: 0,
+      doorTo: 1,
+      doorDurationMs: timings.doorsCloseDurationMs,
+      progressFrom: ELEVATOR_PROGRESS_STOPS.INITIAL,
+      progressTo: ELEVATOR_PROGRESS_STOPS.DOORS_CLOSED,
+      progressDurationMs: timings.doorsCloseDurationMs,
+      useDoorEasing: true,
+    });
+
+    const traveling = resolveElevatorOverlayPhasePlan(
+      ELEVATOR_TRANSITION_PHASES.TRAVELING,
+      timings
+    );
+    expect(traveling).toEqual({
+      phase: ELEVATOR_TRANSITION_PHASES.TRAVELING,
+      doorFrom: 1,
+      doorTo: 1,
+      doorDurationMs: 0,
+      progressFrom: ELEVATOR_PROGRESS_STOPS.DOORS_CLOSED,
+      progressTo: ELEVATOR_PROGRESS_STOPS.TRAVEL_TARGET,
+      progressDurationMs: timings.travelMinDurationMs,
+      useDoorEasing: false,
+    });
+
+    const opening = resolveElevatorOverlayPhasePlan(
+      ELEVATOR_TRANSITION_PHASES.OPENING_DOORS,
+      timings
+    );
+    expect(opening.doorFrom).toBe(1);
+    expect(opening.doorTo).toBe(0);
+    expect(opening.doorDurationMs).toBe(timings.doorsOpenDurationMs);
+    expect(opening.progressFrom).toBeNull();
+    expect(opening.progressTo).toBe(ELEVATOR_PROGRESS_STOPS.COMPLETE);
+    expect(opening.progressDurationMs).toBeGreaterThanOrEqual(16);
+    expect(opening.progressDurationMs).toBeLessThanOrEqual(timings.doorsOpenDurationMs);
+    expect(opening.useDoorEasing).toBe(true);
+  });
+
+  it('scales phase plan durations cleanly under reduced motion', () => {
+    const reduced = resolveElevatorTransitionTimings(null, true);
+    const closing = resolveElevatorOverlayPhasePlan(
+      ELEVATOR_TRANSITION_PHASES.CLOSING_DOORS,
+      reduced
+    );
+    const traveling = resolveElevatorOverlayPhasePlan(
+      ELEVATOR_TRANSITION_PHASES.TRAVELING,
+      reduced
+    );
+    const opening = resolveElevatorOverlayPhasePlan(
+      ELEVATOR_TRANSITION_PHASES.OPENING_DOORS,
+      reduced
+    );
+
+    expect(closing.doorDurationMs).toBe(DEFAULT_ELEVATOR_TRANSITION_CONFIG.reducedMotionCloseMs);
+    expect(traveling.progressDurationMs).toBe(
+      DEFAULT_ELEVATOR_TRANSITION_CONFIG.reducedMotionTravelMs
+    );
+    expect(opening.doorDurationMs).toBe(DEFAULT_ELEVATOR_TRANSITION_CONFIG.reducedMotionOpenMs);
+    expect(opening.progressDurationMs).toBe(
+      Math.round(DEFAULT_ELEVATOR_TRANSITION_CONFIG.reducedMotionOpenMs * 0.35)
+    );
+  });
+
+  it('produces symmetric progressive door slides and continuous seam/panel opacity across closing and opening', () => {
+    const halfWidth = 400;
+    const samples = [0, 0.25, 0.5, 0.75, 0.9, 1];
+    let prevLeft = -Infinity;
+    let prevRight = Infinity;
+
+    for (const rawT of samples) {
+      const eased = easeElevatorDoorProgress(rawT);
+      const frame = computeElevatorVisualFrame({
+        phase: ELEVATOR_TRANSITION_PHASES.CLOSING_DOORS,
+        doorProgress: eased,
+        progressValue:
+          ELEVATOR_PROGRESS_STOPS.INITIAL +
+          eased * (ELEVATOR_PROGRESS_STOPS.DOORS_CLOSED - ELEVATOR_PROGRESS_STOPS.INITIAL),
+        halfWidth,
+        progressBarWidth: 180,
+      });
+
+      expect(frame.leftTranslateX).toBeCloseTo(-frame.rightTranslateX, 6);
+      expect(frame.leftTranslateX).toBeGreaterThanOrEqual(prevLeft);
+      expect(frame.rightTranslateX).toBeLessThanOrEqual(prevRight);
+      expect(frame.seamOpacity).toBeGreaterThanOrEqual(0);
+      expect(frame.seamOpacity).toBeLessThanOrEqual(1);
+      expect(frame.panelOpacity).toBeGreaterThanOrEqual(0);
+      expect(frame.panelOpacity).toBeLessThanOrEqual(1);
+
+      prevLeft = frame.leftTranslateX;
+      prevRight = frame.rightTranslateX;
+    }
+
+    const sealed = computeElevatorVisualFrame({
+      phase: ELEVATOR_TRANSITION_PHASES.CLOSING_DOORS,
+      doorProgress: 1,
+      progressValue: ELEVATOR_PROGRESS_STOPS.DOORS_CLOSED,
+      halfWidth,
+      progressBarWidth: 180,
+    });
+    expect(sealed.leftTranslateX).toBeCloseTo(0, 6);
+    expect(sealed.rightTranslateX).toBeCloseTo(0, 6);
+    expect(sealed.seamOpacity).toBe(1);
+    expect(sealed.panelOpacity).toBe(1);
+
+    const openEnd = computeElevatorVisualFrame({
+      phase: ELEVATOR_TRANSITION_PHASES.OPENING_DOORS,
+      doorProgress: 0,
+      progressValue: ELEVATOR_PROGRESS_STOPS.COMPLETE,
+      halfWidth,
+      progressBarWidth: 180,
+    });
+    expect(openEnd.leftTranslateX).toBe(-halfWidth);
+    expect(openEnd.rightTranslateX).toBe(halfWidth);
+    expect(openEnd.seamOpacity).toBe(0);
+    expect(openEnd.panelOpacity).toBe(0);
+    expect(openEnd.progressFillScale).toBe(1);
+    expect(openEnd.progressTranslateX).toBeCloseTo(0, 6);
+  });
+
+  it('keeps doors sealed during TRAVELING and anchors progress bar scaling to the left edge', () => {
+    const barWidth = 180;
+    const progressSamples = [0.06, 0.25, 0.45, 0.72, 0.92, 1];
+
+    for (const value of progressSamples) {
+      const frame = computeElevatorVisualFrame({
+        phase: ELEVATOR_TRANSITION_PHASES.TRAVELING,
+        doorProgress: 0.2,
+        progressValue: value,
+        halfWidth: 360,
+        progressBarWidth: barWidth,
+      });
+
+      expect(frame.doorProgress).toBe(1);
+      expect(frame.leftTranslateX).toBeCloseTo(0, 6);
+      expect(frame.rightTranslateX).toBeCloseTo(0, 6);
+      expect(frame.panelOpacity).toBe(1);
+      expect(frame.seamOpacity).toBe(1);
+
+      const center = barWidth / 2 + frame.progressTranslateX;
+      const halfScaledWidth = (barWidth * frame.progressFillScale) / 2;
+      expect(center - halfScaledWidth).toBeCloseTo(0, 6);
+      expect(center + halfScaledWidth).toBeCloseTo(value * barWidth, 6);
+    }
+  });
+
+  it('clamps out-of-range and non-finite visual frame inputs cleanly', () => {
+    const low = computeElevatorVisualFrame({
+      phase: ELEVATOR_TRANSITION_PHASES.CLOSING_DOORS,
+      doorProgress: -2,
+      progressValue: NaN,
+      halfWidth: -100,
+      progressBarWidth: Infinity,
+    });
+    expect(low.doorProgress).toBe(0);
+    expect(low.progressFillScale).toBe(0);
+    expect(low.leftTranslateX).toBeCloseTo(0, 6);
+    expect(low.rightTranslateX).toBeCloseTo(0, 6);
+    expect(low.progressTranslateX).toBeCloseTo(0, 6);
+    expect(low.seamOpacity).toBe(0);
+    expect(low.panelOpacity).toBe(0);
+
+    const high = computeElevatorVisualFrame({
+      phase: ELEVATOR_TRANSITION_PHASES.OPENING_DOORS,
+      doorProgress: 3.5,
+      progressValue: 2.2,
+      halfWidth: 300,
+      progressBarWidth: 160,
+    });
+    expect(high.doorProgress).toBe(1);
+    expect(high.progressFillScale).toBe(1);
+    expect(high.leftTranslateX).toBeCloseTo(0, 6);
+    expect(high.rightTranslateX).toBeCloseTo(0, 6);
+    expect(high.progressTranslateX).toBeCloseTo(0, 6);
+    expect(high.seamOpacity).toBe(1);
+    expect(high.panelOpacity).toBe(1);
+  });
+
+  it('ensures duplicate callbacks across a full transition trigger completion exactly once and restart stays clean', () => {
+    let advanceCount = 0;
+    let committedTransitionId = 0;
+    const commitOnce = (state) => {
+      if (committedTransitionId !== state.transitionId) {
+        committedTransitionId = state.transitionId;
+        advanceCount += 1;
+      }
+      return markElevatorTransitionMazeCommitted(state);
+    };
+
+    let state = beginElevatorTransitionState(createIdleElevatorTransitionState(), {
+      fromLevel: 1,
+      toLevel: 2,
+      sourceRunId: 3,
+    });
+    expect(state.phase).toBe(ELEVATOR_TRANSITION_PHASES.CLOSING_DOORS);
+
+    state = advanceElevatorTransitionToTraveling(state);
+    expect(state.phase).toBe(ELEVATOR_TRANSITION_PHASES.TRAVELING);
+
+    // Simulate repeated commit/ready/open calls
+    state = commitOnce(state);
+    state = commitOnce(state);
+    state = markElevatorTransitionSceneReady(state);
+    state = markElevatorTransitionSceneReady(state);
+    expect(advanceCount).toBe(1);
+
+    state = advanceElevatorTransitionToOpening(state);
+    const secondOpen = advanceElevatorTransitionToOpening(state, { force: true });
+    expect(secondOpen).toBe(state);
+    expect(state.phase).toBe(ELEVATOR_TRANSITION_PHASES.OPENING_DOORS);
+
+    const finished = finishElevatorTransitionState(state);
+    const secondFinish = finishElevatorTransitionState(finished);
+    expect(secondFinish).toBe(finished);
+    expect(finished.active).toBe(false);
+    expect(finished.phase).toBe(ELEVATOR_TRANSITION_PHASES.IDLE);
+
+    // Restart after completion advances cleanly with a new transitionId and clean flags
+    const restarted = beginElevatorTransitionState(finished, {
+      fromLevel: 2,
+      toLevel: 3,
+      sourceRunId: 4,
+    });
+    expect(restarted.active).toBe(true);
+    expect(restarted.transitionId).toBe(state.transitionId + 1);
+    expect(restarted.phase).toBe(ELEVATOR_TRANSITION_PHASES.CLOSING_DOORS);
+    expect(restarted.doorProgress).toBe(0);
+    expect(restarted.travelProgress).toBe(0);
+    expect(restarted.mazeCommitted).toBe(false);
+    expect(restarted.sceneReady).toBe(false);
+  });
+});
+
