@@ -511,6 +511,8 @@ export class NativeSceneSession {
     this._gameMode = GAME_MODES.STANDARD;
     this._sandboxConfig = null;
     this._sandboxSummary = null;
+    this._devBrightnessOverride = false;
+    this._savedLightingState = null;
     this._syncSandboxMetadata(initMaze, options.sandboxConfig);
     this._gameplayState = {
       health: Number.isFinite(options.initialGameplayState?.health)
@@ -1662,6 +1664,10 @@ export class NativeSceneSession {
       this._gameMode = GAME_MODES.STANDARD;
       this._sandboxConfig = null;
       this._sandboxSummary = null;
+      if (this._devBrightnessOverride || this._savedLightingState) {
+        this._devBrightnessOverride = false;
+        this._restoreDevBrightnessLighting({ clearSaved: true });
+      }
       return;
     }
 
@@ -1697,6 +1703,260 @@ export class NativeSceneSession {
       gameMode: this._gameMode || GAME_MODES.STANDARD,
       sandboxConfig: this._sandboxConfig,
       sandboxSummary: this._sandboxSummary,
+      devBrightnessOverride: Boolean(this._devBrightnessOverride),
+    };
+  }
+
+  isDevBrightnessOverrideSupported() {
+    return Boolean(
+      !this.isDisposed &&
+        this._isSandboxMode &&
+        typeof __DEV__ !== 'undefined' &&
+        __DEV__
+    );
+  }
+
+  getDevBrightnessOverride() {
+    return Boolean(this._devBrightnessOverride);
+  }
+
+  _captureBaselineLightingState() {
+    if (this._savedLightingState) return this._savedLightingState;
+    const ud = this.mazeController?.environmentGroup?.userData || null;
+    const lights = ud?.lights || null;
+    const saved = {
+      ambientIntensity: lights?.ambientLight?.intensity ?? null,
+      ambientColorHex: lights?.ambientLight?.color?.getHex?.() ?? null,
+      hemiIntensity: lights?.hemiLight?.intensity ?? null,
+      hemiSkyHex: lights?.hemiLight?.color?.getHex?.() ?? null,
+      hemiGroundHex: lights?.hemiLight?.groundColor?.getHex?.() ?? null,
+      keyIntensity: lights?.keyLight?.intensity ?? null,
+      keyColorHex: lights?.keyLight?.color?.getHex?.() ?? null,
+      fillIntensity: lights?.fillLight?.intensity ?? null,
+      fillColorHex: lights?.fillLight?.color?.getHex?.() ?? null,
+      fillVisible:
+        typeof lights?.fillLight?.visible === 'boolean'
+          ? lights.fillLight.visible
+          : null,
+      fogDensity: this.scene?.fog?.isFogExp2 ? this.scene.fog.density : null,
+      baseFogDensity: Number.isFinite(ud?.baseFogDensity)
+        ? ud.baseFogDensity
+        : null,
+      toneMappingExposure: Number.isFinite(this.renderer?.toneMappingExposure)
+        ? this.renderer.toneMappingExposure
+        : null,
+    };
+    this._savedLightingState = saved;
+    return saved;
+  }
+
+  _applyDevBrightnessLighting() {
+    const ud = this.mazeController?.environmentGroup?.userData || null;
+    const lights = ud?.lights || null;
+    const saved = this._captureBaselineLightingState();
+
+    if (ud) {
+      ud.devBrightnessOverrideActive = true;
+    }
+
+    // Mutate only existing baseline lights (0 extra dynamic lights created).
+    if (lights?.ambientLight) {
+      lights.ambientLight.intensity = 1.72;
+      lights.ambientLight.color?.setHex?.(0xcbd5e1);
+    }
+    if (lights?.hemiLight) {
+      lights.hemiLight.intensity = 1.58;
+      lights.hemiLight.color?.setHex?.(0xdbeafe);
+      lights.hemiLight.groundColor?.setHex?.(0x64748b);
+    }
+    if (lights?.keyLight) {
+      lights.keyLight.intensity = 1.15;
+      lights.keyLight.color?.setHex?.(0xf1f5f9);
+    }
+    // Preserve preset fillLight.visible so Low/Performance keeps 0 extra directional fill lights.
+    if (lights?.fillLight && lights.fillLight.visible) {
+      lights.fillLight.intensity = 0.85;
+      lights.fillLight.color?.setHex?.(0xcbd5e1);
+    }
+    if (this.scene?.fog?.isFogExp2) {
+      const baseDensity = Number.isFinite(saved.baseFogDensity)
+        ? saved.baseFogDensity
+        : Number.isFinite(saved.fogDensity)
+          ? saved.fogDensity
+          : this.scene.fog.density;
+      this.scene.fog.density = Math.min(baseDensity * 0.08, 0.00075);
+    }
+    if (this.renderer && Number.isFinite(this.renderer.toneMappingExposure)) {
+      const baseExposure = Number.isFinite(saved.toneMappingExposure)
+        ? saved.toneMappingExposure
+        : this.renderer.toneMappingExposure;
+      this.renderer.toneMappingExposure = Math.max(1.42, baseExposure * 1.14);
+    }
+    this.horrorDirector?.setLightEffectsSuppressed?.(true);
+  }
+
+  _restoreDevBrightnessLighting({ clearSaved = true } = {}) {
+    const ud = this.mazeController?.environmentGroup?.userData || null;
+    const lights = ud?.lights || null;
+    const saved = this._savedLightingState;
+
+    if (ud) {
+      ud.devBrightnessOverrideActive = false;
+    }
+
+    if (saved) {
+      if (lights?.ambientLight) {
+        if (Number.isFinite(saved.ambientIntensity)) {
+          lights.ambientLight.intensity = saved.ambientIntensity;
+        }
+        if (Number.isInteger(saved.ambientColorHex)) {
+          lights.ambientLight.color?.setHex?.(saved.ambientColorHex);
+        }
+      }
+      if (lights?.hemiLight) {
+        if (Number.isFinite(saved.hemiIntensity)) {
+          lights.hemiLight.intensity = saved.hemiIntensity;
+        }
+        if (Number.isInteger(saved.hemiSkyHex)) {
+          lights.hemiLight.color?.setHex?.(saved.hemiSkyHex);
+        }
+        if (Number.isInteger(saved.hemiGroundHex)) {
+          lights.hemiLight.groundColor?.setHex?.(saved.hemiGroundHex);
+        }
+      }
+      if (lights?.keyLight) {
+        if (Number.isFinite(saved.keyIntensity)) {
+          lights.keyLight.intensity = saved.keyIntensity;
+        }
+        if (Number.isInteger(saved.keyColorHex)) {
+          lights.keyLight.color?.setHex?.(saved.keyColorHex);
+        }
+      }
+      if (lights?.fillLight) {
+        if (typeof saved.fillVisible === 'boolean') {
+          lights.fillLight.visible = saved.fillVisible;
+        }
+        if (Number.isFinite(saved.fillIntensity)) {
+          lights.fillLight.intensity = saved.fillIntensity;
+        }
+        if (Number.isInteger(saved.fillColorHex)) {
+          lights.fillLight.color?.setHex?.(saved.fillColorHex);
+        }
+      }
+      if (this.scene?.fog?.isFogExp2 && Number.isFinite(saved.fogDensity)) {
+        this.scene.fog.density = saved.fogDensity;
+      }
+      if (
+        this.renderer &&
+        Number.isFinite(saved.toneMappingExposure)
+      ) {
+        this.renderer.toneMappingExposure = saved.toneMappingExposure;
+      }
+    }
+
+    if (clearSaved) {
+      this._savedLightingState = null;
+    }
+
+    const extractionY =
+      this._elevatorExtractionSequence?.isActive?.() &&
+      Number.isFinite(this._elevatorExtractionSequence.elevatorY)
+        ? this._elevatorExtractionSequence.elevatorY
+        : 0;
+    this.horrorDirector?.setLightEffectsSuppressed?.(extractionY > 2.2);
+  }
+
+  setDevBrightnessOverride(enabled) {
+    if (this.isDisposed) {
+      this._devBrightnessOverride = false;
+      this._savedLightingState = null;
+      return false;
+    }
+
+    const nextEnabled = Boolean(enabled);
+    if (nextEnabled && !this.isDevBrightnessOverrideSupported()) {
+      if (this._devBrightnessOverride || this._savedLightingState) {
+        this._devBrightnessOverride = false;
+        this._restoreDevBrightnessLighting({ clearSaved: true });
+      }
+      return false;
+    }
+
+    if (nextEnabled) {
+      this._devBrightnessOverride = true;
+      if (this._initialized && this.mazeController) {
+        this._applyDevBrightnessLighting();
+        if (this._paused) {
+          this.renderSingleFrame();
+        }
+      }
+      return true;
+    }
+
+    const wasActive = Boolean(this._devBrightnessOverride || this._savedLightingState);
+    this._devBrightnessOverride = false;
+    if (wasActive) {
+      this._restoreDevBrightnessLighting({ clearSaved: true });
+      if (this._initialized && this._paused) {
+        this.renderSingleFrame();
+      }
+    }
+    return false;
+  }
+
+  getDiagnosticsSource() {
+    if (this.isDisposed) {
+      return {
+        isSandboxMode: false,
+        isInitialized: false,
+        isDisposed: true,
+        maze: null,
+        sandboxConfig: null,
+        playerPosition: null,
+        playerGridCell: null,
+        hazardManager: null,
+        enemyManager: null,
+        hidingSpotManager: null,
+        collectibleManager: null,
+        hasEnvironmentalPropsGroup: false,
+        hasHazardDecoysGroup: false,
+        devBrightnessOverride: false,
+      };
+    }
+
+    const playerSnap = this.getPlayerSnapshot();
+    const playerPos =
+      playerSnap?.position && Number.isFinite(playerSnap.position.x)
+        ? {
+            x: playerSnap.position.x,
+            y: playerSnap.position.y ?? 0,
+            z: playerSnap.position.z,
+          }
+        : null;
+    const rawCell = this.getPlayerGridCell();
+    const playerGridCell =
+      rawCell && Number.isInteger(rawCell.row) && Number.isInteger(rawCell.col)
+        ? { row: rawCell.row, col: rawCell.col }
+        : null;
+
+    return {
+      isSandboxMode: Boolean(this._isSandboxMode),
+      isInitialized: Boolean(this._initialized),
+      isDisposed: false,
+      maze: this.mazeSceneData?.maze ?? null,
+      sandboxConfig:
+        this._sandboxConfig || this.mazeSceneData?.maze?.sandboxConfig || null,
+      playerPosition: playerPos,
+      playerGridCell,
+      hazardManager: this.hazardManager,
+      enemyManager: this.enemyManager,
+      hidingSpotManager: this.hidingSpotManager,
+      collectibleManager: this.mazeController?.collectibleManager || null,
+      hasEnvironmentalPropsGroup: Boolean(
+        this.mazeController?.environmentalPropsGroup
+      ),
+      hasHazardDecoysGroup: Boolean(this.mazeController?.hazardDecoysGroup),
+      devBrightnessOverride: Boolean(this._devBrightnessOverride),
     };
   }
 
@@ -2736,6 +2996,7 @@ export class NativeSceneSession {
   _restoreBaselineShaftLighting() {
     if (!this._shaftDarknessApplied) return;
     this._shaftDarknessApplied = false;
+    if (this._devBrightnessOverride) return;
     const envRoot = this.mazeController?.environmentGroup;
     const ud = envRoot?.userData;
     if (!ud?.lights || !ud.baseLightIntensities) return;
@@ -2753,6 +3014,7 @@ export class NativeSceneSession {
   }
 
   _syncExtractionShaftDarkness(departureProgress = 0, elevatorY = 0) {
+    if (this._devBrightnessOverride) return;
     const envRoot = this.mazeController?.environmentGroup;
     const ud = envRoot?.userData;
     if (!ud?.lights || !ud.baseLightIntensities) return;
@@ -8997,7 +9259,9 @@ export class NativeSceneSession {
       !this._hasWon
     ) {
       this._syncHorrorEnvironmentAdapter();
-      this.horrorDirector.setLightEffectsSuppressed(extractionAltitudeY > 2.2);
+      this.horrorDirector.setLightEffectsSuppressed(
+        Boolean(extractionAltitudeY > 2.2 || this._devBrightnessOverride)
+      );
       const horrorMaze = this.mazeSceneData?.maze ?? null;
       const horrorPlayerPos =
         moveResult?.position ||
@@ -9763,6 +10027,10 @@ export class NativeSceneSession {
       this._lastEmittedExtractionSeqKey = null;
       this._isGameOver = Boolean(options?.isGameOver);
       this._hasWon = Boolean(options?.hasWon);
+      if (this._devBrightnessOverride || this._savedLightingState) {
+        this._devBrightnessOverride = false;
+        this._restoreDevBrightnessLighting({ clearSaved: true });
+      }
       this.horrorDirector?.reset?.();
       this.horrorDirector?.setLightEffectsSuppressed?.(false);
       this._emitHorrorCallback(this._onHorrorEventCancel, {
@@ -10207,10 +10475,18 @@ export class NativeSceneSession {
     this._appliedPresetId = nextConfig.presetId;
 
     if (this.mazeController) {
+      const wasDevBrightnessActive = Boolean(this._devBrightnessOverride);
+      if (wasDevBrightnessActive) {
+        this._restoreDevBrightnessLighting({ clearSaved: true });
+      }
       this.mazeController.applyConfig(nextConfig, { renderer: this.renderer });
       this._syncHorrorEnvironmentAdapter();
       this._syncFlashlightShadowSettings(nextConfig);
       this._applySpotlightLightState(this._elapsedSec);
+      if (wasDevBrightnessActive && this.isDevBrightnessOverrideSupported()) {
+        this._devBrightnessOverride = true;
+        this._applyDevBrightnessLighting();
+      }
     }
 
     if (
@@ -10578,6 +10854,14 @@ export class NativeSceneSession {
     this._appliedPresetId = null;
     this._appliedPixelRatioCap = null;
     this._lastCompiledShaderSignature = null;
+    if (this._devBrightnessOverride || this._savedLightingState) {
+      this._devBrightnessOverride = false;
+      try {
+        this._restoreDevBrightnessLighting({ clearSaved: true });
+      } catch {
+        this._savedLightingState = null;
+      }
+    }
     this._running = false;
     this._paused = true;
     this._initialized = false;

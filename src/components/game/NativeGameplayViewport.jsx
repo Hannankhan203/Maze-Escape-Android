@@ -75,6 +75,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     isInteractionDisabled = false,
     isGameOver = false,
     hasWon = false,
+    devBrightnessOverride = false,
     skipSpawnSequence = false,
     skipExtractionSequence = false,
     levelTransitionState = null,
@@ -990,6 +991,30 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     return null;
   }, []);
 
+  const setDevBrightnessOverride = useCallback((enabled) => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return Boolean(activeSession.setDevBrightnessOverride?.(Boolean(enabled)));
+    }
+    return false;
+  }, []);
+
+  const getDevBrightnessOverride = useCallback(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return Boolean(activeSession.getDevBrightnessOverride?.());
+    }
+    return false;
+  }, []);
+
+  const getDiagnosticsSource = useCallback(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.getDiagnosticsSource?.() ?? null;
+    }
+    return null;
+  }, []);
+
   const movementBridge = useMemo(
     () => ({
       setMovementInput,
@@ -1060,6 +1085,9 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       getHorrorConfig,
       updateHorrorConfig,
       triggerHorrorEvent,
+      setDevBrightnessOverride,
+      getDevBrightnessOverride,
+      getDiagnosticsSource,
       movementInputRef: activeMovementInputRef,
     }),
     [
@@ -1130,6 +1158,9 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       getHorrorConfig,
       updateHorrorConfig,
       triggerHorrorEvent,
+      setDevBrightnessOverride,
+      getDevBrightnessOverride,
+      getDiagnosticsSource,
       activeMovementInputRef,
     ]
   );
@@ -1650,6 +1681,16 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     });
   }, [hasWon, isGameOver]);
 
+  // Keep __DEV__-only Sandbox brightness override synchronized with the active session.
+  const devBrightnessOverrideRef = useRef(Boolean(devBrightnessOverride));
+  devBrightnessOverrideRef.current = Boolean(devBrightnessOverride);
+
+  useEffect(() => {
+    const session = sessionRef.current;
+    if (!session || session.isDisposed) return;
+    session.setDevBrightnessOverride?.(Boolean(devBrightnessOverride));
+  }, [devBrightnessOverride, runId, activeMazeSceneData]);
+
   const handleContextLost = useCallback(() => {
     disposeActiveSession({ preserveState: true });
     if (typeof onContextLostRef.current === 'function') {
@@ -2130,6 +2171,9 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
             const latestLayout = layoutSizeRef.current;
             if (latestLayout.width > 0 && latestLayout.height > 0) {
               session.resize(latestLayout.width, latestLayout.height);
+            }
+            if (devBrightnessOverrideRef.current) {
+              session.setDevBrightnessOverride?.(true);
             }
             if (!effectivePausedRef.current) {
               session.start();

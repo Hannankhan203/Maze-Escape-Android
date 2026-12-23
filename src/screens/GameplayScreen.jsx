@@ -37,6 +37,7 @@ import NativeGameplayViewport from '../components/game/NativeGameplayViewport';
 import PauseScreen from '../components/game/PauseScreen';
 import StaminaIndicator from '../components/game/StaminaIndicator';
 import VirtualJoystick from '../components/game/VirtualJoystick';
+import SandboxDiagnosticsModal from '../components/sandbox/SandboxDiagnosticsModal';
 import {
   combineMovementInput,
   createTouchControlRouter,
@@ -554,6 +555,9 @@ export default function GameplayScreen({
 
   const [isPauseMenuOpen, setIsPauseMenuOpen] = useState(false);
   const isPauseMenuOpenRef = useRef(isPauseMenuOpen);
+  const [isDiagnosticsOpen, setIsDiagnosticsOpen] = useState(false);
+  const isDiagnosticsOpenRef = useRef(isDiagnosticsOpen);
+  const [devBrightnessOverride, setDevBrightnessOverride] = useState(false);
   const [pauseSnapshot, setPauseSnapshot] = useState(null);
   const [isSprintPressed, setIsSprintPressed] = useState(false);
   const initialStaminaSnapshotRef = useRef(null);
@@ -774,6 +778,9 @@ export default function GameplayScreen({
   const cameraToggleLayoutRef = useRef(null);
   const camera1pLayoutRef = useRef(null);
   const camera3pLayoutRef = useRef(null);
+  const sandboxHudLayoutRef = useRef(null);
+  const sandboxDiagBtnLayoutRef = useRef(null);
+  const sandboxBrightnessBtnLayoutRef = useRef(null);
   const torchBtnLayoutRef = useRef(null);
   const hidingBtnLayoutRef = useRef(null);
   const hazardPrimaryBtnLayoutRef = useRef(null);
@@ -969,6 +976,37 @@ export default function GameplayScreen({
             height: c3.height,
             padding: 4,
             disabled: Boolean(cfg.controlsBlocked),
+          });
+        }
+      }
+    }
+
+    if (cfg.isSandboxHudVisible && sandboxHudLayoutRef.current) {
+      const sx = sandboxHudLayoutRef.current.x;
+      const sy = sandboxHudLayoutRef.current.y;
+      const diagRect = sandboxDiagBtnLayoutRef.current;
+      if (diagRect && diagRect.width > 0 && diagRect.height > 0) {
+        nextButtons.push({
+          id: 'sandbox:diagnostics',
+          x: sx + diagRect.x,
+          y: sy + diagRect.y,
+          width: diagRect.width,
+          height: diagRect.height,
+          padding: 6,
+          disabled: Boolean(cfg.sandboxHudDisabled),
+        });
+      }
+      if (cfg.isDevBrightnessAllowed) {
+        const brightRect = sandboxBrightnessBtnLayoutRef.current;
+        if (brightRect && brightRect.width > 0 && brightRect.height > 0) {
+          nextButtons.push({
+            id: 'sandbox:brightness',
+            x: sx + brightRect.x,
+            y: sy + brightRect.y,
+            width: brightRect.width,
+            height: brightRect.height,
+            padding: 6,
+            disabled: Boolean(cfg.sandboxHudDisabled),
           });
         }
       }
@@ -1386,6 +1424,41 @@ export default function GameplayScreen({
       const l = event?.nativeEvent?.layout;
       if (!l) return;
       camera3pLayoutRef.current = { x: l.x, y: l.y, width: l.width, height: l.height };
+      syncActionButtonsInRouter();
+    },
+    [syncActionButtonsInRouter]
+  );
+
+  const handleSandboxHudLayout = useCallback(
+    (event) => {
+      const l = event?.nativeEvent?.layout;
+      if (!l) return;
+      sandboxHudLayoutRef.current = { x: l.x, y: l.y, width: l.width, height: l.height };
+      syncActionButtonsInRouter();
+    },
+    [syncActionButtonsInRouter]
+  );
+
+  const handleSandboxDiagBtnLayout = useCallback(
+    (event) => {
+      const l = event?.nativeEvent?.layout;
+      if (!l) return;
+      sandboxDiagBtnLayoutRef.current = { x: l.x, y: l.y, width: l.width, height: l.height };
+      syncActionButtonsInRouter();
+    },
+    [syncActionButtonsInRouter]
+  );
+
+  const handleSandboxBrightnessBtnLayout = useCallback(
+    (event) => {
+      const l = event?.nativeEvent?.layout;
+      if (!l) return;
+      sandboxBrightnessBtnLayoutRef.current = {
+        x: l.x,
+        y: l.y,
+        width: l.width,
+        height: l.height,
+      };
       syncActionButtonsInRouter();
     },
     [syncActionButtonsInRouter]
@@ -1822,6 +1895,7 @@ export default function GameplayScreen({
       isTransitioning ||
       levelTransitionRef.current?.active ||
       isPauseMenuOpenRef.current ||
+      isDiagnosticsOpenRef.current ||
       hasWonRef.current ||
       isGameOverRef.current
     ) {
@@ -1941,6 +2015,8 @@ export default function GameplayScreen({
       setRunId(nextRunId);
       setPauseSnapshot(null);
       setIsPauseMenuOpen(false);
+      setIsDiagnosticsOpen(false);
+      setDevBrightnessOverride(false);
     },
     [
       autosaveContext,
@@ -2125,6 +2201,8 @@ export default function GameplayScreen({
     clearNotifications();
     setPauseSnapshot(null);
     setIsPauseMenuOpen(false);
+    setIsDiagnosticsOpen(false);
+    setDevBrightnessOverride(false);
     runTimerRef.current?.pause();
 
     levelTransitionSourceProgressRef.current = current;
@@ -2648,6 +2726,9 @@ export default function GameplayScreen({
     setSpecialCameraState(null);
     setPauseSnapshot(null);
     setIsPauseMenuOpen(false);
+    setIsDiagnosticsOpen(false);
+    setDevBrightnessOverride(false);
+    viewportBridgeRef.current?.setDevBrightnessOverride?.(false);
   }, [
     autosaveContext,
     cancelActiveLevelTransition,
@@ -2926,6 +3007,7 @@ export default function GameplayScreen({
           skipVocal: Boolean(audioEvent.skipVocal),
           paused: Boolean(
             isPauseMenuOpenRef.current ||
+              isDiagnosticsOpenRef.current ||
               isExternalOverlayOpenRef.current ||
               !isAppActiveRef.current ||
               isGameOverRef.current
@@ -2947,6 +3029,7 @@ export default function GameplayScreen({
       }
       const paused = Boolean(
         isPauseMenuOpenRef.current ||
+          isDiagnosticsOpenRef.current ||
           isExternalOverlayOpenRef.current ||
           !isAppActiveRef.current ||
           isGameOverRef.current ||
@@ -2977,6 +3060,7 @@ export default function GameplayScreen({
       }
       const paused = Boolean(
         isPauseMenuOpenRef.current ||
+          isDiagnosticsOpenRef.current ||
           isExternalOverlayOpenRef.current ||
           !isAppActiveRef.current ||
           isGameOverRef.current ||
@@ -2998,6 +3082,7 @@ export default function GameplayScreen({
       }
       const paused = Boolean(
         isPauseMenuOpenRef.current ||
+          isDiagnosticsOpenRef.current ||
           isExternalOverlayOpenRef.current ||
           !isAppActiveRef.current ||
           isGameOverRef.current ||
@@ -3022,6 +3107,7 @@ export default function GameplayScreen({
       }
       const paused = Boolean(
         isPauseMenuOpenRef.current ||
+          isDiagnosticsOpenRef.current ||
           isExternalOverlayOpenRef.current ||
           !isAppActiveRef.current ||
           isGameOverRef.current ||
@@ -3043,6 +3129,7 @@ export default function GameplayScreen({
       }
       const paused = Boolean(
         isPauseMenuOpenRef.current ||
+          isDiagnosticsOpenRef.current ||
           isExternalOverlayOpenRef.current ||
           !isAppActiveRef.current ||
           isGameOverRef.current ||
@@ -3069,6 +3156,7 @@ export default function GameplayScreen({
       }
       const paused = Boolean(
         isPauseMenuOpenRef.current ||
+          isDiagnosticsOpenRef.current ||
           isExternalOverlayOpenRef.current ||
           !isAppActiveRef.current ||
           isGameOverRef.current ||
@@ -3087,6 +3175,7 @@ export default function GameplayScreen({
       }
       const paused = Boolean(
         isPauseMenuOpenRef.current ||
+          isDiagnosticsOpenRef.current ||
           isExternalOverlayOpenRef.current ||
           !isAppActiveRef.current ||
           isGameOverRef.current ||
@@ -3370,7 +3459,8 @@ export default function GameplayScreen({
         isTransitioning ||
         levelTransitionActive ||
         isExternalOverlayOpen ||
-        isPauseMenuOpen
+        isPauseMenuOpen ||
+        isDiagnosticsOpen
       ) {
         return false;
       }
@@ -3384,6 +3474,7 @@ export default function GameplayScreen({
     return () => subscription.remove();
   }, [
     handleOpenPause,
+    isDiagnosticsOpen,
     isExternalOverlayOpen,
     isPauseMenuOpen,
     isTransitioning,
@@ -3439,6 +3530,61 @@ export default function GameplayScreen({
   const effectiveIsSandbox = Boolean(
     sessionProgress ? isSandboxSession(sessionProgress) : isInitialSandboxLaunch
   );
+  const isDevBrightnessAllowed = Boolean(
+    effectiveIsSandbox && typeof __DEV__ !== 'undefined' && __DEV__
+  );
+  const effectiveDevBrightnessOverride = Boolean(
+    isDevBrightnessAllowed && devBrightnessOverride
+  );
+  useEffect(() => {
+    if (!effectiveIsSandbox) {
+      setIsDiagnosticsOpen(false);
+      setDevBrightnessOverride(false);
+    }
+  }, [effectiveIsSandbox]);
+
+  const handleOpenDiagnostics = useCallback(() => {
+    if (
+      !effectiveIsSandbox ||
+      isTransitioning ||
+      levelTransitionActive ||
+      isExternalOverlayOpen ||
+      isPauseMenuOpen ||
+      hasWon ||
+      isGameOver
+    ) {
+      return;
+    }
+    touchRouter.resetAll();
+    resetAllControlInputs();
+    viewportBridgeRef.current?.setWeaponAiming?.(false);
+    setIsDiagnosticsOpen(true);
+  }, [
+    effectiveIsSandbox,
+    hasWon,
+    isExternalOverlayOpen,
+    isGameOver,
+    isPauseMenuOpen,
+    isTransitioning,
+    levelTransitionActive,
+    resetAllControlInputs,
+    touchRouter,
+  ]);
+
+  const handleCloseDiagnostics = useCallback(() => {
+    setIsDiagnosticsOpen(false);
+  }, []);
+
+  const handleToggleDevBrightness = useCallback(() => {
+    if (!isDevBrightnessAllowed) return;
+    setDevBrightnessOverride((prev) => !prev);
+  }, [isDevBrightnessAllowed]);
+
+  const handleGetDiagnosticsSource = useCallback(
+    () => viewportBridgeRef.current?.getDiagnosticsSource?.() || null,
+    []
+  );
+
   const gameOverSummary = useMemo(() => {
     if (!isGameOver) {
       return null;
@@ -3459,10 +3605,15 @@ export default function GameplayScreen({
   const isPendingRestart = pendingRestartRunId !== null;
   const isViewportPaused = Boolean(
     !isTransitioning &&
-      (isPauseMenuOpen || isExternalOverlayOpen || hasWon || isGameOver)
+      (isPauseMenuOpen ||
+        isDiagnosticsOpen ||
+        isExternalOverlayOpen ||
+        hasWon ||
+        isGameOver)
   );
   const isPauseScreenVisible = Boolean(
     isPauseMenuOpen &&
+      !isDiagnosticsOpen &&
       !isTransitioning &&
       !levelTransitionActive &&
       !isExternalOverlayOpen &&
@@ -3496,6 +3647,7 @@ export default function GameplayScreen({
       !isTransitioning &&
       !levelTransitionActive &&
       !isPauseMenuOpen &&
+      !isDiagnosticsOpen &&
       !isExternalOverlayOpen &&
       !hasWon &&
       !isGameOver
@@ -3594,7 +3746,11 @@ export default function GameplayScreen({
   }, [isGameplayTimerPaused]);
 
   const isElevatorAudioPaused = Boolean(
-    isPauseMenuOpen || isExternalOverlayOpen || !isAppActive || isGameOver
+    isPauseMenuOpen ||
+      isDiagnosticsOpen ||
+      isExternalOverlayOpen ||
+      !isAppActive ||
+      isGameOver
   );
   useEffect(() => {
     if (isElevatorAudioPaused) {
@@ -3606,6 +3762,7 @@ export default function GameplayScreen({
 
   const isEnemyAudioPaused = Boolean(
     isPauseMenuOpen ||
+      isDiagnosticsOpen ||
       isExternalOverlayOpen ||
       !isAppActive ||
       isGameOver ||
@@ -3623,6 +3780,7 @@ export default function GameplayScreen({
       } else if (
         isGameOver &&
         !isPauseMenuOpen &&
+        !isDiagnosticsOpen &&
         !isExternalOverlayOpen &&
         isAppActive
       ) {
@@ -3642,6 +3800,7 @@ export default function GameplayScreen({
   }, [
     hasWon,
     isAppActive,
+    isDiagnosticsOpen,
     isEnemyAudioPaused,
     isExternalOverlayOpen,
     isGameOver,
@@ -3794,6 +3953,7 @@ export default function GameplayScreen({
     persistedCameraModeRef.current = persistedCameraMode;
     updateSettingFnRef.current = settingsContext?.updateSetting || null;
     isPauseMenuOpenRef.current = isPauseMenuOpen;
+    isDiagnosticsOpenRef.current = isDiagnosticsOpen;
     isExternalOverlayOpenRef.current = isExternalOverlayOpen;
     isAppActiveRef.current = isAppActive;
     isViewportReadyRef.current = isViewportReady;
@@ -4910,13 +5070,17 @@ export default function GameplayScreen({
       !isTransitioning &&
       !levelTransitionActive &&
       !isPauseMenuOpen &&
+      !isDiagnosticsOpen &&
       !isExternalOverlayOpen &&
       isAppActive
   );
   const minimapBottomOffset = isTouchHudVisible
     ? bottomInset + DEFAULT_JOYSTICK_BASE_SIZE + 16
     : bottomInset;
-  const topHudClearance = topInset + (isCompactTopHud ? 70 : 40);
+  const topHudClearance =
+    topInset +
+    (isCompactTopHud ? 70 : 40) +
+    (effectiveIsSandbox ? 36 : 0);
   const availableMinimapHeight =
     windowHeight > 0
       ? Math.max(54, windowHeight - minimapBottomOffset - topHudClearance - 24)
@@ -4972,6 +5136,7 @@ export default function GameplayScreen({
       !isTransitioning &&
       !levelTransitionActive &&
       !isPauseMenuOpen &&
+      !isDiagnosticsOpen &&
       !isExternalOverlayOpen &&
       !hasWon &&
       !isGameOver &&
@@ -4983,8 +5148,23 @@ export default function GameplayScreen({
       !isTransitioning &&
       !levelTransitionActive &&
       !isPauseMenuOpen &&
+      !isDiagnosticsOpen &&
       !isExternalOverlayOpen
   );
+  const isSandboxHudVisible = Boolean(
+    effectiveIsSandbox && isTopHudVisible && !hasWon && !isGameOver
+  );
+  const isSandboxHudDisabled = Boolean(
+    !isViewportReady ||
+      isPendingRestart ||
+      isTransitioning ||
+      levelTransitionActive ||
+      isPauseMenuOpen ||
+      isDiagnosticsOpen ||
+      hasWon ||
+      isGameOver
+  );
+  const sandboxHudTopOffset = topInset + (isCompactTopHud ? 72 : 40);
 
   const subtitleTopOffset = topInset + staminaHudHeight + 6;
   const subtitleMaxWidth = Math.min(
@@ -4995,6 +5175,7 @@ export default function GameplayScreen({
     !isViewportReady ||
       isPendingRestart ||
       isPauseMenuOpen ||
+      isDiagnosticsOpen ||
       isExternalOverlayOpen ||
       !isAppActive ||
       isTransitioning ||
@@ -5054,6 +5235,9 @@ export default function GameplayScreen({
   useEffect(() => {
     actionButtonConfigRef.current = {
       isTopHudVisible,
+      isSandboxHudVisible,
+      sandboxHudDisabled: isSandboxHudDisabled,
+      isDevBrightnessAllowed,
       isWeaponHudVisible,
       isGameplayHudVisible,
       isFlareEquipped,
@@ -5084,6 +5268,8 @@ export default function GameplayScreen({
       pause: handleOpenPause,
       'camera:1p': () => handleSelectCameraMode(CAMERA_MODES.FIRST_PERSON),
       'camera:3p': () => handleSelectCameraMode(CAMERA_MODES.THIRD_PERSON),
+      'sandbox:diagnostics': handleOpenDiagnostics,
+      'sandbox:brightness': handleToggleDevBrightness,
       torch: handleToggleFlashlight,
       'hiding:interact': handleInteractHiding,
       'hazard:primary': handleHazardPrimaryAction,
@@ -5109,6 +5295,13 @@ export default function GameplayScreen({
       cameraToggleLayoutRef.current = null;
       camera1pLayoutRef.current = null;
       camera3pLayoutRef.current = null;
+    }
+    if (!isSandboxHudVisible) {
+      sandboxHudLayoutRef.current = null;
+      sandboxDiagBtnLayoutRef.current = null;
+      sandboxBrightnessBtnLayoutRef.current = null;
+    } else if (!isDevBrightnessAllowed) {
+      sandboxBrightnessBtnLayoutRef.current = null;
     }
     if (!isWeaponHudVisible) {
       torchBtnLayoutRef.current = null;
@@ -5141,16 +5334,21 @@ export default function GameplayScreen({
     }
     syncActionButtonsInRouter();
   }, [
+    isDevBrightnessAllowed,
     isGameplayInputLocked,
     isLevelTransitionActive,
+    isSandboxHudDisabled,
+    isSandboxHudVisible,
     handleActivateAbility,
     handleFireFlareGun,
     handleHazardPrimaryAction,
     handleHazardSecondaryAction,
     handleInteractHiding,
+    handleOpenDiagnostics,
     handleOpenPause,
     handleReloadFlareGun,
     handleSelectCameraMode,
+    handleToggleDevBrightness,
     handleToggleFlareGun,
     handleToggleFlashlight,
     handleToggleWeaponAim,
@@ -5228,6 +5426,7 @@ export default function GameplayScreen({
           )}
           isGameOver={isGameOver}
           hasWon={hasWon}
+          devBrightnessOverride={effectiveDevBrightnessOverride}
           levelTransitionState={levelTransitionViewportPayload}
           arrivalState={arrivalState}
           externalTouchCoordinator
@@ -5568,6 +5767,93 @@ export default function GameplayScreen({
                 </Text>
               </Pressable>
             </View>
+          </View>
+        ) : null}
+
+        {isSandboxHudVisible ? (
+          <View
+            pointerEvents={touchWrapperPointerMode}
+            collapsable={false}
+            onLayout={handleSandboxHudLayout}
+            style={[
+              styles.sandboxHudCluster,
+              { top: sandboxHudTopOffset, left: leftInset },
+            ]}
+            testID="gameplay-sandbox-hud"
+          >
+            <View style={styles.sandboxModeBadge} testID="sandbox-hud-badge">
+              <View style={styles.sandboxBadgeDot} />
+              <Text style={styles.sandboxBadgeText}>SANDBOX</Text>
+            </View>
+
+            <Pressable
+              pointerEvents={touchButtonPointerMode}
+              onLayout={handleSandboxDiagBtnLayout}
+              onPress={handleOpenDiagnostics}
+              disabled={isSandboxHudDisabled}
+              hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+              accessibilityRole="button"
+              accessibilityLabel="Open Sandbox Runtime Diagnostics"
+              accessibilityState={{ disabled: isSandboxHudDisabled }}
+              testID="sandbox-hud-diagnostics-btn"
+              style={({ pressed }) => [
+                styles.sandboxHudButton,
+                (pressed || activeTouchButtonId === 'sandbox:diagnostics') &&
+                !isSandboxHudDisabled
+                  ? styles.sandboxHudButtonPressed
+                  : null,
+              ]}
+            >
+              <Text style={styles.sandboxHudButtonText}>DIAGNOSTICS</Text>
+            </Pressable>
+
+            {isDevBrightnessAllowed ? (
+              <Pressable
+                pointerEvents={touchButtonPointerMode}
+                onLayout={handleSandboxBrightnessBtnLayout}
+                onPress={handleToggleDevBrightness}
+                disabled={isSandboxHudDisabled}
+                hitSlop={{ top: 6, bottom: 6, left: 4, right: 6 }}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  effectiveDevBrightnessOverride
+                    ? 'Disable Test Brightness Override'
+                    : 'Enable Test Brightness Override'
+                }
+                accessibilityState={{
+                  selected: effectiveDevBrightnessOverride,
+                  disabled: isSandboxHudDisabled,
+                }}
+                testID="sandbox-hud-brightness-btn"
+                style={({ pressed }) => [
+                  styles.sandboxHudButton,
+                  effectiveDevBrightnessOverride
+                    ? styles.sandboxBrightnessButtonActive
+                    : null,
+                  (pressed || activeTouchButtonId === 'sandbox:brightness') &&
+                  !isSandboxHudDisabled
+                    ? styles.sandboxHudButtonPressed
+                    : null,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.sandboxHudButtonText,
+                    effectiveDevBrightnessOverride
+                      ? styles.sandboxBrightnessTextActive
+                      : null,
+                  ]}
+                >
+                  {windowWidth > 0 && windowWidth < 600
+                    ? effectiveDevBrightnessOverride
+                      ? 'BRIGHT: ON'
+                      : 'BRIGHT: OFF'
+                    : effectiveDevBrightnessOverride
+                      ? 'TEST BRIGHTNESS: ON'
+                      : 'TEST BRIGHTNESS: OFF'}
+                </Text>
+              </Pressable>
+            ) : null}
           </View>
         ) : null}
 
@@ -6160,6 +6446,38 @@ export default function GameplayScreen({
           />
         );
       })()}
+
+      {effectiveIsSandbox ? (
+        <SandboxDiagnosticsModal
+          visible={Boolean(
+            isDiagnosticsOpen &&
+              !isTransitioning &&
+              !levelTransitionActive &&
+              !isExternalOverlayOpen &&
+              !hasWon &&
+              !isGameOver
+          )}
+          onClose={handleCloseDiagnostics}
+          getDiagnosticsSource={handleGetDiagnosticsSource}
+          maze={activeMazeSceneData?.maze || null}
+          sandboxConfig={
+            sessionProgress?.sandboxConfig ||
+            sandboxConfig ||
+            activeMazeSceneData?.maze?.sandboxConfig ||
+            null
+          }
+          runId={runId}
+          devBrightnessOverride={effectiveDevBrightnessOverride}
+          isBusy={isPendingRestart}
+          onRestartSameSeed={handleRestart}
+          onRestartNewSeed={handleRestartNewSeed}
+          onOpenSandboxConfig={
+            typeof onReturnToSandbox === 'function'
+              ? handleReturnToSandbox
+              : null
+          }
+        />
+      ) : null}
     </View>
   );
 }
@@ -6686,5 +7004,69 @@ const styles = StyleSheet.create({
   },
   weaponAmmoTextEmpty: {
     color: COLORS.dangerHover,
+  },
+  sandboxHudCluster: {
+    position: 'absolute',
+    zIndex: 20,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 5,
+    maxWidth: 420,
+  },
+  sandboxModeBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    minHeight: 28,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: RADII.xs,
+    backgroundColor: 'rgba(12, 22, 34, 0.86)',
+    borderWidth: 1,
+    borderColor: COLORS.playerBorder,
+  },
+  sandboxBadgeDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: COLORS.primaryAmber,
+  },
+  sandboxBadgeText: {
+    fontFamily: FONT_FAMILIES.mono.bold,
+    fontWeight: FONT_WEIGHTS.bold,
+    fontSize: 9.5,
+    letterSpacing: 1.0,
+    color: COLORS.warningText,
+    includeFontPadding: false,
+  },
+  sandboxHudButton: {
+    minHeight: 28,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: RADII.xs,
+    backgroundColor: 'rgba(12, 18, 28, 0.86)',
+    borderWidth: 1,
+    borderColor: COLORS.infoBorder,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sandboxHudButtonPressed: {
+    backgroundColor: 'rgba(26, 39, 58, 0.96)',
+  },
+  sandboxHudButtonText: {
+    fontFamily: FONT_FAMILIES.mono.bold,
+    fontWeight: FONT_WEIGHTS.bold,
+    fontSize: 9.5,
+    letterSpacing: 0.75,
+    color: COLORS.infoText,
+    includeFontPadding: false,
+  },
+  sandboxBrightnessButtonActive: {
+    backgroundColor: 'rgba(245, 158, 11, 0.24)',
+    borderColor: COLORS.primaryAmber,
+  },
+  sandboxBrightnessTextActive: {
+    color: COLORS.playerGlow,
   },
 });

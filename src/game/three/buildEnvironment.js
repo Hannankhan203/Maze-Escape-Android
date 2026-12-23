@@ -787,8 +787,10 @@ export function stepSpiritLanternLighting(
     : 1;
   const underHorror = Boolean(lightsUnderHorror || Math.abs(s - 1) > 1e-4);
 
+  const devBrightnessActive = Boolean(ud.devBrightnessOverrideActive);
+
   const baseLights = ud.baseLightIntensities;
-  if (baseLights && ud.lights) {
+  if (!devBrightnessActive && baseLights && ud.lights) {
     const horrorAmbient = baseLights.ambient * s;
     const horrorHemi = baseLights.hemi * s;
     const horrorKey = baseLights.key * s;
@@ -829,7 +831,7 @@ export function stepSpiritLanternLighting(
     }
   }
 
-  if (ud.fogEnabled && scene?.fog?.isFogExp2) {
+  if (!devBrightnessActive && ud.fogEnabled && scene?.fog?.isFogExp2) {
     const baseDensity = Number.isFinite(ud.baseFogDensity)
       ? ud.baseFogDensity
       : ENVIRONMENT_DEFAULTS.fogDensity;
