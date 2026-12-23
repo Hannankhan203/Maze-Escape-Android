@@ -2,6 +2,7 @@ import React, {
   forwardRef,
   memo,
   useCallback,
+  useContext,
   useEffect,
   useImperativeHandle,
   useMemo,
@@ -50,8 +51,11 @@ import {
   RIGHT_LOOK_REGION_LEFT_RATIO,
 } from '../components/game/touchControlUtils';
 import { useSettingsOptional } from '../context/SettingsContext';
+import { AuthContext } from '../context/useAuth';
 import { useAudioEngine } from '../game/audio/useAudioEngine';
 import { useAutosaveOptional } from '../game/engine/AutosaveContext';
+import { isGameplayStateEligibleForAutosave } from '../game/engine/autosaveController';
+import { createGameplayAutosaveLifecycle } from '../game/engine/gameplayAutosaveLifecycle';
 import {
   buildLiveGameplaySaveState,
   buildPersistenceSnapshotFromRestoredState,
@@ -495,9 +499,33 @@ export default function GameplayScreen({
   const insets = useSafeAreaInsets();
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const settingsContext = useSettingsOptional();
+  const authContext = useContext(AuthContext);
   const retryCloudSync = settingsContext?.retryCloudSync ?? null;
   const flushCloudSync = settingsContext?.flushCloudSync ?? null;
   const autosaveContext = useAutosaveOptional();
+  const effectiveAutosaveUid =
+    authContext?.isConfigured &&
+    authContext?.isAuthenticated &&
+    !authContext?.isLocalGuest &&
+    typeof authContext?.userId === 'string' &&
+    authContext.userId.trim()
+      ? authContext.userId.trim()
+      : null;
+  const autosaveEnabled = autosaveContext?.autosaveEnabled === true;
+  const registerGameplayAdapters =
+    autosaveContext?.registerGameplayAdapters ?? null;
+  const startPeriodicAutosave = autosaveContext?.startPeriodicAutosave ?? null;
+  const requestPeriodicAutosave =
+    autosaveContext?.requestPeriodicAutosave ?? null;
+  const requestLevelTransitionAutosave =
+    autosaveContext?.requestLevelTransitionAutosave ?? null;
+  const stopAutosave = autosaveContext?.stopAutosave ?? null;
+  const markSessionBoundary = autosaveContext?.markSessionBoundary ?? null;
+  const markManualSaveBaseline =
+    autosaveContext?.markManualSaveBaseline ?? null;
+  const markRestoredSaveBaseline =
+    autosaveContext?.markRestoredSaveBaseline ?? null;
+  const getAutosaveController = autosaveContext?.getController ?? null;
   const {
     startPauseAmbience,
     stopPauseAmbience,
@@ -808,6 +836,18 @@ export default function GameplayScreen({
     sessionProgress?.playerPos || sessionMazeSceneData?.maze?.start || null
   );
   const getSaveSnapshotRef = useRef(null);
+  const savedBaselineRef = useRef(savedBaseline);
+  const activeMazeSceneDataRef = useRef(activeMazeSceneData);
+  const effectiveIsSandboxRef = useRef(isInitialSandboxLaunch);
+  const sequenceStateRef = useRef(sequenceState);
+  const arrivalActiveRef = useRef(false);
+  const isTransitioningRef = useRef(isTransitioning);
+  const autosaveSessionInstanceIdRef = useRef(
+    `gameplay-${Date.now()}-${Math.floor(Math.random() * 1e6)}`
+  );
+  const [autosaveSessionEpoch, setAutosaveSessionEpoch] = useState(0);
+  const autosaveSessionEpochRef = useRef(0);
+  const autosaveLifecycleRef = useRef(null);
   const lastSyncedWeaponAmmoRef = useRef({
     flareAmmo: weaponHud.flareAmmo,
     maxFlareAmmo: weaponHud.maxFlareAmmo,
@@ -1944,7 +1984,13 @@ export default function GameplayScreen({
       viewportBridgeRef.current?.setWeaponAiming?.(false);
       clearWeaponFeedback();
       clearNotifications();
-      autosaveContext?.markSessionBoundary?.({ resetCheckpointHistory: true });
+      autosaveLifecycleRef.current?.cleanupForSession?.(
+        `${autosaveSessionInstanceIdRef.current}-epoch-${autosaveSessionEpochRef.current}`
+      );
+      markSessionBoundary?.({ resetCheckpointHistory: true });
+      const nextAutosaveEpoch = autosaveSessionEpochRef.current + 1;
+      autosaveSessionEpochRef.current = nextAutosaveEpoch;
+      setAutosaveSessionEpoch(nextAutosaveEpoch);
 
       const current = sessionProgressRef.current;
       const nextProgress = gameReducer(current, action);
@@ -2027,7 +2073,7 @@ export default function GameplayScreen({
       setDevBrightnessOverride(false);
     },
     [
-      autosaveContext,
+      markSessionBoundary,
       cancelActiveLevelTransition,
       clearAudioSubtitles,
       clearNotifications,
@@ -2560,7 +2606,13 @@ export default function GameplayScreen({
       viewportBridgeRef.current?.setWeaponAiming?.(false);
       clearWeaponFeedback();
       clearNotifications();
-      autosaveContext?.markSessionBoundary?.({ resetCheckpointHistory: true });
+      autosaveLifecycleRef.current?.cleanupForSession?.(
+        `${autosaveSessionInstanceIdRef.current}-epoch-${autosaveSessionEpochRef.current}`
+      );
+      markSessionBoundary?.({ resetCheckpointHistory: true });
+      const nextAutosaveEpoch = autosaveSessionEpochRef.current + 1;
+      autosaveSessionEpochRef.current = nextAutosaveEpoch;
+      setAutosaveSessionEpoch(nextAutosaveEpoch);
       if (typeof onExitSandboxMode === 'function') {
         onExitSandboxMode();
       }
@@ -2638,7 +2690,7 @@ export default function GameplayScreen({
       return nextProgress;
     },
     [
-      autosaveContext,
+      markSessionBoundary,
       cancelActiveLevelTransition,
       clearAudioSubtitles,
       clearNotifications,
@@ -2768,7 +2820,10 @@ export default function GameplayScreen({
     clearWeaponFeedback();
     stopPauseAmbience();
     runTimerRef.current?.pause?.();
-    autosaveContext?.markSessionBoundary?.({ resetCheckpointHistory: true });
+    autosaveLifecycleRef.current?.cleanupForSession?.(
+      `${autosaveSessionInstanceIdRef.current}-epoch-${autosaveSessionEpochRef.current}`
+    );
+    markSessionBoundary?.({ resetCheckpointHistory: true });
     pendingRestartRunIdRef.current = null;
     setPendingRestartRunId(null);
     setSpecialCameraState(null);
@@ -2778,11 +2833,11 @@ export default function GameplayScreen({
     setDevBrightnessOverride(false);
     viewportBridgeRef.current?.setDevBrightnessOverride?.(false);
   }, [
-    autosaveContext,
     cancelActiveLevelTransition,
     clearAudioSubtitles,
     clearNotifications,
     clearWeaponFeedback,
+    markSessionBoundary,
     resetAdaptiveMusic,
     resetAllControlInputs,
     resetEnemyAudio,
@@ -3415,6 +3470,9 @@ export default function GameplayScreen({
   const handleViewportContextLost = useCallback(() => {
     isViewportReadyRef.current = false;
     setIsViewportReady(false);
+    autosaveLifecycleRef.current?.cleanupForSession?.(
+      `${autosaveSessionInstanceIdRef.current}-epoch-${autosaveSessionEpochRef.current}`
+    );
     pendingRestartRunIdRef.current = null;
     setPendingRestartRunId(null);
     touchRouter.resetAll();
@@ -3450,6 +3508,9 @@ export default function GameplayScreen({
     (error) => {
       isViewportReadyRef.current = false;
       setIsViewportReady(false);
+      autosaveLifecycleRef.current?.cleanupForSession?.(
+        `${autosaveSessionInstanceIdRef.current}-epoch-${autosaveSessionEpochRef.current}`
+      );
       pendingRestartRunIdRef.current = null;
       setPendingRestartRunId(null);
       cancelActiveLevelTransition(error);
@@ -4003,13 +4064,15 @@ export default function GameplayScreen({
       touchRouter.resetAll();
       resetAllControlInputs();
       runTimerRef.current?.pause?.();
-      autosaveContext?.markSessionBoundary?.({ resetCheckpointHistory: true });
+      autosaveLifecycleRef.current?.dispose?.();
+      autosaveLifecycleRef.current = null;
+      markSessionBoundary?.({ resetCheckpointHistory: true });
     },
     [
-      autosaveContext,
       clearAudioSubtitles,
       clearLevelTransitionTimers,
       clearNotifications,
+      markSessionBoundary,
       resetAdaptiveMusic,
       resetAllControlInputs,
       resetEnemyAudio,
@@ -4020,6 +4083,175 @@ export default function GameplayScreen({
       touchRouter,
     ]
   );
+
+  // Create one timer-free gameplay autosave lifecycle coordinator bound to
+  // AutosaveContext's stable callbacks; dispose cleanly on unmount.
+  useEffect(() => {
+    const lifecycle = createGameplayAutosaveLifecycle({
+      registerGameplayAdapters,
+      startPeriodicAutosave,
+      requestPeriodicAutosave,
+      requestLevelTransitionAutosave,
+      stopAutosave,
+    });
+    autosaveLifecycleRef.current = lifecycle;
+    return () => {
+      lifecycle.dispose();
+      if (autosaveLifecycleRef.current === lifecycle) {
+        autosaveLifecycleRef.current = null;
+      }
+    };
+  }, [
+    registerGameplayAdapters,
+    requestLevelTransitionAutosave,
+    requestPeriodicAutosave,
+    startPeriodicAutosave,
+    stopAutosave,
+  ]);
+
+  // Synchronize adapter registration and controller-owned periodic autosave
+  // with gameplay readiness, session epoch, auth UID, Cloud Autosave setting,
+  // and foreground state without restarting timers on unrelated renders.
+  useEffect(() => {
+    const lifecycle = autosaveLifecycleRef.current;
+    if (!lifecycle) return;
+    const sessionKey = `${autosaveSessionInstanceIdRef.current}-epoch-${autosaveSessionEpoch}`;
+    const isReady = Boolean(
+      !hasExitedRef.current &&
+        isViewportReady &&
+        !isTransitioning &&
+        !effectiveIsSandbox &&
+        sessionProgress?.maze &&
+        activeMazeSceneData?.maze
+    );
+
+    lifecycle.syncSession({
+      sessionKey,
+      authUid: effectiveAutosaveUid,
+      isReady,
+      isSandbox: effectiveIsSandbox,
+      autosaveEnabled,
+      isAppActive,
+      getSnapshot: () => {
+        if (hasExitedRef.current || effectiveIsSandboxRef.current) {
+          return null;
+        }
+        return getSaveSnapshotRef.current?.() || null;
+      },
+      checkEligibility: () => {
+        if (
+          hasExitedRef.current ||
+          effectiveIsSandboxRef.current ||
+          isPauseMenuOpenRef.current ||
+          isDiagnosticsOpenRef.current ||
+          isExternalOverlayOpenRef.current ||
+          !isAppActiveRef.current ||
+          !isViewportReadyRef.current ||
+          isTransitioningRef.current ||
+          pendingRestartRunIdRef.current !== null
+        ) {
+          return false;
+        }
+        return isGameplayStateEligibleForAutosave({
+          isPlaying: true,
+          gameLaunchState: 'playing',
+          gameState: sessionProgressRef.current,
+          isArrivalLocked: arrivalActiveRef.current,
+          isLevelTransitionActive: Boolean(levelTransitionRef.current?.active),
+          isSpawnIntroActive: Boolean(sequenceStateRef.current?.spawnActive),
+          isExtractionActive: Boolean(
+            sequenceStateRef.current?.extractionActive
+          ),
+          viewportError: !isViewportReadyRef.current,
+          checkMazeReady: () => {
+            const maze = activeMazeSceneDataRef.current?.maze;
+            return Array.isArray(maze?.grid) && maze.grid.length > 0;
+          },
+        });
+      },
+      hasUnsavedChanges: () => {
+        const snapshot = getSaveSnapshotRef.current?.();
+        if (!snapshot?.gameState) return false;
+        return hasUnsavedSessionProgress({
+          isPlaying: true,
+          gameState: snapshot.gameState,
+          elapsedMs: snapshot.playtimeMs ?? 0,
+          liveBattery: snapshot.gameState.battery,
+          liveChamberLoaded: snapshot.gameState.chamberLoaded,
+          savedBaseline: savedBaselineRef.current,
+        });
+      },
+    });
+  }, [
+    activeMazeSceneData,
+    autosaveEnabled,
+    autosaveSessionEpoch,
+    effectiveAutosaveUid,
+    effectiveIsSandbox,
+    isAppActive,
+    isTransitioning,
+    isViewportReady,
+    sessionProgress?.maze,
+  ]);
+
+  // Trigger a single deduplicated level-transition checkpoint once an elevator
+  // transition finishes cleanly and the newly entered level is committed.
+  useEffect(() => {
+    const lifecycle = autosaveLifecycleRef.current;
+    if (
+      !lifecycle ||
+      hasExitedRef.current ||
+      effectiveIsSandbox ||
+      !isViewportReady ||
+      isTransitioning ||
+      levelTransition.active ||
+      levelTransition.phase !== ELEVATOR_TRANSITION_PHASES.IDLE ||
+      !levelTransition.transitionId ||
+      levelTransition.toLevel == null ||
+      levelTransition.cancelled ||
+      levelTransition.error
+    ) {
+      return;
+    }
+
+    const currentProgress = sessionProgressRef.current;
+    if (
+      !currentProgress ||
+      currentProgress.hasWon ||
+      currentProgress.isGameOver ||
+      Number(currentProgress.currentLevel) !== Number(levelTransition.toLevel)
+    ) {
+      return;
+    }
+
+    const sessionKey = `${autosaveSessionInstanceIdRef.current}-epoch-${autosaveSessionEpoch}`;
+    void lifecycle.triggerLevelTransitionAutosave({
+      transitionId: levelTransition.transitionId,
+      runId: runIdRef.current,
+      level: currentProgress.currentLevel,
+      seed:
+        currentProgress.seed ??
+        activeMazeSceneDataRef.current?.metadata?.seed ??
+        0,
+      sessionKey,
+      isCancelled: Boolean(levelTransition.cancelled),
+      isSuperseded:
+        Boolean(levelTransitionRef.current?.active) ||
+        Number(levelTransitionRef.current?.transitionId) !==
+          Number(levelTransition.transitionId),
+    });
+  }, [
+    autosaveSessionEpoch,
+    effectiveIsSandbox,
+    isTransitioning,
+    isViewportReady,
+    levelTransition.active,
+    levelTransition.cancelled,
+    levelTransition.error,
+    levelTransition.phase,
+    levelTransition.toLevel,
+    levelTransition.transitionId,
+  ]);
 
   // Keep imperative refs synchronized outside of React render
   useEffect(() => {
@@ -4039,6 +4271,12 @@ export default function GameplayScreen({
     sessionProgressRef.current = sessionProgress;
     weaponHudRef.current = weaponHud;
     getSaveSnapshotRef.current = getSaveSnapshot;
+    savedBaselineRef.current = savedBaseline;
+    activeMazeSceneDataRef.current = activeMazeSceneData;
+    effectiveIsSandboxRef.current = effectiveIsSandbox;
+    sequenceStateRef.current = sequenceState;
+    arrivalActiveRef.current = Boolean(arrivalState?.active);
+    isTransitioningRef.current = isTransitioning;
   });
 
   // Sync isolated live ability clock whenever authoritative reducer activeEffects change.
@@ -6521,11 +6759,9 @@ export default function GameplayScreen({
             getSaveSnapshot={getSaveSnapshot}
             restorationAdapters={restorationAdapters}
             onSaveCompleted={handleSaveCompleted}
-            autosaveController={autosaveContext?.getController?.() || null}
-            onMarkManualSaveBaseline={autosaveContext?.markManualSaveBaseline}
-            onMarkRestoredSaveBaseline={
-              autosaveContext?.markRestoredSaveBaseline
-            }
+            autosaveController={getAutosaveController?.() || null}
+            onMarkManualSaveBaseline={markManualSaveBaseline}
+            onMarkRestoredSaveBaseline={markRestoredSaveBaseline}
           />
         );
       })()}

@@ -896,11 +896,17 @@ function recordPreHydrationSettingValues(prevSettings, nextSettings) {
 }
 
 function persistAsyncStorageKey(key, value) {
-  return AsyncStorage.setItem(key, JSON.stringify(value)).catch(() => false);
+  return AsyncStorage.setItem(key, JSON.stringify(value)).then(
+    () => true,
+    () => false
+  );
 }
 
 function removeAsyncStorageKey(key) {
-  return AsyncStorage.removeItem(key).catch(() => false);
+  return AsyncStorage.removeItem(key).then(
+    () => true,
+    () => false
+  );
 }
 
 /**
@@ -1085,10 +1091,8 @@ export async function setPendingSettingsSyncUid(uid) {
 
   const payload = { uid: normalizedUid, updatedAtMs: now };
   const [savedPending, savedMeta] = await Promise.all([
-    persistAsyncStorageKey(STORAGE_KEYS.PENDING_SYNC, payload).then(() => true),
-    persistAsyncStorageKey(STORAGE_KEYS.SETTINGS_META, cachedSyncMeta).then(
-      () => true
-    ),
+    persistAsyncStorageKey(STORAGE_KEYS.PENDING_SYNC, payload),
+    persistAsyncStorageKey(STORAGE_KEYS.SETTINGS_META, cachedSyncMeta),
   ]).catch(() => [false, false]);
 
   return {
@@ -1108,12 +1112,15 @@ export async function clearPendingSettingsSyncUid() {
     updatedAtMs: Date.now(),
   });
 
-  await Promise.all([
+  const [removedPending, savedMeta] = await Promise.all([
     removeAsyncStorageKey(STORAGE_KEYS.PENDING_SYNC),
     persistAsyncStorageKey(STORAGE_KEYS.SETTINGS_META, cachedSyncMeta),
-  ]);
+  ]).catch(() => [false, false]);
 
-  return { uid: null, cleared: true };
+  return {
+    uid: null,
+    cleared: Boolean(removedPending && savedMeta),
+  };
 }
 
 export function loadSettingsSyncMeta() {

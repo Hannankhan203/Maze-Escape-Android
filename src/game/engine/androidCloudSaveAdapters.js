@@ -277,10 +277,22 @@ export function buildLiveGameplaySaveState({
   );
   const gameMode = isSandbox ? GAME_MODES.SANDBOX : GAME_MODES.STANDARD;
 
+  const {
+    sandboxConfig: baseSandboxConfig,
+    sandboxPayload: _ignoredSandboxPayload,
+    ...safeBase
+  } = base;
+  const resolvedSandboxConfig = isSandbox
+    ? (baseSandboxConfig ?? meta?.sandboxConfig ?? maze?.sandboxConfig ?? null)
+    : null;
+
   return {
-    ...base,
+    ...safeBase,
     gameMode,
     isSandbox,
+    ...(isSandbox && resolvedSandboxConfig
+      ? { sandboxConfig: resolvedSandboxConfig }
+      : {}),
     baseSeed: normalizeBaseSeed(meta.baseSeed ?? base.baseSeed ?? 1),
     seed: normalizeSeed(meta.seed ?? base.seed ?? 1),
     currentLevel: base.currentLevel ?? meta.level ?? 1,
@@ -334,7 +346,9 @@ export function buildPersistenceSnapshotFromRestoredState(restoredData) {
   const restoredIncapacitated = normalizeIncapacitatedEnemiesList(
     Array.isArray(restoredData?.restoredIncapacitatedEnemies)
       ? restoredData.restoredIncapacitatedEnemies
-      : gs.incapacitatedEnemies
+      : Array.isArray(gs.restoredIncapacitatedEnemies)
+        ? gs.restoredIncapacitatedEnemies
+        : gs.incapacitatedEnemies
   );
 
   return {

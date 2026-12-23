@@ -675,9 +675,33 @@ export function createAutosaveController({
     }
 
     // 6. Check connectivity via NetInfo before acquiring write lock
+    const preNetworkEpoch = sessionEpoch;
+    const preNetworkUid = preAuth.uid;
     const networkOnline = await resolveNetworkConnectivity();
     if (disposed) {
       return { ok: false, skipped: true, reason: 'disposed' };
+    }
+    if (sessionEpoch !== preNetworkEpoch) {
+      return { ok: false, stale: true, reason: 'session_changed' };
+    }
+    if (!resolveEffectiveEnabled()) {
+      return { ok: false, skipped: true, reason: 'disabled' };
+    }
+    if (autosaveCollisionProtected) {
+      return {
+        ok: false,
+        skipped: true,
+        protectedExistingAutosave: true,
+        reason: 'existing_autosave_protected',
+      };
+    }
+    const postNetworkAuth = getLiveAuthContext();
+    if (
+      !postNetworkAuth?.isConfigured ||
+      !postNetworkAuth.uid ||
+      postNetworkAuth.uid !== preNetworkUid
+    ) {
+      return { ok: false, stale: true, reason: 'account_changed' };
     }
     if (!networkOnline) {
       const targetCheckpoint =
@@ -765,6 +789,7 @@ export function createAutosaveController({
       if (
         disposed ||
         sessionEpoch !== writeEpoch ||
+        !resolveEffectiveEnabled() ||
         !postCheckAuth?.uid ||
         postCheckAuth.uid !== writeUid
       ) {
@@ -773,7 +798,11 @@ export function createAutosaveController({
         return {
           ok: false,
           stale: true,
-          reason: disposed ? 'disposed' : 'account_or_session_changed',
+          reason: disposed
+            ? 'disposed'
+            : !resolveEffectiveEnabled()
+              ? 'disabled'
+              : 'account_or_session_changed',
         };
       }
 
