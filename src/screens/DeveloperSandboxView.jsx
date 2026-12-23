@@ -9,6 +9,7 @@ import {
 import Button from '../components/common/Button';
 import Modal from '../components/common/Modal';
 import SubPageShell from '../components/common/SubPageShell';
+import ManualGridEditorModal from '../components/sandbox/ManualGridEditorModal';
 import SandboxCategorySection, {
   SandboxSwitchIndicator,
 } from '../components/sandbox/SandboxCategorySection';
@@ -27,6 +28,12 @@ import {
   validateSandboxSeedInput,
 } from '../game/sandbox/sandboxConfig';
 import { generateFreshSandboxBaseSeed } from '../game/sandbox/sandboxSession';
+import {
+  AUTO_SEED_MANUAL_PLACEMENT_WARNING,
+  generateSandboxPreviewMaze,
+  getActiveManualPlacementCount,
+  validateAllManualPlacementsAgainstTopology,
+} from '../game/sandbox/sandboxTopology';
 import {
   COLORS,
   FONT_FAMILIES,
@@ -84,6 +91,7 @@ export default function DeveloperSandboxView({
   const [statusNotices, setStatusNotices] = useState([]);
   const [localLaunchError, setLocalLaunchError] = useState(null);
   const [isResetModalOpen, setIsResetModalOpen] = useState(false);
+  const [isManualEditorOpen, setIsManualEditorOpen] = useState(false);
 
   const effectiveSourceConfig = sandboxConfig || internalConfig;
 
@@ -98,6 +106,48 @@ export default function DeveloperSandboxView({
     [normalizedConfig]
   );
 
+  const activeManualCount = useMemo(
+    () => getActiveManualPlacementCount(normalizedConfig),
+    [normalizedConfig]
+  );
+
+  const hasLockedSeed =
+    Number.isInteger(normalizedConfig.seed) && normalizedConfig.seed > 0;
+
+  const topologyValidation = useMemo(() => {
+    if (activeManualCount === 0 || !hasLockedSeed) {
+      return {
+        valid: true,
+        invalidPlacements: [],
+        invalidKeys: new Set(),
+        invalidCellKeys: new Set(),
+        errors: [],
+      };
+    }
+    try {
+      const previewMaze = generateSandboxPreviewMaze(
+        normalizedConfig,
+        normalizedConfig.seed
+      );
+      return validateAllManualPlacementsAgainstTopology(
+        previewMaze,
+        normalizedConfig
+      );
+    } catch (err) {
+      return {
+        valid: false,
+        invalidPlacements: [],
+        invalidKeys: new Set(),
+        invalidCellKeys: new Set(),
+        errors: [
+          `Unable to validate manual placement topology for Seed ${normalizedConfig.seed}: ${
+            err?.message || 'Unknown error'
+          }`,
+        ],
+      };
+    }
+  }, [activeManualCount, hasLockedSeed, normalizedConfig]);
+
   const activePresetMeta = useMemo(
     () =>
       SANDBOX_PRESETS.find(
@@ -108,7 +158,10 @@ export default function DeveloperSandboxView({
 
   const isBusy = Boolean(isLaunching || isLoadingConfig);
   const isConfigValid = Boolean(
-    validation.valid && !seedValidationError && !isBusy
+    validation.valid &&
+      topologyValidation.valid &&
+      !seedValidationError &&
+      !isBusy
   );
 
   const commitConfigResult = useCallback(
@@ -223,12 +276,27 @@ export default function DeveloperSandboxView({
     }
   }, [sandboxConfig, onResetConfig, onChangeConfig]);
 
+  const handleApplyManualEditor = useCallback(
+    (nextConfig, notices = []) => {
+      setIsManualEditorOpen(false);
+      setSeedDraft(null);
+      setSeedValidationError(null);
+      commitConfigResult(nextConfig, notices);
+    },
+    [commitConfigResult]
+  );
+
+  const handleCancelManualEditor = useCallback(() => {
+    setIsManualEditorOpen(false);
+  }, []);
+
   const handleStartTest = useCallback(() => {
     if (isBusy) return;
     const check = validateSandboxConfig(normalizedConfig);
-    if (!check.valid || seedValidationError) {
+    if (!check.valid || !topologyValidation.valid || seedValidationError) {
       setLocalLaunchError(
         check.errors[0] ||
+          topologyValidation.errors[0] ||
           seedValidationError ||
           'Fix Sandbox configuration errors before launching.'
       );
@@ -246,7 +314,13 @@ export default function DeveloperSandboxView({
         'Unable to start Sandbox session. Check your configuration and try again.'
       );
     }
-  }, [isBusy, normalizedConfig, seedValidationError, onStartSandbox]);
+  }, [
+    isBusy,
+    normalizedConfig,
+    topologyValidation,
+    seedValidationError,
+    onStartSandbox,
+  ]);
 
   const seedInputValue =
     seedDraft !== null
@@ -258,17 +332,23 @@ export default function DeveloperSandboxView({
   const effectiveLaunchError = launchError || localLaunchError;
 
   const combinedErrors = useMemo(() => {
-    const list = [...validation.errors];
+    const list = [
+      ...(validation.errors || []),
+      ...(topologyValidation.errors || []),
+    ];
     if (effectiveLaunchError) {
       list.push(effectiveLaunchError);
     }
     return Array.from(new Set(list.filter(Boolean)));
-  }, [validation.errors, effectiveLaunchError]);
+  }, [validation.errors, topologyValidation.errors, effectiveLaunchError]);
 
-  const combinedWarnings = useMemo(
-    () => Array.from(new Set((validation.warnings || []).filter(Boolean))),
-    [validation.warnings]
-  );
+  const combinedWarnings = useMemo(() => {
+    const list = [...(validation.warnings || [])];
+    if (activeManualCount > 0 && !hasLockedSeed) {
+      list.push(AUTO_SEED_MANUAL_PLACEMENT_WARNING);
+    }
+    return Array.from(new Set(list.filter(Boolean)));
+  }, [validation.warnings, activeManualCount, hasLockedSeed]);
 
   const combinedNotices = useMemo(
     () =>
@@ -308,7 +388,17 @@ export default function DeveloperSandboxView({
                 normalizedConfig.customModified ? ' · Modified' : ''
               }):`}
             </Text>
-            {/* Reserved slot for Phase 2 Manual Grid Editor trigger */}
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={isBusy}
+              onPress={() => setIsManualEditorOpen(true)}
+              testID="open-manual-grid-editor-btn"
+            >
+              {activeManualCount > 0
+                ? `Manual Grid Editor (${activeManualCount})`
+                : 'Open Manual Grid Editor'}
+            </Button>
           </View>
 
           <View style={styles.presetsGrid}>
@@ -699,6 +789,15 @@ export default function DeveloperSandboxView({
           </Text>
         </View>
       </Modal>
+
+      {/* Interactive Manual Grid Placement Editor Modal */}
+      <ManualGridEditorModal
+        visible={visible && isManualEditorOpen}
+        sandboxConfig={normalizedConfig}
+        onApply={handleApplyManualEditor}
+        onCancel={handleCancelManualEditor}
+        testID="sandbox-manual-grid-editor-modal"
+      />
     </>
   );
 }
