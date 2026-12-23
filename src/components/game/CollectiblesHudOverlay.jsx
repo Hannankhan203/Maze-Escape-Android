@@ -241,13 +241,25 @@ export const CollectiblesVitalsHud = memo(function CollectiblesVitalsHud({
         style={styles.vitalsBar}
       >
         <View style={styles.vitalCell}>
-          <Text style={styles.vitalTag}>LV {Math.max(1, Number(currentLevel) || 1)}</Text>
+          <Text
+            style={styles.vitalTag}
+            numberOfLines={1}
+            maxFontSizeMultiplier={1.2}
+          >
+            LV {Math.max(1, Number(currentLevel) || 1)}
+          </Text>
         </View>
 
         <View style={styles.vitalDivider} />
 
         <View style={styles.healthGroup}>
-          <Text style={styles.vitalLabel}>HP</Text>
+          <Text
+            style={styles.vitalLabel}
+            numberOfLines={1}
+            maxFontSizeMultiplier={1.2}
+          >
+            HP
+          </Text>
           <View style={styles.healthTrack}>
             <View
               style={[
@@ -259,7 +271,11 @@ export const CollectiblesVitalsHud = memo(function CollectiblesVitalsHud({
               ]}
             />
           </View>
-          <Text style={[styles.vitalValue, hpRatio <= 0.28 ? styles.vitalDanger : null]}>
+          <Text
+            style={[styles.vitalValue, hpRatio <= 0.28 ? styles.vitalDanger : null]}
+            numberOfLines={1}
+            maxFontSizeMultiplier={1.2}
+          >
             {safeHealth}
           </Text>
         </View>
@@ -273,6 +289,8 @@ export const CollectiblesVitalsHud = memo(function CollectiblesVitalsHud({
                   styles.vitalLabel,
                   !isExitLocked ? styles.vitalUnlockedLabel : styles.vitalKeyLabel,
                 ]}
+                numberOfLines={1}
+                maxFontSizeMultiplier={1.2}
               >
                 {isExitLocked ? 'KEYS' : 'GATE'}
               </Text>
@@ -281,6 +299,8 @@ export const CollectiblesVitalsHud = memo(function CollectiblesVitalsHud({
                   styles.vitalValue,
                   !isExitLocked ? styles.vitalUnlockedValue : styles.vitalKeyValue,
                 ]}
+                numberOfLines={1}
+                maxFontSizeMultiplier={1.2}
                 testID="gameplay-hud-keys"
               >
                 {isExitLocked ? `${keysCollected}/${totalKeys}` : 'OPEN'}
@@ -292,8 +312,19 @@ export const CollectiblesVitalsHud = memo(function CollectiblesVitalsHud({
         <View style={styles.vitalDivider} />
 
         <View style={styles.vitalCell}>
-          <Text style={styles.vitalShardLabel}>SHARD</Text>
-          <Text style={styles.vitalShardValue} testID="gameplay-hud-shards">
+          <Text
+            style={styles.vitalShardLabel}
+            numberOfLines={1}
+            maxFontSizeMultiplier={1.2}
+          >
+            SHARD
+          </Text>
+          <Text
+            style={styles.vitalShardValue}
+            numberOfLines={1}
+            maxFontSizeMultiplier={1.2}
+            testID="gameplay-hud-shards"
+          >
             {shardsCollected}/{Math.max(0, Number(totalShards) || 0)}
           </Text>
         </View>
@@ -301,8 +332,19 @@ export const CollectiblesVitalsHud = memo(function CollectiblesVitalsHud({
         <View style={styles.vitalDivider} />
 
         <View style={styles.vitalCell}>
-          <Text style={styles.vitalLabel}>SCR</Text>
-          <Text style={styles.vitalValue} testID="gameplay-hud-score">
+          <Text
+            style={styles.vitalLabel}
+            numberOfLines={1}
+            maxFontSizeMultiplier={1.2}
+          >
+            SCR
+          </Text>
+          <Text
+            style={styles.vitalValue}
+            numberOfLines={1}
+            maxFontSizeMultiplier={1.2}
+            testID="gameplay-hud-score"
+          >
             {formatNumber(cumulativeScore)}
           </Text>
         </View>
@@ -557,10 +599,18 @@ export const AbilityHotbar = memo(function AbilityHotbar({
               color="#f59e0b"
               accentColor="#fde68a"
             />
-            <Text style={[styles.abilityChipLabel, { color: '#fde68a' }]}>
+            <Text
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.2}
+              style={[styles.abilityChipLabel, { color: '#fde68a' }]}
+            >
               WARD
             </Text>
-            <Text style={[styles.abilityChipMeta, { color: '#fbbf24' }]}>
+            <Text
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.2}
+              style={[styles.abilityChipMeta, { color: '#fbbf24' }]}
+            >
               x{wardingCount}
             </Text>
           </View>
@@ -585,10 +635,18 @@ export const AbilityHotbar = memo(function AbilityHotbar({
               color={entry.color}
               accentColor={entry.accentColor}
             />
-            <Text style={[styles.abilityChipLabel, { color: entry.accentColor }]}>
+            <Text
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.2}
+              style={[styles.abilityChipLabel, { color: entry.accentColor }]}
+            >
               {entry.label}
             </Text>
-            <Text style={[styles.abilityChipTimer, { color: entry.color }]}>
+            <Text
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.2}
+              style={[styles.abilityChipTimer, { color: entry.color }]}
+            >
               {formatSecondsCompact(activeEffects?.[entry.key])}
             </Text>
           </View>
@@ -640,21 +698,34 @@ export const AbilityHotbar = memo(function AbilityHotbar({
                   accentColor={accentSoft}
                 />
                 {showKeyHints && keyLabel ? (
-                  <Text style={styles.abilityChipKey}>{keyLabel}</Text>
+                  <Text
+                    numberOfLines={1}
+                    maxFontSizeMultiplier={1.2}
+                    style={styles.abilityChipKey}
+                  >
+                    {keyLabel}
+                  </Text>
                 ) : null}
                 <Text
                   numberOfLines={1}
+                  maxFontSizeMultiplier={1.2}
                   style={[styles.abilityChipLabel, { color: accentSoft }]}
                 >
                   {label}
                 </Text>
                 {isActive ? (
-                  <Text style={[styles.abilityChipTimer, { color: accent }]}>
+                  <Text
+                    numberOfLines={1}
+                    maxFontSizeMultiplier={1.2}
+                    style={[styles.abilityChipTimer, { color: accent }]}
+                  >
                     {formatSecondsCompact(remainingMs)}
                   </Text>
                 ) : null}
                 {count > 0 ? (
                   <Text
+                    numberOfLines={1}
+                    maxFontSizeMultiplier={1.2}
                     style={[
                       styles.abilityChipMeta,
                       { color: isActive ? COLORS.textSecondary : accent },
@@ -700,12 +771,26 @@ export const AbilityHotbar = memo(function AbilityHotbar({
               accentColor="#6ee7b7"
             />
             {showKeyHints ? (
-              <Text style={styles.abilityChipKey}>{hintKeyLabel}</Text>
+              <Text
+                numberOfLines={1}
+                maxFontSizeMultiplier={1.2}
+                style={styles.abilityChipKey}
+              >
+                {hintKeyLabel}
+              </Text>
             ) : null}
-            <Text style={[styles.abilityChipLabel, { color: '#6ee7b7' }]}>
+            <Text
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.2}
+              style={[styles.abilityChipLabel, { color: '#6ee7b7' }]}
+            >
               HINT
             </Text>
-            <Text style={[styles.abilityChipMeta, { color: '#34d399' }]}>
+            <Text
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.2}
+              style={[styles.abilityChipMeta, { color: '#34d399' }]}
+            >
               x{wayfinderHintsRemaining}
             </Text>
           </Pressable>
@@ -824,12 +909,27 @@ export const LevelCompleteModal = memo(function LevelCompleteModal({
           overScrollMode="never"
         >
           <View style={styles.victoryHeader}>
-            <Text style={styles.victoryEyebrow}>EXTRACTION COMPLETE</Text>
-            <Text style={styles.victoryTitle}>LEVEL {level} CLEARED</Text>
+            <Text
+              style={styles.victoryEyebrow}
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.3}
+            >
+              EXTRACTION COMPLETE
+            </Text>
+            <Text
+              style={styles.victoryTitle}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.85}
+              maxFontSizeMultiplier={1.3}
+            >
+              LEVEL {level} CLEARED
+            </Text>
             <View style={styles.starsRow}>
               {[1, 2, 3].map((idx) => (
                 <Text
                   key={idx}
+                  maxFontSizeMultiplier={1.2}
                   style={[
                     styles.starGlyph,
                     idx <= stars ? styles.starEarned : styles.starEmpty,
@@ -838,7 +938,11 @@ export const LevelCompleteModal = memo(function LevelCompleteModal({
                   ★
                 </Text>
               ))}
-              <Text style={styles.clearTimeText}>
+              <Text
+                style={styles.clearTimeText}
+                numberOfLines={1}
+                maxFontSizeMultiplier={1.25}
+              >
                 {formatDurationClock(summary.completionTimeMs)}
               </Text>
             </View>
@@ -847,12 +951,19 @@ export const LevelCompleteModal = memo(function LevelCompleteModal({
           <View style={styles.breakdownBox}>
             {rows.map((row) => (
               <View key={row.label} style={styles.breakdownRow}>
-                <Text style={styles.breakdownLabel}>{row.label}</Text>
+                <Text
+                  style={styles.breakdownLabel}
+                  maxFontSizeMultiplier={1.35}
+                >
+                  {row.label}
+                </Text>
                 <Text
                   style={[
                     styles.breakdownValue,
                     row.danger ? styles.breakdownDanger : null,
                   ]}
+                  numberOfLines={1}
+                  maxFontSizeMultiplier={1.3}
                 >
                   {row.value}
                 </Text>
@@ -862,12 +973,26 @@ export const LevelCompleteModal = memo(function LevelCompleteModal({
             <View style={styles.breakdownDivider} />
 
             <View style={styles.breakdownRow}>
-              <Text style={styles.totalLabel}>LEVEL SCORE</Text>
-              <Text style={styles.totalValue}>{formatNumber(summary.score)}</Text>
+              <Text style={styles.totalLabel} maxFontSizeMultiplier={1.3}>
+                LEVEL SCORE
+              </Text>
+              <Text
+                style={styles.totalValue}
+                numberOfLines={1}
+                maxFontSizeMultiplier={1.3}
+              >
+                {formatNumber(summary.score)}
+              </Text>
             </View>
             <View style={styles.breakdownRow}>
-              <Text style={styles.totalLabel}>CUMULATIVE SCORE</Text>
-              <Text style={styles.cumulativeValue}>
+              <Text style={styles.totalLabel} maxFontSizeMultiplier={1.3}>
+                CUMULATIVE SCORE
+              </Text>
+              <Text
+                style={styles.cumulativeValue}
+                numberOfLines={1}
+                maxFontSizeMultiplier={1.3}
+              >
                 {formatNumber(summary.cumulativeScore ?? cumulativeScore)}
               </Text>
             </View>
@@ -1213,8 +1338,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: SPACING[3],
   },
   breakdownLabel: {
+    flexShrink: 1,
     fontFamily: FONT_FAMILIES.body.regular,
     fontSize: 12.5,
     color: COLORS.textSecondary,

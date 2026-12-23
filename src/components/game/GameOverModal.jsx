@@ -84,9 +84,27 @@ const GameOverModal = memo(function GameOverModal({
           overScrollMode="never"
         >
           <View style={styles.header}>
-            <Text style={styles.eyebrow}>SIGNAL LOST</Text>
-            <Text style={styles.title}>YOU DIED</Text>
-            <Text style={styles.subtitle}>
+            <Text
+              style={styles.eyebrow}
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.3}
+            >
+              SIGNAL LOST
+            </Text>
+            <Text
+              style={styles.title}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.85}
+              maxFontSizeMultiplier={1.3}
+            >
+              YOU DIED
+            </Text>
+            <Text
+              style={styles.subtitle}
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.3}
+            >
               {isSandbox ? `LEVEL ${level} · SANDBOX` : `LEVEL ${level}`}
             </Text>
           </View>
@@ -94,16 +112,33 @@ const GameOverModal = memo(function GameOverModal({
           <View style={styles.summaryBox}>
             {rows.map((row) => (
               <View key={row.label} style={styles.summaryRow}>
-                <Text style={styles.summaryLabel}>{row.label}</Text>
-                <Text style={styles.summaryValue}>{row.value}</Text>
+                <Text
+                  style={styles.summaryLabel}
+                  maxFontSizeMultiplier={1.35}
+                >
+                  {row.label}
+                </Text>
+                <Text
+                  style={styles.summaryValue}
+                  numberOfLines={1}
+                  maxFontSizeMultiplier={1.3}
+                >
+                  {row.value}
+                </Text>
               </View>
             ))}
 
             <View style={styles.divider} />
 
             <View style={styles.summaryRow}>
-              <Text style={styles.totalLabel}>CUMULATIVE SCORE</Text>
-              <Text style={styles.totalValue}>
+              <Text style={styles.totalLabel} maxFontSizeMultiplier={1.3}>
+                CUMULATIVE SCORE
+              </Text>
+              <Text
+                style={styles.totalValue}
+                numberOfLines={1}
+                maxFontSizeMultiplier={1.3}
+              >
                 {formatNumber(cumulativeScore)}
               </Text>
             </View>
@@ -226,6 +261,7 @@ const styles = StyleSheet.create({
     gap: SPACING[3],
   },
   summaryLabel: {
+    flexShrink: 1,
     fontFamily: FONT_FAMILIES.body.regular,
     fontSize: 12.5,
     color: COLORS.textSecondary,

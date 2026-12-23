@@ -2,6 +2,7 @@ import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from '
 import {
   BackHandler,
   Image,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -458,7 +459,7 @@ function PauseScreen({
   // 3. Return from any Pause sub-view back to the Pause root menu
   // 4. Resume gameplay from the Pause root menu
   useEffect(() => {
-    if (!isVisible) return undefined;
+    if (!isVisible || Platform.OS !== 'android') return undefined;
 
     const subscription = BackHandler.addEventListener(
       'hardwareBackPress',
@@ -780,7 +781,12 @@ function PauseScreen({
                   isVeryCompactHeight && styles.headerBlockCompact,
                 ]}
               >
-                <Text style={styles.brandMark} testID="pause-brand">
+                <Text
+                  style={styles.brandMark}
+                  numberOfLines={1}
+                  maxFontSizeMultiplier={1.25}
+                  testID="pause-brand"
+                >
                   THE ABYSS
                 </Text>
                 <Text
@@ -791,6 +797,10 @@ function PauseScreen({
                       lineHeight: Math.round(titleFontSize * 1.12),
                     },
                   ]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.85}
+                  maxFontSizeMultiplier={1.25}
                   accessibilityRole="header"
                   testID="pause-title"
                 >
@@ -801,6 +811,8 @@ function PauseScreen({
                     styles.subtitle,
                     isVeryCompactHeight && styles.subtitleCompact,
                   ]}
+                  numberOfLines={1}
+                  maxFontSizeMultiplier={1.25}
                   testID="pause-subtitle"
                 >
                   Labyrinth Paused

@@ -17,6 +17,7 @@
 
 import { Platform } from 'react-native';
 import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
+import { configureAppAudioMode } from './audioModePolicy';
 import { AUDIO_DEFAULTS } from '../../theme/tokens';
 import { HAZARD_TYPES } from '../generation/hazardTypes';
 import {
@@ -1468,15 +1469,7 @@ export class HazardSfxController {
     if (this._audioModeConfigured || Platform.OS === 'web') return;
     if (typeof setAudioModeAsync !== 'function') return;
     this._audioModeConfigured = true;
-    try {
-      setAudioModeAsync({
-        playsInSilentMode: true,
-        interruptionMode: 'mixWithOthers',
-        shouldPlayInBackground: false,
-      }).catch(() => {});
-    } catch {
-      // Ignore audio mode configuration errors on unsupported platforms.
-    }
+    configureAppAudioMode(setAudioModeAsync);
   }
 
   setVolumeSettings({ master, effects, muted, spatialAudio, subtitles } = {}) {

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useLayoutEffect } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo } from 'react';
 import {
   BackHandler,
   Keyboard,
@@ -165,8 +165,10 @@ function Modal({
 
   const hasDefaultHeader = Boolean(title || subtitle || showCloseButton);
 
-  const overlayNode = resolvedVisible ? (
-    <View
+  const overlayNode = useMemo(
+    () =>
+      resolvedVisible ? (
+        <View
       style={[
         styles.backdrop,
         {
@@ -306,7 +308,36 @@ function Modal({
         ) : null}
       </View>
     </View>
-  ) : null;
+      ) : null,
+    [
+      accessibilityLabel,
+      backdropStyle,
+      bodyStyle,
+      children,
+      containerStyle,
+      dialogMaxHeight,
+      dialogMaxWidth,
+      dialogPadding,
+      footer,
+      footerStyle,
+      handleBackdropPress,
+      handleClose,
+      hasDefaultHeader,
+      header,
+      isCompactHeight,
+      padBottom,
+      padLeft,
+      padRight,
+      padTop,
+      resolvedVisible,
+      scrollable,
+      scrollViewRef,
+      showCloseButton,
+      subtitle,
+      testID,
+      title,
+    ]
+  );
 
   useLayoutEffect(() => {
     if (!portalStore) {
@@ -318,7 +349,7 @@ function Modal({
       portalStore.remove(portalId);
     }
     return undefined;
-  });
+  }, [portalStore, portalId, resolvedVisible, overlayNode]);
 
   useLayoutEffect(() => {
     if (!portalStore) {

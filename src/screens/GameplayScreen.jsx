@@ -3695,6 +3695,13 @@ export default function GameplayScreen({
         return false;
       }
       if (hasWonRef.current || isGameOverRef.current) {
+        if (
+          pendingRestartRunIdRef.current !== null ||
+          levelTransitionRef.current?.active
+        ) {
+          return true;
+        }
+        handleExitToMenu();
         return true;
       }
       handleOpenPause();
@@ -3703,6 +3710,7 @@ export default function GameplayScreen({
 
     return () => subscription.remove();
   }, [
+    handleExitToMenu,
     handleOpenPause,
     isDiagnosticsOpen,
     isExternalOverlayOpen,
@@ -6122,7 +6130,13 @@ export default function GameplayScreen({
                 <View style={styles.pauseBar} />
                 <View style={styles.pauseBar} />
               </View>
-              <Text style={styles.pauseLabel}>PAUSE</Text>
+              <Text
+                style={styles.pauseLabel}
+                numberOfLines={1}
+                maxFontSizeMultiplier={1.2}
+              >
+                PAUSE
+              </Text>
             </Pressable>
 
             <View
@@ -6161,6 +6175,8 @@ export default function GameplayScreen({
                 ]}
               >
                 <Text
+                  numberOfLines={1}
+                  maxFontSizeMultiplier={1.2}
                   style={[
                     styles.cameraModeOptionText,
                     isFirstPersonActive
@@ -6200,6 +6216,8 @@ export default function GameplayScreen({
                 ]}
               >
                 <Text
+                  numberOfLines={1}
+                  maxFontSizeMultiplier={1.2}
                   style={[
                     styles.cameraModeOptionText,
                     !isFirstPersonActive
@@ -6356,6 +6374,8 @@ export default function GameplayScreen({
               />
             </View>
             <Text
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.2}
               style={[
                 styles.torchButtonLabel,
                 torchButtonFlags.isLit ? styles.torchButtonLabelActive : null,
@@ -6399,6 +6419,7 @@ export default function GameplayScreen({
           >
             <Text
               numberOfLines={1}
+              maxFontSizeMultiplier={1.2}
               style={[
                 styles.hidingActionLabel,
                 canExitHiding ? styles.hidingActionLabelExit : null,
@@ -6407,7 +6428,11 @@ export default function GameplayScreen({
               {hidingActionLabel}
             </Text>
             {hidingActionSubLabel ? (
-              <Text numberOfLines={1} style={styles.hidingActionSubLabel}>
+              <Text
+                numberOfLines={1}
+                maxFontSizeMultiplier={1.2}
+                style={styles.hidingActionSubLabel}
+              >
                 {hidingActionSubLabel.toUpperCase()}
               </Text>
             ) : null}

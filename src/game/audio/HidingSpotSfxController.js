@@ -837,6 +837,8 @@ export function resolveHidingCueSubtitle(event = {}) {
   return null;
 }
 
+export const MAX_CACHED_PLAYERS = 10;
+
 export class HidingSpotSfxController {
   constructor(initialSettings = {}, callbacks = {}) {
     this._disposed = false;
@@ -857,7 +859,8 @@ export class HidingSpotSfxController {
     this._onSubtitle =
       typeof callbacks?.onSubtitle === 'function' ? callbacks.onSubtitle : null;
     this._dataUris = {};
-    this._players = {};
+    this._players = new Map();
+    this._activeUntilByCue = new Map();
     this._playTokens = {};
     this._lastPlayByCue = {};
     this._webCtx = null;
@@ -879,9 +882,7 @@ export class HidingSpotSfxController {
       this._muted = muted;
     }
 
-    const players = Object.values(this._players);
-    for (let i = 0; i < players.length; i += 1) {
-      const player = players[i];
+    for (const player of this._players.values()) {
       if (!player) continue;
       try {
         player.muted = Boolean(this._muted);
@@ -957,12 +958,63 @@ export class HidingSpotSfxController {
     }
   }
 
+  _releasePlayer(player) {
+    if (!player) return;
+    try {
+      player.volume = 0;
+      player.pause?.();
+      if (typeof player.remove === 'function') {
+        player.remove();
+      } else if (typeof player.release === 'function') {
+        player.release();
+      }
+    } catch {
+      // Ignore teardown errors on already-released native players.
+    }
+  }
+
+  _isPlayerActive(cueKey, player, nowMs = Date.now()) {
+    if (!player) return false;
+    try {
+      if (player.playing === true) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+    const activeUntilMs = this._activeUntilByCue.get(cueKey) || 0;
+    return activeUntilMs > nowMs;
+  }
+
+  _evictLeastRecentlyUsedInactivePlayer(nowMs = Date.now()) {
+    for (const [candidateKey, candidatePlayer] of this._players.entries()) {
+      if (this._isPlayerActive(candidateKey, candidatePlayer, nowMs)) {
+        continue;
+      }
+      this._players.delete(candidateKey);
+      this._activeUntilByCue.delete(candidateKey);
+      this._playTokens[candidateKey] = (this._playTokens[candidateKey] || 0) + 1;
+      this._releasePlayer(candidatePlayer);
+      return true;
+    }
+    return false;
+  }
+
   _getOrCreatePlayer(cueKey) {
     if (this._disposed || typeof createAudioPlayer !== 'function') {
       return null;
     }
-    if (this._players[cueKey]) {
-      return this._players[cueKey];
+    const existing = this._players.get(cueKey);
+    if (existing) {
+      this._players.delete(cueKey);
+      this._players.set(cueKey, existing);
+      return existing;
+    }
+    if (this._players.size >= MAX_CACHED_PLAYERS) {
+      const evicted = this._evictLeastRecentlyUsedInactivePlayer(Date.now());
+      if (!evicted) {
+        return null;
+      }
     }
     try {
       const uri = this._getDataUri(cueKey);
@@ -972,7 +1024,7 @@ export class HidingSpotSfxController {
       player.loop = false;
       player.muted = Boolean(this._muted);
       player.volume = 0;
-      this._players[cueKey] = player;
+      this._players.set(cueKey, player);
       return player;
     } catch {
       return null;
@@ -1049,8 +1101,14 @@ export class HidingSpotSfxController {
       try {
         player.muted = Boolean(this._muted);
         player.volume = finalGain;
+        const durationMs = Math.max(
+          0,
+          Math.ceil((Number(spec.duration) || 0.5) * 1000)
+        );
+        this._activeUntilByCue.set(cueKey, Date.now() + durationMs);
         player.play?.();
       } catch {
+        this._activeUntilByCue.delete(cueKey);
         // Isolate playback errors from gameplay.
       }
     };
@@ -1078,25 +1136,12 @@ export class HidingSpotSfxController {
   }
 
   _releaseAllPlayers() {
-    const keys = Object.keys(this._players);
-    for (let i = 0; i < keys.length; i += 1) {
-      const k = keys[i];
-      const player = this._players[k];
-      this._players[k] = null;
+    for (const [k, player] of this._players.entries()) {
       this._playTokens[k] = (this._playTokens[k] || 0) + 1;
-      if (!player) continue;
-      try {
-        player.volume = 0;
-        player.pause?.();
-        if (typeof player.remove === 'function') {
-          player.remove();
-        } else if (typeof player.release === 'function') {
-          player.release();
-        }
-      } catch {
-        // Ignore teardown errors.
-      }
+      this._releasePlayer(player);
     }
+    this._players.clear();
+    this._activeUntilByCue.clear();
   }
 
   handleAppBackground() {
