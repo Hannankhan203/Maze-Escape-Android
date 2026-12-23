@@ -5131,13 +5131,18 @@ export class HazardAgent {
 
   dispose() {
     if (this.isDisposed) return false;
+    if (this._furnitureHighlightMatMap) {
+      this.setFurnitureHighlighted(false);
+    }
+    if (this._pipesHighlightMatMap) {
+      this.setPipesHighlighted(false);
+    }
     this.isDisposed = true;
     this._syncColliderStates(0);
     this._colliderEntries = [];
     this._customColliderSpecs = null;
     this._interactionHandler = null;
     if (this._furnitureHighlightMatMap) {
-      this.setFurnitureHighlighted(false);
       for (const hiMat of this._furnitureHighlightMatMap.values()) {
         hiMat?.dispose?.();
       }
@@ -5145,7 +5150,6 @@ export class HazardAgent {
       this._furnitureHighlightMatMap = null;
     }
     if (this._pipesHighlightMatMap) {
-      this.setPipesHighlighted(false);
       for (const hiMat of this._pipesHighlightMatMap.values()) {
         hiMat?.dispose?.();
       }

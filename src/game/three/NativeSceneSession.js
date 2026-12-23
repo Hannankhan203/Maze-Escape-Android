@@ -2026,7 +2026,13 @@ export class NativeSceneSession {
   }
 
   _emitEnemyAudioEvent(payload) {
-    if (this.isDisposed || !this._onEnemyAudioEvent || !payload) return;
+    if (
+      (this.isDisposed && !(this._isDisposing && payload?.action === 'stop')) ||
+      !this._onEnemyAudioEvent ||
+      !payload
+    ) {
+      return;
+    }
     try {
       this._onEnemyAudioEvent(payload);
     } catch {
@@ -2047,7 +2053,16 @@ export class NativeSceneSession {
   }
 
   _emitHazardAudioEvent(payload) {
-    if (this.isDisposed || !this._onHazardAudioEvent || !payload) return false;
+    const allowDisposeTeardown =
+      this._isDisposing &&
+      (payload?.action === 'stop' || payload?.action === 'stop_duct');
+    if (
+      (this.isDisposed && !allowDisposeTeardown) ||
+      !this._onHazardAudioEvent ||
+      !payload
+    ) {
+      return false;
+    }
     try {
       return Boolean(this._onHazardAudioEvent(payload));
     } catch {
@@ -2123,7 +2138,7 @@ export class NativeSceneSession {
   }
 
   _emitStopDuctClearingAudio(opts = {}) {
-    if (this.isDisposed) return false;
+    if (this.isDisposed && !this._isDisposing) return false;
     const ev = this._hazardAudioEventScratch;
     if (!ev) return false;
     ev.action = 'stop_duct';
@@ -4339,7 +4354,11 @@ export class NativeSceneSession {
   }
 
   _emitHorrorCallback(cb, payload) {
-    if (this.isDisposed || typeof cb !== 'function') return;
+    const allowDisposeTeardown =
+      this._isDisposing && payload?.reason === 'dispose';
+    if ((this.isDisposed && !allowDisposeTeardown) || typeof cb !== 'function') {
+      return;
+    }
     try {
       cb(payload);
     } catch {
@@ -10548,6 +10567,7 @@ export class NativeSceneSession {
   dispose() {
     if (this.isDisposed) return false;
     this.isDisposed = true;
+    this._isDisposing = true;
     this._stagedHighPending = false;
     this._flashlightShadowActivated = false;
     this._configGeneration += 1;
@@ -10766,6 +10786,7 @@ export class NativeSceneSession {
       type: null,
       reason: 'dispose',
     });
+    this._isDisposing = false;
     this._onFurnitureCue = null;
     this._onHidingAudioEvent = null;
     this._onEnemyAudioFrame = null;

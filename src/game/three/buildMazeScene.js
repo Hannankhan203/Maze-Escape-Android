@@ -1062,12 +1062,6 @@ function createMazeSceneController({
       if (parts.hazardDecoysGroup) {
         syncHazardDecoysQuality(parts.hazardDecoysGroup, nextPreset);
       }
-      if (parts.hazardsGroup) {
-        syncHazardsQuality(parts.hazardsGroup, nextPreset, {
-          particlesEnabled: activeConfig?.environment?.particlesEnabled !== false,
-          reducedMotion: Boolean(activeConfig?.reducedMotion),
-        });
-      }
       if (parts.hazardManager && !parts.hazardManager.isDisposed) {
         parts.hazardManager.qualityPreset = nextPreset;
       }
