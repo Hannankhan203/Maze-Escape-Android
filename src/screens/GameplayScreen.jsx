@@ -6363,6 +6363,7 @@ export default function GameplayScreen({
             isExitLocked={Boolean(sessionProgress?.isExitLocked)}
             controlsEnabled={!isGameplayInputLocked && !isGameOver && !hasWon}
             wayfinderEnabled={wayfinderEnabled}
+            visible={isMinimapVisible}
             maxAllowedHeight={availableMinimapHeight}
           />
         </View>

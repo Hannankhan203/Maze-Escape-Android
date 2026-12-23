@@ -10,6 +10,7 @@ import React, {
 } from 'react';
 import {
   Animated,
+  Image,
   PixelRatio,
   StyleSheet,
   Text,
@@ -22,7 +23,6 @@ import {
   MINIMAP_DEFAULT_WIDTH,
   MINIMAP_PADDING,
   applyMinimapRevealEffects,
-  buildDiscoveredTerrainRuns,
   buildMinimapSnapshot,
   computeMinimapHazardsStateMeta,
   computeMinimapPlayerCoords,
@@ -35,6 +35,10 @@ import {
   resolveVisibleMinimapEnemies,
   resolveVisibleMinimapHazards,
 } from '../../game/mechanics/minimap';
+import {
+  buildMinimapTerrainRaster,
+  createTerrainRasterScratch,
+} from '../../game/mechanics/minimapTerrainRaster';
 import {
   DEFAULT_MAX_WAYFINDER_HINTS,
   WAYFINDER_HINT_DURATION_MS,
@@ -130,35 +134,38 @@ function computeWayfinderRotationDeg(direction) {
   }
 }
 
-const TerrainLayer = memo(function TerrainLayer({
-  runs,
+export const TerrainLayer = memo(function TerrainLayer({
+  terrainRaster,
   cellSize,
   offsetX,
   offsetY,
 }) {
-  if (!Array.isArray(runs) || runs.length === 0 || !(cellSize > 0)) {
+  if (!terrainRaster?.source || !(cellSize > 0)) {
     return null;
   }
-  const tileH = cellSize + 0.35;
+  const width = terrainRaster.cols * cellSize;
+  const height = terrainRaster.rows * cellSize;
+  if (!(width > 0) || !(height > 0)) {
+    return null;
+  }
 
   return (
-    <View style={StyleSheet.absoluteFill} pointerEvents="none">
-      {runs.map((run) => (
-        <View
-          key={run.key}
-          style={{
-            position: 'absolute',
-            left: offsetX + run.colStart * cellSize,
-            top: offsetY + run.row * cellSize,
-            width: run.colSpan * cellSize + 0.35,
-            height: tileH,
-            backgroundColor: run.isWall
-              ? MINIMAP_COLORS.wall
-              : MINIMAP_COLORS.corridor,
-          }}
-        />
-      ))}
-    </View>
+    <Image
+      source={terrainRaster.source}
+      fadeDuration={0}
+      resizeMode="stretch"
+      resizeMethod="scale"
+      accessible={false}
+      pointerEvents="none"
+      testID="minimap-terrain-raster"
+      style={{
+        position: 'absolute',
+        left: offsetX,
+        top: offsetY,
+        width,
+        height,
+      }}
+    />
   );
 });
 
@@ -1214,9 +1221,9 @@ const Minimap3D = forwardRef(function Minimap3D(
     runId = 1,
     currentLevel = null,
     playerCell = null,
-    items = [],
-    keycards = [],
-    echoPath = [],
+    items = EMPTY_ARRAY,
+    keycards = EMPTY_ARRAY,
+    echoPath = EMPTY_ARRAY,
     activeEffects = null,
     hazards = null,
     enemies = null,
@@ -1228,6 +1235,7 @@ const Minimap3D = forwardRef(function Minimap3D(
     echoRevealActive = false,
     watchersEyeActive = false,
     spectralCompassActive = false,
+    visible = true,
     maxAllowedHeight = null,
     testID = 'maze-minimap',
   },
@@ -1316,9 +1324,14 @@ const Minimap3D = forwardRef(function Minimap3D(
   });
   const terrainCacheRef = useRef({
     runKey: '',
+    mazeRef: null,
     discoveredCount: -1,
-    runs: EMPTY_ARRAY,
+    raster: null,
   });
+  const terrainRasterScratchRef = useRef(null);
+  const visibleRef = useRef(Boolean(visible));
+  visibleRef.current = Boolean(visible);
+  const pendingSyncOnVisibleRef = useRef(false);
   const layerCacheRef = useRef(createResetLayerCache());
   const wayfinderRouteCacheRef = useRef({
     runKey: '',
@@ -1362,7 +1375,7 @@ const Minimap3D = forwardRef(function Minimap3D(
   // Scoped visual snapshot for layers that only change on cell/reveal/item/enemy updates
   const [sceneSnapshot, setSceneSnapshot] = useState({
     projection: null,
-    terrainRuns: EMPTY_ARRAY,
+    terrainRaster: null,
     echoDots: EMPTY_ARRAY,
     startMarker: null,
     exitMarker: null,
@@ -1524,9 +1537,11 @@ const Minimap3D = forwardRef(function Minimap3D(
     };
     terrainCacheRef.current = {
       runKey: '',
+      mazeRef: null,
       discoveredCount: -1,
-      runs: EMPTY_ARRAY,
+      raster: null,
     };
+    terrainRasterScratchRef.current = null;
     layerCacheRef.current = createResetLayerCache();
     wayfinderRouteCacheRef.current = {
       runKey: '',
@@ -1572,6 +1587,8 @@ const Minimap3D = forwardRef(function Minimap3D(
       liveMotionRef.current.hazards = null;
       liveMotionRef.current.hazardCount = 0;
       liveMotionRef.current.hazardSignature = 0;
+      terrainRasterScratchRef.current = null;
+      pendingSyncOnVisibleRef.current = false;
       resetInstanceCaches();
     };
   }, [resetInstanceCaches]);
@@ -1946,13 +1963,22 @@ const Minimap3D = forwardRef(function Minimap3D(
       const terrainCache = terrainCacheRef.current;
       if (
         terrainCache.runKey !== data.runKey ||
+        terrainCache.mazeRef !== data.maze ||
         terrainCache.discoveredCount !== exploration.discoveredCount
       ) {
+        if (!terrainRasterScratchRef.current) {
+          terrainRasterScratchRef.current = createTerrainRasterScratch();
+        }
         terrainCache.runKey = data.runKey;
+        terrainCache.mazeRef = data.maze;
         terrainCache.discoveredCount = exploration.discoveredCount;
-        terrainCache.runs = buildDiscoveredTerrainRuns(data.maze, exploration);
+        terrainCache.raster = buildMinimapTerrainRaster(
+          data.maze,
+          exploration,
+          terrainRasterScratchRef.current
+        );
       }
-      const terrainRuns = terrainCache.runs;
+      const terrainRaster = terrainCache.raster;
 
       const layerCache = layerCacheRef.current;
       const isEchoActive = Boolean(data.echoRevealActive);
@@ -2170,7 +2196,7 @@ const Minimap3D = forwardRef(function Minimap3D(
 
       setSceneSnapshot({
         projection: stableProjection,
-        terrainRuns,
+        terrainRaster,
         echoDots: layerCache.echoDots,
         startMarker: layerCache.startMarker,
         exitMarker: layerCache.exitMarker,
@@ -2243,6 +2269,11 @@ const Minimap3D = forwardRef(function Minimap3D(
       liveMotionRef.current.cell.col = playerCell.col;
       liveMotionRef.current.hasCell = true;
     }
+    if (!visibleRef.current) {
+      pendingSyncOnVisibleRef.current = true;
+      return;
+    }
+    pendingSyncOnVisibleRef.current = false;
     syncMinimapVisuals(isRunChange);
   }, [
     maze,
@@ -2266,6 +2297,13 @@ const Minimap3D = forwardRef(function Minimap3D(
     syncMinimapVisuals,
   ]);
 
+  useEffect(() => {
+    if (visible && pendingSyncOnVisibleRef.current) {
+      pendingSyncOnVisibleRef.current = false;
+      syncMinimapVisuals(true);
+    }
+  }, [visible, syncMinimapVisuals]);
+
   const handleCanvasLayout = useCallback(
     (event) => {
       const layout = event?.nativeEvent?.layout;
@@ -2280,6 +2318,10 @@ const Minimap3D = forwardRef(function Minimap3D(
       }
       canvasSizeRef.current.width = w;
       canvasSizeRef.current.height = h;
+      if (!visibleRef.current) {
+        pendingSyncOnVisibleRef.current = true;
+        return;
+      }
       syncMinimapVisuals(true);
     },
     [syncMinimapVisuals]
@@ -2472,6 +2514,10 @@ const Minimap3D = forwardRef(function Minimap3D(
           motion.hazardSignature = nextMeta.signature;
         }
 
+        if (!visibleRef.current) {
+          pendingSyncOnVisibleRef.current = true;
+          return;
+        }
         const nowMs = Date.now();
         if (
           !discreteChange &&
@@ -2544,7 +2590,7 @@ const Minimap3D = forwardRef(function Minimap3D(
 
   const {
     projection,
-    terrainRuns,
+    terrainRaster,
     echoDots,
     startMarker,
     exitMarker,
@@ -2623,9 +2669,9 @@ const Minimap3D = forwardRef(function Minimap3D(
           style={styles.canvasSurface}
           testID="minimap-canvas-surface"
         >
-          {/* Layer 1 & 2: Explored Wall & Corridor Terrain Runs */}
+          {/* Layer 1 & 2: Explored Wall & Corridor Terrain Raster */}
           <TerrainLayer
-            runs={terrainRuns}
+            terrainRaster={terrainRaster}
             cellSize={cellSize}
             offsetX={offsetX}
             offsetY={offsetY}
