@@ -369,6 +369,7 @@ export class NativeSceneSession {
     this._lastEmittedExtractionSeqKey = null;
     this._shaftDarknessApplied = false;
     this._isSwappingMaze = false;
+    this._mazeSwapVersion = 0;
     this._activeSeqYaw = null;
     this._activeSceneRunId = options.runId ?? 0;
     this._pendingInitVersion = 0;
@@ -1543,8 +1544,15 @@ export class NativeSceneSession {
           const latest = this._pendingSceneReplacement;
           this._pendingSceneReplacement = null;
           if (latest?.mazeSceneData?.maze?.grid) {
-            const swapped = this.setMaze(latest.mazeSceneData, latest);
-            if (!swapped) {
+            const swapResult = await this.setMazeAsync(latest.mazeSceneData, {
+              ...latest,
+              shouldCancel: checkCancelled,
+            });
+            if (!swapResult.ok && swapResult.status !== 'cancelled') {
+              this._initializing = false;
+              return false;
+            }
+            if (checkCancelled()) {
               this._initializing = false;
               return false;
             }
@@ -9846,51 +9854,99 @@ export class NativeSceneSession {
     this._emitHazardAudioEvent({ action: 'stop', immediate: true });
   }
 
+  _isValidMazeSceneData(nextMazeSceneData) {
+    return Boolean(
+      !this.isDisposed &&
+        this._initialized &&
+        this.scene &&
+        this.renderer &&
+        nextMazeSceneData &&
+        nextMazeSceneData.maze &&
+        Array.isArray(nextMazeSceneData.maze.grid) &&
+        nextMazeSceneData.maze.grid.length > 0
+    );
+  }
+
+  _prepareMazeSwapConfig(options = {}) {
+    const targetConfig = this._renderConfig;
+    const stageHighOnSwap = Boolean(
+      targetConfig?.presetId === 'high' &&
+        !areMazeScenePresetTexturesCached('high')
+    );
+    const builtConfig = stageHighOnSwap
+      ? this._resolveStagedHighFirstFrameConfig(targetConfig)
+      : targetConfig;
+    const deferSwapInactiveShadow = Boolean(
+      targetConfig?.presetId === 'high' &&
+        !(
+          this._flashlightActive &&
+          Number(this._battery) > 0 &&
+          !options?.isGameOver &&
+          !options?.hasWon
+        )
+    );
+    return {
+      targetConfig,
+      stageHighOnSwap,
+      builtConfig,
+      deferSwapInactiveShadow,
+    };
+  }
+
+  _rollbackFailedMazeSwap(nextController, nextPlayerController) {
+    try {
+      nextPlayerController?.dispose?.();
+    } catch {
+      // Ignore rollback player disposal errors.
+    }
+    try {
+      nextController?.dispose?.();
+    } catch {
+      // Ignore rollback scene disposal errors.
+    }
+    try {
+      const rollbackConfig =
+        this._appliedPresetId &&
+        this._appliedPresetId !== this._renderConfig?.presetId
+          ? resolveRenderConfig({
+              ...this._renderConfigInput,
+              qualityPreset: this._appliedPresetId,
+            })
+          : this._renderConfig;
+      this.mazeController?.applyConfig?.(rollbackConfig, {
+        renderer: this.renderer,
+      });
+    } catch {
+      // Ignore fog/light restore errors during rollback.
+    }
+  }
+
   /**
    * Non-destructive persistent-session level/maze replacement (`setMaze`).
    * Reuses the existing GL context, Three.js renderer, scene, camera, cameraRig,
    * and shared texture pool ownership without unmounting GLView.
    */
   setMaze(nextMazeSceneData, options = {}) {
-    if (
-      this.isDisposed ||
-      !this._initialized ||
-      !this.scene ||
-      !this.renderer ||
-      !nextMazeSceneData ||
-      !nextMazeSceneData.maze ||
-      !Array.isArray(nextMazeSceneData.maze.grid) ||
-      nextMazeSceneData.maze.grid.length === 0
-    ) {
+    if (!this._isValidMazeSceneData(nextMazeSceneData)) {
       return false;
     }
 
     if (this._isSwappingMaze) {
       return false;
     }
+    this._mazeSwapVersion += 1;
     this._isSwappingMaze = true;
 
     try {
       // Phase A: Build replacement maze scenery & player controller atomically
       // before cancelling sequences or disposing the active maze so a failed
       // build never corrupts the live session.
-      const targetConfig = this._renderConfig;
-      const stageHighOnSwap = Boolean(
-        targetConfig?.presetId === 'high' &&
-          !areMazeScenePresetTexturesCached('high')
-      );
-      const builtConfig = stageHighOnSwap
-        ? this._resolveStagedHighFirstFrameConfig(targetConfig)
-        : targetConfig;
-      const deferSwapInactiveShadow = Boolean(
-        targetConfig?.presetId === 'high' &&
-          !(
-            this._flashlightActive &&
-            Number(this._battery) > 0 &&
-            !options?.isGameOver &&
-            !options?.hasWon
-          )
-      );
+      const {
+        targetConfig,
+        stageHighOnSwap,
+        builtConfig,
+        deferSwapInactiveShadow,
+      } = this._prepareMazeSwapConfig(options);
       const maze = nextMazeSceneData.maze;
       let nextController = null;
       let nextPlayerController = null;
@@ -9924,37 +9980,173 @@ export class NativeSceneSession {
               : PLAYER_ROTATION_MODES.FOLLOW,
         });
       } catch {
-        try {
-          nextPlayerController?.dispose?.();
-        } catch {
-          // Ignore rollback player disposal errors.
-        }
-        try {
-          nextController?.dispose?.();
-        } catch {
-          // Ignore rollback scene disposal errors.
-        }
-        try {
-          const rollbackConfig =
-            this._appliedPresetId &&
-            this._appliedPresetId !== this._renderConfig?.presetId
-              ? resolveRenderConfig({
-                  ...this._renderConfigInput,
-                  qualityPreset: this._appliedPresetId,
-                })
-              : this._renderConfig;
-          this.mazeController?.applyConfig?.(rollbackConfig, {
-            renderer: this.renderer,
-          });
-        } catch {
-          // Ignore fog/light restore errors during rollback.
-        }
+        this._rollbackFailedMazeSwap(nextController, nextPlayerController);
         return false;
       }
 
-      // Phase B: Candidate build succeeded; cleanly tear down the old maze
-      // inside the persistent GL/renderer/scene/cameraRig session.
-      this._clearLiveConfigDebounce();
+      return this._commitMazeSwap(
+        nextMazeSceneData,
+        options,
+        builtConfig,
+        stageHighOnSwap,
+        targetConfig,
+        nextController,
+        nextPlayerController
+      );
+    } finally {
+      this._isSwappingMaze = false;
+    }
+  }
+
+  /**
+   * Cooperative asynchronous replacement (`setMazeAsync`) for gameplay-critical
+   * rebuilds (restart, level advance, cloud-save restore, and post-init catch-up).
+   *
+   * Yields across procedural texture generation and subsystem construction via
+   * `buildMazeSceneAsync`, invalidates older overlapping requests via
+   * `_mazeSwapVersion`, preserves the live maze until commit, and disposes any
+   * abandoned or failed candidate resources cleanly.
+   *
+   * Returns `{ ok: true, status: 'swapped' }`,
+   * `{ ok: false, status: 'cancelled' }`, or
+   * `{ ok: false, status: 'failed', error? }`.
+   */
+  async setMazeAsync(nextMazeSceneData, options = {}) {
+    if (!this._isValidMazeSceneData(nextMazeSceneData)) {
+      return { ok: false, status: 'failed' };
+    }
+
+    const swapVersion = ++this._mazeSwapVersion;
+    const isSuperseded = () =>
+      this.isDisposed ||
+      !this._initialized ||
+      this._mazeSwapVersion !== swapVersion ||
+      (typeof options?.shouldCancel === 'function' &&
+        Boolean(options.shouldCancel()));
+
+    if (isSuperseded()) {
+      return { ok: false, status: 'cancelled' };
+    }
+
+    const {
+      targetConfig,
+      stageHighOnSwap,
+      builtConfig,
+      deferSwapInactiveShadow,
+    } = this._prepareMazeSwapConfig(options);
+    const maze = nextMazeSceneData.maze;
+    let nextController = null;
+    let nextPlayerController = null;
+
+    try {
+      nextController = await buildMazeSceneAsync(
+        this.scene,
+        builtConfig,
+        nextMazeSceneData,
+        {
+          renderer: this.renderer,
+          deferInactiveShadowCast: deferSwapInactiveShadow,
+          onFurnitureCue: (cuePayload) => this._emitFurnitureCue(cuePayload),
+          onHidingAudioEvent: (audioPayload) =>
+            this._dispatchSpotManagerAudioEvent(audioPayload),
+          onFlareImpact: (swept, slot) =>
+            this._handleFlareProjectileImpact(swept, slot),
+          shouldCancel: isSuperseded,
+        }
+      );
+
+      if (isSuperseded()) {
+        if (nextController) {
+          this._rollbackFailedMazeSwap(nextController, null);
+        }
+        return { ok: false, status: 'cancelled' };
+      }
+
+      if (!nextController) {
+        return { ok: false, status: 'failed' };
+      }
+
+      if (typeof this._preuploadTexturesInSlicesAsync === 'function') {
+        const presetTextures =
+          typeof nextController.collectPresetTextures === 'function'
+            ? nextController.collectPresetTextures(builtConfig.presetId)
+            : null;
+        const uploadResult = await this._preuploadTexturesInSlicesAsync(
+          presetTextures,
+          {
+            shouldCancel: isSuperseded,
+            sliceMs: 6,
+          }
+        );
+        if (!uploadResult?.completed || isSuperseded()) {
+          this._rollbackFailedMazeSwap(nextController, null);
+          return { ok: false, status: 'cancelled' };
+        }
+        if (uploadResult.uploadedAny) {
+          await yieldToEventLoop();
+          if (isSuperseded()) {
+            this._rollbackFailedMazeSwap(nextController, null);
+            return { ok: false, status: 'cancelled' };
+          }
+        }
+      }
+
+      nextPlayerController = new PlayerController({
+        playerGroup: nextController.playerGroup || null,
+        maze,
+        sceneryState: nextController.elevatorSceneryGroup || null,
+        propColliders: nextController.propColliders || null,
+        rotationMode:
+          builtConfig.cameraRig.thirdPersonMode ===
+          THIRD_PERSON_CAMERA_MODES.FREE_LOOK
+            ? PLAYER_ROTATION_MODES.FREE_LOOK
+            : PLAYER_ROTATION_MODES.FOLLOW,
+      });
+    } catch (error) {
+      this._rollbackFailedMazeSwap(nextController, nextPlayerController);
+      if (isSuperseded()) {
+        return { ok: false, status: 'cancelled' };
+      }
+      return { ok: false, status: 'failed', error };
+    }
+
+    if (isSuperseded() || this._isSwappingMaze) {
+      this._rollbackFailedMazeSwap(nextController, nextPlayerController);
+      return { ok: false, status: 'cancelled' };
+    }
+
+    this._isSwappingMaze = true;
+    try {
+      const committed = this._commitMazeSwap(
+        nextMazeSceneData,
+        options,
+        builtConfig,
+        stageHighOnSwap,
+        targetConfig,
+        nextController,
+        nextPlayerController
+      );
+      return committed
+        ? { ok: true, status: 'swapped' }
+        : { ok: false, status: 'failed' };
+    } finally {
+      this._isSwappingMaze = false;
+    }
+  }
+
+  _commitMazeSwap(
+    nextMazeSceneData,
+    options,
+    builtConfig,
+    stageHighOnSwap,
+    targetConfig,
+    nextController,
+    nextPlayerController
+  ) {
+    const maze = nextMazeSceneData.maze;
+    // Phase B: Candidate build succeeded; cleanly tear down the old maze
+    // inside the persistent GL/renderer/scene/cameraRig session.
+    this._clearLiveConfigDebounce();
       if (this._applyingVisualConfig || this._stagedHighPending) {
         this._configGeneration += 1;
         this._applyingVisualConfig = false;
@@ -10393,20 +10585,17 @@ export class NativeSceneSession {
           this._beginPendingConfigFlush({ startLoopOnCommit: true });
         }
         return true;
-      } catch (commitError) {
-        this._initialized = false;
-        this.pause();
-        if (!this.isDisposed && this._onError) {
-          this._onError(
-            commitError instanceof Error
-              ? commitError
-              : new Error(String(commitError))
-          );
-        }
-        return false;
+    } catch (commitError) {
+      this._initialized = false;
+      this.pause();
+      if (!this.isDisposed && this._onError) {
+        this._onError(
+          commitError instanceof Error
+            ? commitError
+            : new Error(String(commitError))
+        );
       }
-    } finally {
-      this._isSwappingMaze = false;
+      return false;
     }
   }
 
@@ -11149,6 +11338,7 @@ export class NativeSceneSession {
     this._pendingExtractionCell = null;
     this._initialGameplayStateToSync = null;
     this._pendingInitVersion += 1;
+    this._mazeSwapVersion += 1;
     this._pendingSceneReplacement = null;
     this._onFirstFrame = null;
     this._onContextLost = null;

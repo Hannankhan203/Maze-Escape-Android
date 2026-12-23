@@ -191,6 +191,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   const initWatchdogTimerRef = useRef(null);
   const lastFailureTokenRef = useRef(-1);
   const highestRequestedRunIdRef = useRef(runId);
+  const activeSwapRequestRef = useRef(0);
   const pendingSwapRef = useRef(null);
   const onReadyRef = useRef(onReady);
   const onErrorRef = useRef(onError);
@@ -1595,6 +1596,13 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     }
 
     pendingSwapRef.current = null;
+    const swapRequestId = ++activeSwapRequestRef.current;
+    const isSwapCancelled = () =>
+      !isMountedRef.current ||
+      sessionRef.current !== session ||
+      session.isDisposed ||
+      activeSwapRequestRef.current !== swapRequestId;
+
     resetCameraGesture();
     resetMovementInput();
 
@@ -1602,48 +1610,70 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       session.pause?.();
     }
 
-    const swapped = session.setMaze(activeMazeSceneData, replacementPayload);
+    session
+      .setMazeAsync(activeMazeSceneData, {
+        ...replacementPayload,
+        shouldCancel: isSwapCancelled,
+      })
+      .then((result) => {
+        if (isSwapCancelled() || result?.status === 'cancelled') {
+          return;
+        }
+        if (!result?.ok) {
+          isViewportFrameReadyRef.current = false;
+          setIsViewportFrameReady(false);
+          disposeActiveSession({ preserveState: true });
+          reportViewportFailure(
+            result?.error instanceof Error
+              ? result.error
+              : new Error('Failed to rebuild the 3D maze for the new run.'),
+            'Unable to reload the 3D maze on restart. You can retry the viewport or return to the menu.'
+          );
+          return;
+        }
 
-    if (!swapped) {
-      if (sessionRef.current === session && !session.isDisposed) {
+        builtSceneIdentityRef.current = {
+          session,
+          runId,
+          mazeSceneData: activeMazeSceneData,
+        };
+        persistedStateRef.current =
+          initialPersistenceSnapshotRef.current || null;
+        sessionSyncedGameplayRef.current = session;
+        viewportErrorRef.current = null;
+        isViewportFrameReadyRef.current = true;
+        setViewportError(null);
+        setIsViewportFrameReady(true);
+        clearInitWatchdog();
+        if (effectivePausedRef.current) {
+          session.pause();
+          session.renderSingleFrame?.();
+        } else {
+          session.resume();
+        }
+        onMazeSwappedRef.current?.({
+          maze: activeMazeSceneData?.maze || null,
+          runId,
+          level:
+            activeMazeSceneData?.metadata?.level ??
+            activeMazeSceneData?.maze?.level ??
+            null,
+        });
+      })
+      .catch((swapError) => {
+        if (isSwapCancelled()) {
+          return;
+        }
         isViewportFrameReadyRef.current = false;
         setIsViewportFrameReady(false);
         disposeActiveSession({ preserveState: true });
         reportViewportFailure(
-          new Error('Failed to rebuild the 3D maze for the new run.'),
+          swapError instanceof Error
+            ? swapError
+            : new Error('Failed to rebuild the 3D maze for the new run.'),
           'Unable to reload the 3D maze on restart. You can retry the viewport or return to the menu.'
         );
-      }
-      return;
-    }
-
-    builtSceneIdentityRef.current = {
-      session,
-      runId,
-      mazeSceneData: activeMazeSceneData,
-    };
-    persistedStateRef.current =
-      initialPersistenceSnapshotRef.current || null;
-    sessionSyncedGameplayRef.current = session;
-    viewportErrorRef.current = null;
-    isViewportFrameReadyRef.current = true;
-    setViewportError(null);
-    setIsViewportFrameReady(true);
-    clearInitWatchdog();
-    if (effectivePausedRef.current) {
-      session.pause();
-      session.renderSingleFrame?.();
-    } else {
-      session.resume();
-    }
-    onMazeSwappedRef.current?.({
-      maze: activeMazeSceneData?.maze || null,
-      runId,
-      level:
-        activeMazeSceneData?.metadata?.level ??
-        activeMazeSceneData?.maze?.level ??
-        null,
-    });
+      });
   }, [
     activeMazeSceneData,
     clearInitWatchdog,
@@ -2068,7 +2098,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
 
         session
           .initializeAsync({ isCancelled })
-          .then((initialized) => {
+          .then(async (initialized) => {
             if (!initialized) {
               if (!isCancelled()) {
                 disposeActiveSession({ preserveState: true });
@@ -2095,7 +2125,11 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
                 (latestRunId === builtRunId && latestSceneData !== builtSceneData))
             ) {
               pendingSwapRef.current = null;
-              const swapped = session.setMaze(latestSceneData, {
+              const catchupRequestId = ++activeSwapRequestRef.current;
+              const isCatchupCancelled = () =>
+                isCancelled() ||
+                activeSwapRequestRef.current !== catchupRequestId;
+              const swapResult = await session.setMazeAsync(latestSceneData, {
                 runId: latestRunId,
                 persistenceSnapshot: initialPersistenceSnapshotRef.current,
                 gameplayState: initialGameplayStateRef.current,
@@ -2106,12 +2140,18 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
                     levelTransitionStateRef.current?.active
                 ),
                 skipExtractionSequence: skipExtractionSequenceRef.current,
+                shouldCancel: isCatchupCancelled,
               });
-              if (!swapped) {
+              if (isCatchupCancelled() || swapResult?.status === 'cancelled') {
+                return;
+              }
+              if (!swapResult?.ok) {
                 if (sessionRef.current === session && !session.isDisposed) {
                   disposeActiveSession({ preserveState: true });
                   reportViewportFailure(
-                    new Error('Failed to load the requested 3D maze.'),
+                    swapResult?.error instanceof Error
+                      ? swapResult.error
+                      : new Error('Failed to load the requested 3D maze.'),
                     'Unable to load the requested 3D scene on this device.'
                   );
                 }
