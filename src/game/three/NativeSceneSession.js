@@ -442,6 +442,10 @@ export class NativeSceneSession {
     this._preuploadedTextures = typeof WeakSet === 'function' ? new WeakSet() : null;
     this._stagedHighPending = false;
     this._flashlightShadowActivated = false;
+    this._flashlightShadowPrewarmToken = 0;
+    this._flashlightShadowPrewarmInFlight = false;
+    this._flashlightShadowPrewarmTargetKey = null;
+    this._flashlightShadowPrewarmedKey = null;
 
     this._sharedPoolOwnerToken = Symbol('native-scene-session');
     acquireSharedPools(this._sharedPoolOwnerToken);
@@ -7590,6 +7594,7 @@ export class NativeSceneSession {
       if (this._flashlightShadowCache) {
         this._flashlightShadowCache.hadShadowMap = false;
       }
+      this._invalidateFlashlightShadowPrewarm();
     }
 
     spot.shadow.focus = FLASHLIGHT_SHADOW_SETTINGS.focus;
@@ -7610,6 +7615,7 @@ export class NativeSceneSession {
         this._flashlightShadowCache.mapSize = targetSize;
         this._flashlightShadowCache.dirty = true;
       }
+      this._invalidateFlashlightShadowPrewarm();
     } else if (
       !wasEnabled ||
       mapResized ||
@@ -7920,7 +7926,386 @@ export class NativeSceneSession {
       this._updateFlashlightShadowCache();
     }
 
+    if (
+      shadersCompiled &&
+      !skipRender &&
+      shadowsEnabled &&
+      spot?.castShadow &&
+      spot?.shadow?.map
+    ) {
+      this._flashlightShadowPrewarmedKey =
+        this._resolveFlashlightShadowPrewarmKey(this._renderConfig);
+    }
+
     return shadersCompiled;
+  }
+
+  _resolveFlashlightShadowPrewarmKey(effectiveConfig = null) {
+    const cfg = effectiveConfig || this._renderConfig;
+    const presetId =
+      cfg?.presetId ||
+      this._appliedPresetId ||
+      this._renderConfig?.presetId ||
+      '';
+    const mapSize = resolveFlashlightShadowMapSize(presetId);
+    const gen = Number.isFinite(this._mazeGenerationToken)
+      ? this._mazeGenerationToken
+      : 0;
+    return `${gen}|${presetId}|${mapSize}`;
+  }
+
+  _cancelInFlightFlashlightShadowPrewarm() {
+    this._flashlightShadowPrewarmToken =
+      (this._flashlightShadowPrewarmToken || 0) + 1;
+    this._flashlightShadowPrewarmInFlight = false;
+    this._flashlightShadowPrewarmTargetKey = null;
+  }
+
+  _invalidateFlashlightShadowPrewarm() {
+    this._cancelInFlightFlashlightShadowPrewarm();
+    this._flashlightShadowPrewarmedKey = null;
+  }
+
+  _needsFlashlightShadowPrewarm(effectiveConfig = null) {
+    if (
+      this.isDisposed ||
+      !this.renderer ||
+      !this.scene ||
+      !this.camera ||
+      !this.mazeController
+    ) {
+      return false;
+    }
+    const cfg = effectiveConfig || this._renderConfig;
+    const presetId =
+      cfg?.presetId || this._appliedPresetId || this._renderConfig?.presetId;
+    if (
+      presetId === 'performance' ||
+      !this.renderer?.shadowMap?.enabled ||
+      !cfg?.renderer?.shadowsEnabled ||
+      !cfg?.shadows?.enabled
+    ) {
+      return false;
+    }
+    const spot = this.mazeController.spotlight;
+    if (!spot || !spot.shadow) return false;
+    if (this.rendererAdapter?.isContextLost?.()) return false;
+
+    const targetKey = this._resolveFlashlightShadowPrewarmKey(cfg);
+    const hasLiveShadowMap = Boolean(spot.shadow.map);
+    const hasRendered = Boolean(this._flashlightShadowCache?.hasRendered);
+    if (
+      this._flashlightShadowPrewarmedKey === targetKey &&
+      (hasLiveShadowMap || hasRendered) &&
+      Boolean(spot.castShadow)
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  _scheduleFlashlightShadowPrewarm(effectiveConfig = null) {
+    if (this.isDisposed || !this._initialized || this._paused) return false;
+    const cfg = effectiveConfig || this._renderConfig;
+    if (!this._needsFlashlightShadowPrewarm(cfg)) return false;
+
+    const targetKey = this._resolveFlashlightShadowPrewarmKey(cfg);
+    if (
+      this._flashlightShadowPrewarmInFlight &&
+      this._flashlightShadowPrewarmTargetKey === targetKey
+    ) {
+      return false;
+    }
+
+    this._flashlightShadowPrewarmToken =
+      (this._flashlightShadowPrewarmToken || 0) + 1;
+    const token = this._flashlightShadowPrewarmToken;
+    const startController = this.mazeController;
+    const startScene = this.scene;
+    const startCamera = this.camera;
+    this._flashlightShadowPrewarmInFlight = true;
+    this._flashlightShadowPrewarmTargetKey = targetKey;
+
+    this._runFlashlightShadowPrewarmAsync(
+      cfg,
+      token,
+      targetKey,
+      startController,
+      startScene,
+      startCamera
+    );
+    return true;
+  }
+
+  async _runFlashlightShadowPrewarmAsync(
+    cfg,
+    token,
+    targetKey,
+    startController,
+    startScene,
+    startCamera
+  ) {
+    const isCancelled = () =>
+      this.isDisposed ||
+      !this._initialized ||
+      this._paused ||
+      this.mazeController !== startController ||
+      this.scene !== startScene ||
+      this.camera !== startCamera ||
+      this._flashlightShadowPrewarmToken !== token ||
+      Boolean(this.rendererAdapter?.isContextLost?.());
+
+    const spot = startController?.spotlight;
+    const shadow = spot?.shadow;
+    const presetId =
+      cfg?.presetId || this._appliedPresetId || this._renderConfig?.presetId;
+
+    const configureSpotlightShadowParams = () => {
+      const targetSize = resolveFlashlightShadowMapSize(presetId);
+      shadow.autoUpdate = FLASHLIGHT_SHADOW_SETTINGS.autoUpdate;
+      if (
+        shadow.mapSize &&
+        (shadow.mapSize.width !== targetSize ||
+          shadow.mapSize.height !== targetSize)
+      ) {
+        shadow.mapSize.set(targetSize, targetSize);
+        if (shadow.map) {
+          try {
+            shadow.map.dispose?.();
+          } catch {
+            // Ignore shadow map resize disposal errors.
+          }
+          shadow.map = null;
+        }
+        if (this._flashlightShadowCache) {
+          this._flashlightShadowCache.hadShadowMap = false;
+          this._flashlightShadowCache.hasRendered = false;
+        }
+      }
+      shadow.focus = FLASHLIGHT_SHADOW_SETTINGS.focus;
+      if (shadow.camera) {
+        shadow.camera.near = FLASHLIGHT_SHADOW_SETTINGS.near;
+        shadow.camera.far = FLASHLIGHT_SHADOW_SETTINGS.far;
+        shadow.camera.fov = FLASHLIGHT_SHADOW_SETTINGS.fov;
+        shadow.camera.updateProjectionMatrix?.();
+      }
+      shadow.bias = FLASHLIGHT_SHADOW_SETTINGS.bias;
+      shadow.normalBias = FLASHLIGHT_SHADOW_SETTINGS.normalBias;
+      shadow.radius = FLASHLIGHT_SHADOW_SETTINGS.radius;
+      return targetSize;
+    };
+
+    try {
+      // Cooperative yield #1: step off the frame/commit turn before compiling.
+      await yieldToEventLoop();
+      if (isCancelled() || !spot || !shadow) return;
+      if (
+        presetId === 'performance' ||
+        !this.renderer?.shadowMap?.enabled ||
+        !cfg?.renderer?.shadowsEnabled ||
+        !cfg?.shadows?.enabled
+      ) {
+        return;
+      }
+
+      const targetSize = configureSpotlightShadowParams();
+      const canCompile =
+        typeof this.rendererAdapter?.compileScene === 'function' ||
+        typeof this.renderer?.compile === 'function';
+      let shadersCompiled = false;
+
+      if (canCompile) {
+        const userLitBeforeCompile = Boolean(this._isFlashlightLit());
+        const userActivatedBeforeCompile = Boolean(
+          this._flashlightShadowActivated || userLitBeforeCompile
+        );
+        const prevCastShadow = Boolean(spot.castShadow);
+        const prevVisible = Boolean(spot.visible);
+        const prevIntensity = spot.intensity;
+        const playerGroup = startController.playerGroup;
+        const prevPlayerVisible = playerGroup ? playerGroup.visible : false;
+        const tpGunRoot = playerGroup?.userData?.rig?.flareGun?.root || null;
+        const prevTpGunVisible = tpGunRoot ? tpGunRoot.visible : false;
+        const fpRigRoot = startController.fpWeaponRig?.root || null;
+        const prevFpRigVisible = fpRigRoot ? fpRigRoot.visible : false;
+
+        try {
+          this._syncFlashlightRig?.();
+          spot.visible = true;
+          spot.castShadow = true;
+          startScene.updateMatrixWorld?.(true);
+          if (playerGroup) playerGroup.visible = true;
+          if (tpGunRoot) tpGunRoot.visible = true;
+          if (fpRigRoot) fpRigRoot.visible = true;
+
+          if (typeof this.rendererAdapter?.compileScene === 'function') {
+            this.rendererAdapter.compileScene(startScene, startCamera);
+          } else {
+            this.renderer.compile(startScene, startCamera);
+          }
+          shadersCompiled = true;
+        } catch {
+          shadersCompiled = false;
+        } finally {
+          if (playerGroup) playerGroup.visible = prevPlayerVisible;
+          if (tpGunRoot) tpGunRoot.visible = prevTpGunVisible;
+          if (fpRigRoot) fpRigRoot.visible = prevFpRigVisible;
+          spot.visible = prevVisible || true;
+          // Do not leave castShadow enabled across the upcoming yield unless
+          // gameplay already activated it; wait until allocation completes.
+          if (!userActivatedBeforeCompile && !this._flashlightShadowActivated && !this._isFlashlightLit()) {
+            spot.castShadow = prevCastShadow;
+          }
+          if (!this._isFlashlightLit()) {
+            spot.intensity = prevIntensity;
+          }
+        }
+      }
+
+      // Cooperative yield #2: separate shader compilation from the single
+      // synchronous shadow-map allocation render pass (never presented).
+      await yieldToEventLoop();
+      if (isCancelled()) return;
+
+      const userLitBeforeRender = Boolean(this._isFlashlightLit());
+      const userActivatedBeforeRender = Boolean(
+        this._flashlightShadowActivated || userLitBeforeRender
+      );
+      const canRender =
+        typeof this.rendererAdapter?.renderScene === 'function' ||
+        typeof this.renderer?.render === 'function';
+      let allocationSucceeded = Boolean(shadow.map);
+
+      if (canRender && !allocationSucceeded) {
+        const prevCastShadow = Boolean(spot.castShadow);
+        const prevVisible = Boolean(spot.visible);
+        const prevIntensity = spot.intensity;
+        const prevSpotNeedsUpdate = Boolean(shadow.needsUpdate);
+        const prevRendererShadowNeedsUpdate = Boolean(
+          this.renderer.shadowMap?.needsUpdate
+        );
+        const prevRendererShadowAutoUpdate =
+          this.renderer.shadowMap?.autoUpdate;
+        const prevAutoClear = this.renderer.autoClear;
+        const prevAutoClearColor = this.renderer.autoClearColor;
+        const prevAutoClearDepth = this.renderer.autoClearDepth;
+        const prevRenderTarget =
+          typeof this.renderer.getRenderTarget === 'function'
+            ? this.renderer.getRenderTarget()
+            : undefined;
+
+        try {
+          this._syncFlashlightRig?.();
+          configureSpotlightShadowParams();
+          spot.visible = true;
+          spot.castShadow = true;
+          spot.intensity = userLitBeforeRender ? prevIntensity : 0;
+          shadow.needsUpdate = true;
+          if (this.renderer.shadowMap) {
+            this.renderer.shadowMap.needsUpdate = true;
+          }
+          startScene.updateMatrixWorld?.(true);
+
+          // Render offscreen / without calling presentFrame() so nothing is
+          // visibly shown to the player and no gameplay state advances.
+          if (typeof this.rendererAdapter?.renderScene === 'function') {
+            this.rendererAdapter.renderScene(startScene, startCamera, {
+              skipPresent: true,
+              skipSurfaceSync: true,
+            });
+          } else {
+            this.renderer.render(startScene, startCamera);
+          }
+          allocationSucceeded = Boolean(shadow.map);
+        } catch {
+          allocationSucceeded = false;
+        } finally {
+          if (
+            prevRenderTarget !== undefined &&
+            typeof this.renderer.setRenderTarget === 'function'
+          ) {
+            try {
+              this.renderer.setRenderTarget(prevRenderTarget);
+            } catch {
+              // Ignore render target restore error.
+            }
+          }
+          if (this.renderer.autoClear !== undefined) {
+            this.renderer.autoClear = prevAutoClear;
+          }
+          if (this.renderer.autoClearColor !== undefined) {
+            this.renderer.autoClearColor = prevAutoClearColor;
+          }
+          if (this.renderer.autoClearDepth !== undefined) {
+            this.renderer.autoClearDepth = prevAutoClearDepth;
+          }
+          if (this.renderer.shadowMap) {
+            if (prevRendererShadowAutoUpdate !== undefined) {
+              this.renderer.shadowMap.autoUpdate = prevRendererShadowAutoUpdate;
+            }
+            this.renderer.shadowMap.needsUpdate = allocationSucceeded
+              ? false
+              : prevRendererShadowNeedsUpdate;
+          }
+          spot.visible = prevVisible || true;
+          if (!this._isFlashlightLit()) {
+            spot.intensity = prevIntensity;
+          }
+          if (allocationSucceeded) {
+            shadow.needsUpdate = userLitBeforeRender
+              ? prevSpotNeedsUpdate
+              : false;
+          } else {
+            shadow.needsUpdate = prevSpotNeedsUpdate;
+            if (
+              !userActivatedBeforeRender &&
+              !this._flashlightShadowActivated &&
+              !this._isFlashlightLit()
+            ) {
+              spot.castShadow = prevCastShadow;
+            }
+          }
+        }
+      }
+
+      if (isCancelled()) return;
+
+      if (allocationSucceeded && (shadersCompiled || !canCompile)) {
+        // Keep spotlight shadow resources ready for first active use without
+        // altering gameplay state (_flashlightActive, _battery, spot.intensity).
+        spot.visible = true;
+        spot.castShadow = true;
+        this._flashlightShadowActivated = true;
+        this._flashlightShadowPrewarmedKey = targetKey;
+        if (typeof this._buildShaderCompileSignature === 'function') {
+          this._lastCompiledShaderSignature =
+            this._buildShaderCompileSignature(cfg);
+        }
+        if (this._flashlightShadowCache) {
+          this._flashlightShadowCache.castShadow = true;
+          this._flashlightShadowCache.mapSize = targetSize;
+          this._flashlightShadowCache.hadShadowMap = Boolean(shadow.map);
+          this._flashlightShadowCache.hasRendered = Boolean(shadow.map);
+          if (!this._isFlashlightLit()) {
+            // Keep dirty=true and wasVisible=false so the first lit frame
+            // refreshes depth for the player's live pose using the already
+            // allocated shadow map and compiled shaders.
+            shadow.needsUpdate = false;
+            this._flashlightShadowCache.wasVisible = false;
+            this._flashlightShadowCache.dirty = true;
+          } else {
+            this._flashlightShadowCache.wasVisible = true;
+          }
+        }
+      } else if (this._flashlightShadowPrewarmedKey === targetKey) {
+        this._flashlightShadowPrewarmedKey = null;
+      }
+    } finally {
+      if (this._flashlightShadowPrewarmToken === token) {
+        this._flashlightShadowPrewarmInFlight = false;
+        this._flashlightShadowPrewarmTargetKey = null;
+      }
+    }
   }
 
   _stepFlashlightAndBattery(dt) {
@@ -8697,6 +9082,12 @@ export class NativeSceneSession {
     if (this.isDisposed || !this._running || this._paused) return;
 
     if (this.rendererAdapter?.isContextLost?.()) {
+      this._invalidateFlashlightShadowPrewarm();
+      if (this._flashlightShadowCache) {
+        this._flashlightShadowCache.hadShadowMap = false;
+        this._flashlightShadowCache.hasRendered = false;
+        this._flashlightShadowCache.dirty = true;
+      }
       this.rendererAdapter.dispatchContextLost?.();
       this.pause();
       if (this._onContextLost) {
@@ -9802,6 +10193,8 @@ export class NativeSceneSession {
     }
     if (this.hasPendingVisualConfig() && !this._applyingVisualConfig) {
       this._beginPendingConfigFlush({ startLoopOnCommit: true });
+    } else if (!this._applyingVisualConfig) {
+      this._scheduleFlashlightShadowPrewarm(this._renderConfig);
     }
     return true;
   }
@@ -9809,6 +10202,7 @@ export class NativeSceneSession {
   pause() {
     if (this.isDisposed) return;
     this._clearLiveConfigDebounce();
+    this._cancelInFlightFlashlightShadowPrewarm();
     // Cancel any in-flight async config preparation immediately while keeping
     // _pendingVisualConfig intact so the next resume() applies the latest preset.
     if (this._applyingVisualConfig) {
@@ -10483,6 +10877,7 @@ export class NativeSceneSession {
           }
         }
 
+        this._invalidateFlashlightShadowPrewarm();
         this._flashlightShadowActivated = Boolean(
           this._flashlightActive &&
             Number(this._battery) > 0 &&
@@ -10579,6 +10974,8 @@ export class NativeSceneSession {
           this.renderSingleFrame();
         } else if (this.hasPendingVisualConfig() && !this._applyingVisualConfig) {
           this._beginPendingConfigFlush({ startLoopOnCommit: true });
+        } else if (!this._applyingVisualConfig) {
+          this._scheduleFlashlightShadowPrewarm(builtConfig);
         }
         return true;
     } catch (commitError) {
@@ -10616,6 +11013,8 @@ export class NativeSceneSession {
     }
     if (this.hasPendingVisualConfig() && !this._applyingVisualConfig) {
       this._beginPendingConfigFlush({ startLoopOnCommit: true });
+    } else if (!this._applyingVisualConfig) {
+      this._scheduleFlashlightShadowPrewarm(this._renderConfig);
     }
   }
 
@@ -10729,6 +11128,9 @@ export class NativeSceneSession {
       this._pendingVisualConfig.presetId !== 'high'
     ) {
       this._stagedHighPending = false;
+    }
+    if (!this._paused) {
+      this._scheduleFlashlightShadowPrewarm(nextConfig);
     }
     return true;
   }
@@ -11031,6 +11433,7 @@ export class NativeSceneSession {
     this._isDisposing = true;
     this._stagedHighPending = false;
     this._flashlightShadowActivated = false;
+    this._invalidateFlashlightShadowPrewarm();
     this._configGeneration += 1;
     this._clearLiveConfigDebounce();
     this._pendingVisualConfig = null;
