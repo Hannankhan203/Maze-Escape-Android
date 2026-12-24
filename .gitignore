@@ -13,10 +13,19 @@ expo-env.d.ts
 .kotlin/
 *.orig.*
 *.jks
+*.keystore
 *.p8
 *.p12
 *.key
 *.mobileprovision
+credentials.json
+keystore.properties
+signing.properties
+google-services.json
+
+# Release build artifacts
+*.apk
+*.aab
 
 # Metro
 .metro-health-check*
@@ -31,7 +40,9 @@ yarn-error.*
 *.pem
 
 # local env files
-.env*.local
+.env
+.env.*
+!.env.example
 
 # typescript
 *.tsbuildinfo
@@ -39,6 +50,3 @@ yarn-error.*
 # generated native folders
 /ios
 /android
-
-# Firebase environment configuration
-.env
