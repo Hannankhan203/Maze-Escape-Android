@@ -15,6 +15,7 @@
  */
 
 import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
+import { configureAppAudioMode } from './audioModePolicy';
 import { AUDIO_DEFAULTS } from '../../theme/tokens';
 import { FLASHLIGHT_AUDIO_ASSETS } from './audioAssets';
 
@@ -103,21 +104,7 @@ export class FlashlightSfxController {
       return;
     }
     this._audioModeConfigured = true;
-    try {
-      Promise.resolve(
-        setAudioModeAsync({
-          playsInSilentMode: true,
-          interruptionMode: 'duckOthers',
-          allowsRecording: false,
-          shouldPlayInBackground: false,
-          shouldRouteThroughEarpiece: false,
-        })
-      ).catch(() => {
-        // Proceed safely if audio mode customization is unsupported.
-      });
-    } catch {
-      // Ignore synchronous audio mode setup errors.
-    }
+    configureAppAudioMode(setAudioModeAsync);
   }
 
   _getOrCreatePlayer(key) {

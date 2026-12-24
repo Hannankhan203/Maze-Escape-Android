@@ -1,4 +1,5 @@
 import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
+import { configureAppAudioMode } from './audioModePolicy';
 import { AUDIO_DEFAULTS, TIMING } from '../../theme/tokens';
 import {
   INDUSTRIAL_EVENT_ASSETS,
@@ -481,23 +482,13 @@ export class StartScreenAmbienceController {
       return false;
     }
 
-    try {
-      await setAudioModeAsync({
-        playsInSilentMode: true,
-        interruptionMode: 'duckOthers',
-        allowsRecording: false,
-        shouldPlayInBackground: false,
-        shouldRouteThroughEarpiece: false,
-      });
-      this._audioModeConfigured = true;
-      this._isAvailable = true;
-      return true;
-    } catch {
-      // Some environments (e.g. non-native fallback) may reject setAudioModeAsync
-      // while still allowing createAudioPlayer; attempt playback safely.
-      this._audioModeConfigured = true;
-      return true;
+    const pending = configureAppAudioMode(setAudioModeAsync);
+    if (pending) {
+      await pending;
     }
+    this._audioModeConfigured = true;
+    this._isAvailable = true;
+    return true;
   }
 
   _ensureBedPlayers() {

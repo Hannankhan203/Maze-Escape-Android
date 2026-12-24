@@ -19,6 +19,7 @@
 
 import { Platform } from 'react-native';
 import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
+import { configureAppAudioMode } from './audioModePolicy';
 import { HIDING_SPOT_CONFIG, HIDING_SPOT_TYPES } from '../mechanics/hidingConfig';
 import { AUDIO_DEFAULTS } from '../../theme/tokens';
 
@@ -900,19 +901,7 @@ export class HidingSpotSfxController {
       return;
     }
     this._audioModeConfigured = true;
-    try {
-      Promise.resolve(
-        setAudioModeAsync({
-          playsInSilentMode: true,
-          interruptionMode: 'duckOthers',
-          allowsRecording: false,
-          shouldPlayInBackground: false,
-          shouldRouteThroughEarpiece: false,
-        })
-      ).catch(() => {});
-    } catch {
-      // Ignore audio mode errors.
-    }
+    configureAppAudioMode(setAudioModeAsync);
   }
 
   _getDataUri(cueKey) {

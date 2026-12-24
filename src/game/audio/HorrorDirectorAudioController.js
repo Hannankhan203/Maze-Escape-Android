@@ -20,6 +20,7 @@
 
 import { Platform } from 'react-native';
 import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
+import { configureAppAudioMode } from './audioModePolicy';
 import { AUDIO_DEFAULTS } from '../../theme/tokens';
 import {
   OCCLUSION_MUFFLE_BANDS,
@@ -513,19 +514,7 @@ export class HorrorDirectorAudioController {
       return;
     }
     this._audioModeConfigured = true;
-    try {
-      Promise.resolve(
-        setAudioModeAsync({
-          playsInSilentMode: true,
-          interruptionMode: 'duckOthers',
-          allowsRecording: false,
-          shouldPlayInBackground: false,
-          shouldRouteThroughEarpiece: false,
-        })
-      ).catch(() => {});
-    } catch {
-      // Ignore audio mode configuration errors.
-    }
+    configureAppAudioMode(setAudioModeAsync);
   }
 
   _getRawSamples(recipeKey) {

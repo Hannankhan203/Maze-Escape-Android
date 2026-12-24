@@ -47,6 +47,15 @@ import {
   EnvironmentalFurnitureSfxController,
   MAX_CACHED_PLAYERS as FURNITURE_MAX_CACHED_PLAYERS,
 } from '../../src/game/audio/EnvironmentalFurnitureSfxController';
+import { AdaptiveChaseMusicController } from '../../src/game/audio/AdaptiveChaseMusicController';
+import { CollectibleSfxController } from '../../src/game/audio/CollectibleSfxController';
+import { ElevatorAudioController } from '../../src/game/audio/ElevatorAudioController';
+import { EnemySfxController } from '../../src/game/audio/EnemySfxController';
+import { FlashlightSfxController } from '../../src/game/audio/FlashlightSfxController';
+import { HorrorDirectorAudioController } from '../../src/game/audio/HorrorDirectorAudioController';
+import { PauseMenuAmbienceController } from '../../src/game/audio/PauseMenuAmbienceController';
+import { PlayerVocalController } from '../../src/game/audio/PlayerVocalController';
+import { StartScreenAmbienceController } from '../../src/game/audio/StartScreenAmbienceController';
 
 const ROOT_DIR = path.resolve(__dirname, '../..');
 const AUDIO_DIR = path.join(ROOT_DIR, 'src', 'game', 'audio');
@@ -132,11 +141,11 @@ describe('AND-002 — Global Android audio focus policy', () => {
     expect(configureAppAudioMode(null)).toBeNull();
   });
 
-  test('no audio controller configures mixWithOthers interruptionMode', () => {
+  test('all audio controllers delegate exclusively to configureAppAudioMode with no inline policy', () => {
     const files = fs
       .readdirSync(AUDIO_DIR)
       .filter((name) => name.endsWith('Controller.js'));
-    expect(files.length).toBeGreaterThanOrEqual(12);
+    expect(files.length).toBe(12);
 
     for (const file of files) {
       const content = fs.readFileSync(path.join(AUDIO_DIR, file), 'utf8');
@@ -144,12 +153,28 @@ describe('AND-002 — Global Android audio focus policy', () => {
         file,
         hasMixWithOthers: false,
       });
-      const usesCanonicalPolicy =
-        /interruptionMode:\s*'duckOthers'/.test(content) ||
-        /configureAppAudioMode\(/.test(content);
-      expect({ file, usesCanonicalPolicy }).toEqual({
+      expect({
         file,
-        usesCanonicalPolicy: true,
+        hasInlinePolicy: /interruptionMode\s*:/.test(content),
+      }).toEqual({
+        file,
+        hasInlinePolicy: false,
+      });
+      expect({
+        file,
+        usesSharedHelper: /configureAppAudioMode\(\s*setAudioModeAsync\s*\)/.test(
+          content
+        ),
+      }).toEqual({
+        file,
+        usesSharedHelper: true,
+      });
+      expect({
+        file,
+        importsSharedHelper: /from\s+['"]\.\/audioModePolicy['"]/.test(content),
+      }).toEqual({
+        file,
+        importsSharedHelper: true,
       });
     }
   });
@@ -166,6 +191,107 @@ describe('AND-002 — Global Android audio focus policy', () => {
     );
 
     hazard.dispose();
+  });
+
+  describe.each([
+    { name: 'AdaptiveChaseMusicController', Controller: AdaptiveChaseMusicController },
+    { name: 'CollectibleSfxController', Controller: CollectibleSfxController },
+    { name: 'ElevatorAudioController', Controller: ElevatorAudioController },
+    { name: 'EnemySfxController', Controller: EnemySfxController },
+    {
+      name: 'EnvironmentalFurnitureSfxController',
+      Controller: EnvironmentalFurnitureSfxController,
+    },
+    { name: 'FlashlightSfxController', Controller: FlashlightSfxController },
+    { name: 'HidingSpotSfxController', Controller: HidingSpotSfxController },
+    { name: 'HorrorDirectorAudioController', Controller: HorrorDirectorAudioController },
+    { name: 'PauseMenuAmbienceController', Controller: PauseMenuAmbienceController },
+    { name: 'PlayerVocalController', Controller: PlayerVocalController },
+  ])('AUD-L1 — $name', ({ Controller }) => {
+    test('configures canonical duckOthers policy once, ignores errors, and disposes cleanly', async () => {
+      const controller = new Controller({ master: 0.8, effects: 0.8, muted: false });
+      controller._ensureAudioModeConfigured();
+      controller._ensureAudioModeConfigured();
+
+      expect(mockSetAudioModeAsync).toHaveBeenCalledTimes(1);
+      expect(mockSetAudioModeAsync).toHaveBeenCalledWith(APP_AUDIO_MODE_POLICY);
+      expect(controller._audioModeConfigured).toBe(true);
+
+      // Verify async rejection and sync throw do not escape
+      mockSetAudioModeAsync.mockClear();
+      mockSetAudioModeAsync.mockImplementationOnce(() =>
+        Promise.reject(new Error('rejected mode'))
+      );
+      const rejectCtrl = new Controller({ master: 0.8, effects: 0.8, muted: false });
+      expect(() => rejectCtrl._ensureAudioModeConfigured()).not.toThrow();
+      expect(mockSetAudioModeAsync).toHaveBeenCalledTimes(1);
+      await Promise.resolve();
+
+      mockSetAudioModeAsync.mockClear();
+      mockSetAudioModeAsync.mockImplementationOnce(() => {
+        throw new Error('sync mode error');
+      });
+      const throwCtrl = new Controller({ master: 0.8, effects: 0.8, muted: false });
+      expect(() => throwCtrl._ensureAudioModeConfigured()).not.toThrow();
+      expect(mockSetAudioModeAsync).toHaveBeenCalledTimes(1);
+
+      controller.dispose();
+      rejectCtrl.dispose();
+      throwCtrl.dispose();
+    });
+  });
+
+  test('AUD-L1 — StartScreenAmbienceController preserves async audio mode configuration, error resilience, and disposal', async () => {
+    let resolvePending;
+    mockSetAudioModeAsync.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePending = resolve;
+        })
+    );
+
+    const controller = new StartScreenAmbienceController({
+      master: 0.8,
+      ambience: 0.6,
+      muted: false,
+    });
+    const initPromise = controller._ensureAudioModeConfigured();
+    expect(mockSetAudioModeAsync).toHaveBeenCalledTimes(1);
+    expect(mockSetAudioModeAsync).toHaveBeenCalledWith(APP_AUDIO_MODE_POLICY);
+    expect(controller._audioModeConfigured).toBe(false);
+
+    resolvePending();
+    await expect(initPromise).resolves.toBe(true);
+    expect(controller._audioModeConfigured).toBe(true);
+    expect(controller._isAvailable).toBe(true);
+
+    // Repeated call is a no-op
+    await expect(controller._ensureAudioModeConfigured()).resolves.toBe(true);
+    expect(mockSetAudioModeAsync).toHaveBeenCalledTimes(1);
+
+    // Async rejection still allows safe playback fallback
+    mockSetAudioModeAsync.mockClear();
+    mockSetAudioModeAsync.mockImplementationOnce(() =>
+      Promise.reject(new Error('mode rejected'))
+    );
+    const rejectCtrl = new StartScreenAmbienceController();
+    await expect(rejectCtrl._ensureAudioModeConfigured()).resolves.toBe(true);
+    expect(rejectCtrl._audioModeConfigured).toBe(true);
+    expect(rejectCtrl._isAvailable).toBe(true);
+
+    // Sync throw still allows safe playback fallback
+    mockSetAudioModeAsync.mockClear();
+    mockSetAudioModeAsync.mockImplementationOnce(() => {
+      throw new Error('sync mode error');
+    });
+    const throwCtrl = new StartScreenAmbienceController();
+    await expect(throwCtrl._ensureAudioModeConfigured()).resolves.toBe(true);
+    expect(throwCtrl._audioModeConfigured).toBe(true);
+    expect(throwCtrl._isAvailable).toBe(true);
+
+    controller.dispose();
+    rejectCtrl.dispose();
+    throwCtrl.dispose();
   });
 });
 

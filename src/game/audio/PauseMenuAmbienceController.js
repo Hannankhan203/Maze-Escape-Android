@@ -22,6 +22,7 @@
  */
 
 import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
+import { configureAppAudioMode } from './audioModePolicy';
 import { AUDIO_DEFAULTS } from '../../theme/tokens';
 import {
   INDUSTRIAL_EVENT_ASSETS,
@@ -187,21 +188,7 @@ export class PauseMenuAmbienceController {
       return;
     }
     this._audioModeConfigured = true;
-    try {
-      Promise.resolve(
-        setAudioModeAsync({
-          playsInSilentMode: true,
-          interruptionMode: 'duckOthers',
-          allowsRecording: false,
-          shouldPlayInBackground: false,
-          shouldRouteThroughEarpiece: false,
-        })
-      ).catch(() => {
-        // Non-native or restricted environments can still proceed safely.
-      });
-    } catch {
-      // Ignore synchronous audio mode setup failures in restricted runtimes.
-    }
+    configureAppAudioMode(setAudioModeAsync);
   }
 
   _applyAllVolumes() {
