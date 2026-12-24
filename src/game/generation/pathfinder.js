@@ -689,6 +689,7 @@ export function findCollisionAwarePath(maze, startWorldPos, targetWorldPos, opti
   const maxExpansionsFull = Number.isInteger(options?.maxExpansionsFull)
     ? Math.max(1000, options.maxExpansionsFull)
     : 35000;
+  const allowFullFallback = options?.allowFullFallback !== false;
   const includeEnemyOnly = options?.includeEnemyOnly !== false;
   const clearanceOpts = { includeEnemyOnly, actorType: 'enemy' };
 
@@ -971,12 +972,17 @@ export function findCollisionAwarePath(maze, startWorldPos, targetWorldPos, opti
 
   let usedFullSearch = false;
   let searchResult = null;
-  if (Array.isArray(options?.corridorCells) && options.corridorCells.length > 0) {
+  const hasCorridorScope =
+    Array.isArray(options?.corridorCells) && options.corridorCells.length > 0;
+  if (hasCorridorScope) {
     searchResult = runSubAStar(options.corridorCells, maxExpansionsScoped);
   }
-  if (!searchResult || !searchResult.found) {
+  if ((!searchResult || !searchResult.found) && (!hasCorridorScope || allowFullFallback)) {
     usedFullSearch = true;
     searchResult = runSubAStar(null, maxExpansionsFull);
+  }
+  if (!searchResult) {
+    searchResult = { found: false, nodes: [], expandedCount: 0 };
   }
 
   if (!searchResult.found || searchResult.nodes.length === 0) {

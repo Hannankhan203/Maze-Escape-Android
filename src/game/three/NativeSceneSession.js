@@ -10104,11 +10104,24 @@ export class NativeSceneSession {
         this._syncPlayerAnchorToCameraRig();
       }
 
-      if (this.mazeController?.playerGroup) {
+      const rubbleNeedsHandSync = Boolean(
+        this.rubbleController?.activePiece?.mesh ||
+          this.rubbleController?.isCarrying?.()
+      );
+      const pipesNeedsHandSync = Boolean(
+        this.pipesController?._activeHazard ||
+          this.pipesController?.isCarrying?.() ||
+          this.pipesController?.isHandling?.()
+      );
+      if (this.mazeController?.playerGroup && (rubbleNeedsHandSync || pipesNeedsHandSync)) {
         this.mazeController.playerGroup.updateMatrixWorld(true);
       }
-      this.rubbleController?.syncCarriedMeshToHands?.();
-      this.pipesController?.syncCarriedMeshToHands?.();
+      if (rubbleNeedsHandSync) {
+        this.rubbleController.syncCarriedMeshToHands();
+      }
+      if (pipesNeedsHandSync) {
+        this.pipesController.syncCarriedMeshToHands();
+      }
 
       if (!this.isHidingBlockingHazardInteraction() && !this.isAnyHazardInteractionActive()) {
         const ctx = this._hazardInteractContextScratch;

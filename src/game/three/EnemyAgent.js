@@ -38,6 +38,7 @@ import {
   updateRevenantVortexGeometry,
 } from './buildEnemy.js';
 import { syncEnemyHighContrast } from './highContrastOutlines.js';
+import { normalizeQualityPreset } from './renderConfig.js';
 
 export { ENEMY_ARCHETYPES, ENEMY_TYPES };
 
@@ -1327,6 +1328,10 @@ export class EnemyAgent {
     }
   }
 
+  _isPerformancePreset() {
+    return normalizeQualityPreset(this._qualityPreset) === 'performance';
+  }
+
   setParticlesEnabled(enabled) {
     this._particlesEnabled = Boolean(enabled);
     this._applyRuntimeVisualSettings();
@@ -2468,13 +2473,21 @@ export class EnemyAgent {
     if (!fromPos || !toPos || !this.maze) return null;
     const safeClearance = Math.max(this._getNavigationClearanceRadius(), clearanceRadius || 0);
     const physClearance = this.config?.radius || 0.64;
-    const subRes = findCollisionAwarePath(this.maze, fromPos, toPos, {
+    const isLowPreset = this._isPerformancePreset();
+    const hasCorridorCells = Array.isArray(corridorCells) && corridorCells.length > 0;
+    const subPathOptions = {
       clearanceRadius: safeClearance,
       physicalRadius: physClearance,
       corridorCells,
       preferredLaneBias: this._avoidanceSide !== 0 ? this._avoidanceSide * 0.68 : 0,
       includeEnemyOnly: true,
-    });
+    };
+    if (isLowPreset) {
+      subPathOptions.maxExpansionsScoped = 2500;
+      subPathOptions.maxExpansionsFull = 4500;
+      subPathOptions.allowFullFallback = !hasCorridorCells;
+    }
+    const subRes = findCollisionAwarePath(this.maze, fromPos, toPos, subPathOptions);
     if (subRes.found && subRes.waypoints.length > 0) {
       const lastWp = subRes.waypoints[subRes.waypoints.length - 1];
       const endDist = Math.hypot(lastWp.x - toPos.x, lastWp.z - toPos.z);
@@ -2990,14 +3003,27 @@ export class EnemyAgent {
       }
 
       if (!shapedChainClear) {
-        const globalSubPath = findCollisionAwarePath(this.maze, startPos, finalTarget, {
+        const isLowPreset = this._isPerformancePreset();
+        const hasPathCells = Array.isArray(pathCells) && pathCells.length > 0;
+        const globalSubPathOptions = {
           clearanceRadius,
           physicalRadius: this.config?.radius || 0.64,
           corridorCells: pathCells,
           preferredLaneBias: activeLaneBias,
           preserveOffCenterLane,
           includeEnemyOnly: true,
-        });
+        };
+        if (isLowPreset) {
+          globalSubPathOptions.maxExpansionsScoped = 3500;
+          globalSubPathOptions.maxExpansionsFull = 7000;
+          globalSubPathOptions.allowFullFallback = !hasPathCells;
+        }
+        const globalSubPath = findCollisionAwarePath(
+          this.maze,
+          startPos,
+          finalTarget,
+          globalSubPathOptions
+        );
         if (globalSubPath.found && globalSubPath.waypoints.length > 0) {
           this.currentPathWaypoints = globalSubPath.waypoints;
           this.currentPathIndex = 0;
@@ -3026,6 +3052,8 @@ export class EnemyAgent {
       const smoothed = [];
       let curPos = startPos;
       let candIdx = -1;
+      let detourSearchCount = 0;
+      const maxDetourSearchesPerRepath = this._isPerformancePreset() ? 2 : Infinity;
       const maxPasses = denseCandidates.length + 2;
 
       for (let pass = 0; pass < maxPasses && candIdx < denseCandidates.length - 1; pass += 1) {
@@ -3042,12 +3070,18 @@ export class EnemyAgent {
 
         const chosen = denseCandidates[bestNextIdx];
         if (!checkCorridorLineOfSight(curPos, chosen, this.maze, clearanceRadius)) {
-          const detourSeg = this._buildPropDetourSegment(
-            curPos,
-            chosen,
-            clearanceRadius,
-            pathCells
-          );
+          const detourSeg =
+            detourSearchCount < maxDetourSearchesPerRepath
+              ? this._buildPropDetourSegment(
+                  curPos,
+                  chosen,
+                  clearanceRadius,
+                  pathCells
+                )
+              : null;
+          if (detourSearchCount < maxDetourSearchesPerRepath) {
+            detourSearchCount += 1;
+          }
           if (detourSeg && detourSeg.length > 0) {
             for (let d = 0; d < detourSeg.length; d += 1) {
               smoothed.push(detourSeg[d]);
@@ -3592,7 +3626,14 @@ export class EnemyAgent {
       rig.particleUniforms.uAlertBoost.value = boost;
     }
 
-    const showParticles = Boolean(this._particlesEnabled && !this.isIncapacitated());
+    const showParticles = Boolean(
+      this._particlesEnabled && !this.isIncapacitated()
+    );
+    const shouldUpdateVortex =
+      showParticles &&
+      this.mesh?.visible !== false &&
+      !this._skipFarVisualArticulation &&
+      !this._reducedMotion;
 
     if (rig.particleInner) {
       rig.particleInner.visible = showParticles;
@@ -3604,7 +3645,10 @@ export class EnemyAgent {
             (Math.PI * 2);
         }
         rig.particleInner.position.y = Math.sin(wavePhase * 1.75) * innerBobAmp;
-        if (delta > 0 || rig.particleInner.geometry?.userData?.vortexDirty) {
+        if (
+          shouldUpdateVortex &&
+          (delta > 0 || rig.particleInner.geometry?.userData?.vortexDirty)
+        ) {
           updateRevenantVortexGeometry(
             rig.particleInner.geometry,
             this._spectralTime,
@@ -3626,7 +3670,10 @@ export class EnemyAgent {
         }
         rig.particleOuter.rotation.x = Math.sin(wavePhase * 0.8) * 0.05 * motionScale;
         rig.particleOuter.position.y = Math.cos(wavePhase * 1.2) * outerBobAmp;
-        if (delta > 0 || rig.particleOuter.geometry?.userData?.vortexDirty) {
+        if (
+          shouldUpdateVortex &&
+          (delta > 0 || rig.particleOuter.geometry?.userData?.vortexDirty)
+        ) {
           updateRevenantVortexGeometry(
             rig.particleOuter.geometry,
             this._spectralTime,
@@ -4745,8 +4792,38 @@ export class EnemyAgent {
       }
 
       if (disp < 0.04 * scaledDelta || oscillating) {
+        const isLowPreset = this._isPerformancePreset();
+        const prevStuckTimer = this._stuckTimer;
         if (!oscillating) this._stuckTimer += scaledDelta;
-        if (this._stuckTimer >= 0.5 && this._stuckTimer < 1.0) {
+        if (isLowPreset) {
+          if (prevStuckTimer < 0.5 && this._stuckTimer >= 0.5) {
+            this._needsImmediateRepath = true;
+            this.repathCooldown = Math.min(this.repathCooldown, 0.15);
+          } else if (prevStuckTimer < 1.0 && this._stuckTimer >= 1.0) {
+            this.currentPathWaypoints = [];
+            this.currentPathIndex = 0;
+            this._needsImmediateRepath = true;
+            this.repathCooldown = Math.min(this.repathCooldown, 0.2);
+          } else if (this._stuckTimer >= 1.8) {
+            this._stuckTimer = 0;
+            this.currentPathWaypoints = [];
+            this.currentPathIndex = 0;
+            this._needsImmediateRepath = true;
+            this.repathCooldown = Math.min(this.repathCooldown, 0.25);
+            this._avoidanceSide = this._avoidanceSide !== 0 ? -this._avoidanceSide : 1;
+            this._avoidanceSideTimer = 0.85;
+            if (this.state === ENEMY_STATES.CHASE && !perception.canSee) {
+              this.state = ENEMY_STATES.INVESTIGATE;
+              this.investigateTarget = this.lastKnownPlayerCell || this.getGridCell();
+              this._stuckRecoveryTimer = 2.0;
+            } else if (this.state === ENEMY_STATES.INVESTIGATE) {
+              this.state = ENEMY_STATES.SEARCH;
+              this.searchTimer = this.config.searchDuration;
+            } else if (this.state === ENEMY_STATES.PATROL && this.patrolRoute.length > 0) {
+              this.currentPatrolIndex = (this.currentPatrolIndex + 1) % this.patrolRoute.length;
+            }
+          }
+        } else if (this._stuckTimer >= 0.5 && this._stuckTimer < 1.0) {
           this._needsImmediateRepath = true;
           this.repathCooldown = 0;
         } else if (this._stuckTimer >= 1.0 && this._stuckTimer < 1.8) {

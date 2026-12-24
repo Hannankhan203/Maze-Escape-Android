@@ -1050,6 +1050,29 @@ function createMazeSceneController({
       }
       if (parts.ceilingElectricalGroup) {
         syncCeilingElectricalQuality(parts.ceilingElectricalGroup, nextPreset);
+      } else if (
+        nextPreset !== 'performance' &&
+        activeMaze &&
+        isEnvEnabled(activeMaze, ENVIRONMENTAL_OBJECT_TYPES.CEILING_ELECTRICAL)
+      ) {
+        parts.ceilingElectricalGroup = buildCeilingElectrical(activeMaze, {
+          qualityPreset: nextPreset,
+          ceilingGroup: parts.mazeGroup?.userData?.ceilingGroup || null,
+          ceilingVentsGroup: parts.ceilingVentsGroup,
+          ceilingLightsGroup: parts.ceilingLightsGroup,
+          hazardDecoysGroup: parts.hazardDecoysGroup,
+          ventMetadata:
+            parts.ceilingVentsGroup?.userData?.ventMetadata ||
+            parts.ceilingVentsGroup?.userData?.vents ||
+            [],
+          ductTrunks: parts.ceilingVentsGroup?.userData?.ductTrunks || [],
+          lightFixtures: parts.ceilingLightsGroup?.userData?.fixtures || [],
+          excludedCutouts: shaftCutouts,
+          overheadDecoys: activeMaze.hazardDecoys || null,
+        });
+        if (parts.ceilingElectricalGroup) {
+          root.add(parts.ceilingElectricalGroup);
+        }
       }
       if (parts.structuralDeteriorationGroup) {
         syncStructuralDeteriorationQuality(parts.structuralDeteriorationGroup, nextPreset);
@@ -1212,6 +1235,7 @@ function createMazeSceneController({
   const hazardDecoysStepOptions = {
     reducedMotion: false,
     paused: false,
+    qualityPreset: activeQualityPreset,
   };
   const elevatorShaftLightingStepOptions = {
     reducedMotion: false,
@@ -1779,6 +1803,7 @@ function createMazeSceneController({
       if (parts.hazardDecoysGroup) {
         hazardDecoysStepOptions.reducedMotion = reducedMotion;
         hazardDecoysStepOptions.paused = false;
+        hazardDecoysStepOptions.qualityPreset = qualityPreset;
         stepHazardDecoys(
           parts.hazardDecoysGroup,
           elapsedSec,
@@ -2127,7 +2152,11 @@ export function buildMazeScene(
     }
 
     // 5b. Overhead Electrical Conduits, Ladder Cable Trays & Junction Boxes (Prop #19, y >= 3.05m)
-    if (maze && isEnvEnabled(maze, ENVIRONMENTAL_OBJECT_TYPES.CEILING_ELECTRICAL)) {
+    if (
+      maze &&
+      activeQualityPreset !== 'performance' &&
+      isEnvEnabled(maze, ENVIRONMENTAL_OBJECT_TYPES.CEILING_ELECTRICAL)
+    ) {
       const elecStartMs = onStageTiming ? safePerfNow() : 0;
       parts.ceilingElectricalGroup = buildCeilingElectrical(maze, {
         qualityPreset: activeQualityPreset,
@@ -2680,7 +2709,7 @@ export async function buildMazeSceneAsync(
     }
 
     // 5b. Overhead Electrical Conduits, Ladder Cable Trays & Junction Boxes (Prop #19, y >= 3.05m)
-    if (maze && electricalEnabled) {
+    if (maze && activeQualityPreset !== 'performance' && electricalEnabled) {
       if (!(await checkpoint())) return null;
       const elecStartMs = onStageTiming ? safePerfNow() : 0;
       parts.ceilingElectricalGroup = buildCeilingElectrical(maze, {

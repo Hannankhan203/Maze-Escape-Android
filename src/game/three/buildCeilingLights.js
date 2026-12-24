@@ -152,53 +152,60 @@ export function resolveOverheadPointLightBudget(
   return 0;
 }
 
-function getSharedCeilingLightAssets() {
+function getSharedCeilingLightAssets({ includeHalo = true } = {}) {
   const key = 'ceiling-light-shared-assets-v2';
-  const cached = lightSharedPool.get(key);
-  if (cached && !cached.disposed) return cached;
+  let cached = lightSharedPool.get(key);
+  if (!cached || cached.disposed) {
+    const diffuserGeometry = markSharedResource(new THREE.BoxGeometry(1, 1, 1));
+    cached = {
+      haloTexture: null,
+      diffuserGeometry,
+      haloGeometry: null,
+      disposed: false,
+    };
+    lightSharedPool.set(key, cached);
+  }
 
-  // Procedural 64x64 radial soft glow DataTexture (no CanvasTexture)
-  const size = 64;
-  const data = new Uint8Array(size * size * 4);
-  const half = (size - 1) * 0.5;
-  for (let y = 0; y < size; y += 1) {
-    const dy = (y - half) / half;
-    for (let x = 0; x < size; x += 1) {
-      const dx = (x - half) / half;
-      const dist = Math.min(1, Math.hypot(dx, dy));
-      const core = Math.pow(1 - dist, 2.25);
-      const mid = Math.pow(1 - dist, 1.35) * 0.42;
-      const alpha = clamp(core + mid, 0, 1);
-      const idx = (y * size + x) * 4;
-      data[idx] = 255;
-      data[idx + 1] = 255;
-      data[idx + 2] = 255;
-      data[idx + 3] = clampByte(alpha * 255);
+  if (includeHalo && (!cached.haloTexture || !cached.haloGeometry)) {
+    if (!cached.haloTexture) {
+      // Procedural 64x64 radial soft glow DataTexture (no CanvasTexture)
+      const size = 64;
+      const data = new Uint8Array(size * size * 4);
+      const half = (size - 1) * 0.5;
+      for (let y = 0; y < size; y += 1) {
+        const dy = (y - half) / half;
+        for (let x = 0; x < size; x += 1) {
+          const dx = (x - half) / half;
+          const dist = Math.min(1, Math.hypot(dx, dy));
+          const core = Math.pow(1 - dist, 2.25);
+          const mid = Math.pow(1 - dist, 1.35) * 0.42;
+          const alpha = clamp(core + mid, 0, 1);
+          const idx = (y * size + x) * 4;
+          data[idx] = 255;
+          data[idx + 1] = 255;
+          data[idx + 2] = 255;
+          data[idx + 3] = clampByte(alpha * 255);
+        }
+      }
+
+      const haloTexture = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+      haloTexture.wrapS = THREE.ClampToEdgeWrapping;
+      haloTexture.wrapT = THREE.ClampToEdgeWrapping;
+      haloTexture.generateMipmaps = false;
+      haloTexture.minFilter = THREE.LinearFilter;
+      haloTexture.magFilter = THREE.LinearFilter;
+      haloTexture.colorSpace = THREE.SRGBColorSpace;
+      haloTexture.needsUpdate = true;
+      cached.haloTexture = markSharedResource(haloTexture);
+    }
+    if (!cached.haloGeometry) {
+      const haloGeometry = markSharedResource(new THREE.PlaneGeometry(1, 1));
+      haloGeometry.rotateX(Math.PI * 0.5);
+      cached.haloGeometry = haloGeometry;
     }
   }
 
-  const haloTexture = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
-  haloTexture.wrapS = THREE.ClampToEdgeWrapping;
-  haloTexture.wrapT = THREE.ClampToEdgeWrapping;
-  haloTexture.generateMipmaps = false;
-  haloTexture.minFilter = THREE.LinearFilter;
-  haloTexture.magFilter = THREE.LinearFilter;
-  haloTexture.colorSpace = THREE.SRGBColorSpace;
-  haloTexture.needsUpdate = true;
-  markSharedResource(haloTexture);
-
-  const diffuserGeometry = markSharedResource(new THREE.BoxGeometry(1, 1, 1));
-  const haloGeometry = markSharedResource(new THREE.PlaneGeometry(1, 1));
-  haloGeometry.rotateX(Math.PI * 0.5);
-
-  const bundle = {
-    haloTexture,
-    diffuserGeometry,
-    haloGeometry,
-    disposed: false,
-  };
-  lightSharedPool.set(key, bundle);
-  return bundle;
+  return cached;
 }
 
 export function disposeCeilingLightPools() {
@@ -864,7 +871,10 @@ export function buildCeilingLights(
   const useLambert = !useDetailMaps;
 
   const chunkLayout = providedChunkLayout || createMazeChunkLayout(maze);
-  const shared = getSharedCeilingLightAssets();
+  const presetHalos = Boolean(
+    RENDER_QUALITY_PRESETS[presetId]?.environment?.enableFixtureHalos
+  );
+  const shared = getSharedCeilingLightAssets({ includeHalo: presetHalos });
   const galvSet = getGalvanizedMetalTextureSet(presetId);
 
   // Isolated deterministic RNG stream derived from maze seed
@@ -1135,14 +1145,16 @@ export function buildCeilingLights(
     color: 0xffffff,
   });
 
-  const haloMat = new THREE.MeshBasicMaterial({
-    color: 0xffffff,
-    map: shared.haloTexture,
-    transparent: true,
-    opacity: 0.32,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-  });
+  const haloMat = presetHalos
+    ? new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        map: shared.haloTexture,
+        transparent: true,
+        opacity: 0.32,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      })
+    : null;
 
   const housingsNode = buildHousingsLayer(
     housingBoxes,
@@ -1180,25 +1192,27 @@ export function buildCeilingLights(
     },
   });
 
-  const haloBuilt = buildChunkedInstancedLayerNode({
-    layerName: 'maze-ceiling-light-halos',
-    geometry: shared.haloGeometry,
-    material: haloMat,
-    items: haloItems,
-    getCoords: (item) => ({ x: item.x, z: item.z }),
-    layout: chunkLayout,
-    castShadow: false,
-    receiveShadow: false,
-    trackColors: true,
-    applyInstance: (item, _localIdx, _mesh, outMatrix, outColor) => {
-      const fx = fixtures[item.fixtureIndex];
-      const active = fx && fx.condition !== 'burned_out';
-      tempPos.set(item.x, item.y, item.z);
-      tempScale.set(active ? item.sx : 0.0001, 1, active ? item.sz : 0.0001);
-      outMatrix.compose(tempPos, tempQuat, tempScale);
-      outColor.copy(fx ? fx.baseColor : burnedColor);
-    },
-  });
+  const haloBuilt = presetHalos
+    ? buildChunkedInstancedLayerNode({
+        layerName: 'maze-ceiling-light-halos',
+        geometry: shared.haloGeometry,
+        material: haloMat,
+        items: haloItems,
+        getCoords: (item) => ({ x: item.x, z: item.z }),
+        layout: chunkLayout,
+        castShadow: false,
+        receiveShadow: false,
+        trackColors: true,
+        applyInstance: (item, _localIdx, _mesh, outMatrix, outColor) => {
+          const fx = fixtures[item.fixtureIndex];
+          const active = fx && fx.condition !== 'burned_out';
+          tempPos.set(item.x, item.y, item.z);
+          tempScale.set(active ? item.sx : 0.0001, 1, active ? item.sz : 0.0001);
+          outMatrix.compose(tempPos, tempQuat, tempScale);
+          outColor.copy(fx ? fx.baseColor : burnedColor);
+        },
+      })
+    : null;
 
   // Map each fixture -> chunk mesh & instanceIndex for zero-alloc updates
   const diffuserRefs = Array.isArray(diffuserBuilt?.itemTargets)
@@ -1225,16 +1239,13 @@ export function buildCeilingLights(
   if (housingsNode) group.add(housingsNode);
   if (diffuserBuilt?.node) group.add(diffuserBuilt.node);
   if (haloBuilt?.node) {
-    const presetHalos = Boolean(
-      RENDER_QUALITY_PRESETS[presetId]?.environment?.enableFixtureHalos
-    );
     haloBuilt.node.visible = presetHalos;
     group.add(haloBuilt.node);
   }
 
   const pointLightPool = [];
   const initialBudget = resolveOverheadPointLightBudget(presetId);
-  for (let i = 0; i < CEILING_LIGHT_CONFIG.maxPoolPointLights; i += 1) {
+  for (let i = 0; i < initialBudget; i += 1) {
     const pl = new THREE.PointLight(
       CEILING_LIGHT_PALETTE.pointLightColor,
       0,
@@ -1243,7 +1254,7 @@ export function buildCeilingLights(
     );
     pl.name = `maze-ceiling-pooled-light-${i}`;
     pl.castShadow = false;
-    pl.visible = i < initialBudget;
+    pl.visible = true;
     group.add(pl);
     pointLightPool.push(pl);
   }
@@ -1287,13 +1298,16 @@ export function buildCeilingLights(
     diffuserNode: diffuserBuilt?.node || null,
     diffuserMesh: diffuserBuilt?.node || null,
     haloNode: haloBuilt?.node || null,
+    haloItems: presetHalos ? null : haloItems,
+    chunkLayout,
     housingMat,
     diffuserMat,
     haloMat,
     pointLightPool,
-    activeLightBudget: resolveOverheadPointLightBudget(presetId),
+    activeLightBudget: initialBudget,
     outageState,
     scratch,
+    lastPaintState: null,
     counts: {
       total: fixtures.length,
       working: fixtures.filter((f) => f.condition === 'working').length,
@@ -1456,6 +1470,25 @@ export function stepCeilingLights(
 
   const powerLevel = advanceOutageState(outage, dt, reducedMotion, suppressOutages);
   const effectivePowerLevel = clamp(powerLevel * horrorLightScale, 0, 1.25);
+
+  // Steady-state fast path for LOW / static configurations (skip full fixture loop)
+  if (!allowAnim && !allowHalos && lightBudget <= 0) {
+    const prev = ud.lastPaintState;
+    if (
+      prev &&
+      Math.abs(prev.effectivePowerLevel - effectivePowerLevel) <= 0.004 &&
+      prev.highContrast === highContrast &&
+      prev.allowAnim === false &&
+      prev.allowHalos === false &&
+      prev.lightBudget === 0
+    ) {
+      if (ud.haloNode && ud.haloNode.visible) {
+        ud.haloNode.visible = false;
+      }
+      return true;
+    }
+  }
+
   const fixtures = ud.fixtures;
   const scratch = ud.scratch;
   const dirtyDiffusers = scratch.dirtyDiffuserMeshes;
@@ -1531,6 +1564,22 @@ export function stepCeilingLights(
 
   if (ud.haloNode) {
     ud.haloNode.visible = allowHalos && effectivePowerLevel > 0.02;
+  }
+
+  if (!ud.lastPaintState) {
+    ud.lastPaintState = {
+      effectivePowerLevel,
+      highContrast,
+      allowAnim,
+      allowHalos,
+      lightBudget,
+    };
+  } else {
+    ud.lastPaintState.effectivePowerLevel = effectivePowerLevel;
+    ud.lastPaintState.highContrast = highContrast;
+    ud.lastPaintState.allowAnim = allowAnim;
+    ud.lastPaintState.allowHalos = allowHalos;
+    ud.lastPaintState.lightBudget = lightBudget;
   }
 
   // 2. Position & modulate strictly budgeted non-shadow PointLight pool
@@ -1648,13 +1697,72 @@ export function syncCeilingLightsQuality(
   }
 
   const presetEnv = RENDER_QUALITY_PRESETS[presetId]?.environment;
+  const wantHalos = Boolean(presetEnv?.enableFixtureHalos);
+  if (wantHalos && !ud.haloNode && Array.isArray(ud.haloItems) && ud.haloItems.length > 0 && Array.isArray(ud.fixtures)) {
+    const shared = getSharedCeilingLightAssets({ includeHalo: true });
+    const haloMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      map: shared.haloTexture,
+      transparent: true,
+      opacity: 0.32,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const burnedColor = new THREE.Color(CEILING_LIGHT_PALETTE.burnedOutGlass);
+    const tempPos = new THREE.Vector3();
+    const tempQuat = new THREE.Quaternion();
+    const tempScale = new THREE.Vector3(1, 1, 1);
+    const haloBuilt = buildChunkedInstancedLayerNode({
+      layerName: 'maze-ceiling-light-halos',
+      geometry: shared.haloGeometry,
+      material: haloMat,
+      items: ud.haloItems,
+      getCoords: (item) => ({ x: item.x, z: item.z }),
+      layout: ud.chunkLayout,
+      castShadow: false,
+      receiveShadow: false,
+      trackColors: true,
+      applyInstance: (item, _localIdx, _mesh, outMatrix, outColor) => {
+        const fx = ud.fixtures[item.fixtureIndex];
+        const active = fx && fx.condition !== 'burned_out';
+        tempPos.set(item.x, item.y, item.z);
+        tempScale.set(active ? item.sx : 0.0001, 1, active ? item.sz : 0.0001);
+        outMatrix.compose(tempPos, tempQuat, tempScale);
+        outColor.copy(fx ? fx.baseColor : burnedColor);
+      },
+    });
+    const haloRefs = Array.isArray(haloBuilt?.itemTargets) ? haloBuilt.itemTargets : [];
+    for (let i = 0; i < ud.fixtures.length; i += 1) {
+      const fx = ud.fixtures[i];
+      fx.haloBinding = fx.haloIndex >= 0 ? haloRefs[fx.haloIndex] || null : null;
+    }
+    ud.haloMat = haloMat;
+    ud.haloNode = haloBuilt?.node || null;
+    if (ud.haloNode) {
+      lightsGroup.add(ud.haloNode);
+    }
+  }
   if (ud.haloNode) {
-    ud.haloNode.visible = Boolean(presetEnv?.enableFixtureHalos);
+    ud.haloNode.visible = wantHalos;
   }
 
   const budget = resolveOverheadPointLightBudget(presetId);
   ud.activeLightBudget = budget;
   if (Array.isArray(ud.pointLightPool)) {
+    while (ud.pointLightPool.length < budget) {
+      const idx = ud.pointLightPool.length;
+      const pl = new THREE.PointLight(
+        CEILING_LIGHT_PALETTE.pointLightColor,
+        0,
+        CEILING_LIGHT_CONFIG.pointLightDistance,
+        CEILING_LIGHT_CONFIG.pointLightDecay
+      );
+      pl.name = `maze-ceiling-pooled-light-${idx}`;
+      pl.castShadow = false;
+      pl.visible = true;
+      lightsGroup.add(pl);
+      ud.pointLightPool.push(pl);
+    }
     for (let i = 0; i < ud.pointLightPool.length; i += 1) {
       const withinBudget = i < budget;
       ud.pointLightPool[i].visible = withinBudget;
@@ -1664,6 +1772,7 @@ export function syncCeilingLightsQuality(
     }
   }
 
+  ud.lastPaintState = null;
   ud.qualityPreset = presetId;
   if (options.reducedMotion) {
     stepCeilingLights(lightsGroup, ud.outageState?.lastElapsedSec || 0, {

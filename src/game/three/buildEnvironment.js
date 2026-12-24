@@ -215,8 +215,50 @@ function createEnvironmentBase(
   root.add(lightingGroup);
 
   // -------------------------------------------------------------------------
-  // 2. Outer Recessed Concrete Vault Plinth (beneath maze floor, y = -0.26..-0.68)
+  // 2. Outer Recessed Concrete Vault Plinth (High preset only, lazy on upgrade)
   // -------------------------------------------------------------------------
+  const showBackdropInitially =
+    preset === 'high' && config.environment?.backdropEnabled !== false;
+  let plinthMesh = null;
+  let plinthMat = null;
+  if (showBackdropInitially) {
+    const builtPlinth = buildVaultPlinth(
+      maze,
+      mazeWidth,
+      mazeDepth,
+      resolvedSurfaceSet.floor
+    );
+    plinthMesh = builtPlinth.plinthMesh;
+    plinthMat = builtPlinth.plinthMat;
+    plinthMesh.visible = true;
+    root.add(plinthMesh);
+  }
+
+  return {
+    root,
+    config,
+    preset,
+    resolvedSurfaceSet,
+    mazeWidth,
+    mazeDepth,
+    lightingGroup,
+    lights: {
+      ambientLight,
+      hemiLight,
+      keyLight,
+      fillLight,
+      spiritLanternLight,
+    },
+    useFillLightInitial,
+    plinthMesh,
+    plinthMat,
+    showBackdropInitially,
+    maze,
+    shaftCutouts,
+  };
+}
+
+function buildVaultPlinth(maze, mazeWidth, mazeDepth, floorSurfaceBundle) {
   const plinthWidth = mazeWidth + 4.4;
   const plinthDepth = mazeDepth + 4.4;
   const hatchCutouts =
@@ -258,7 +300,7 @@ function createEnvironmentBase(
   const plinthMat = createTieredMaterial(
     {
       color: ENVIRONMENT_DEFAULTS.plinthColorHex,
-      map: resolvedSurfaceSet.floor.map,
+      map: floorSurfaceBundle?.map || null,
       vertexColors: false,
     },
     { useLambert: true, lambertColorLift: 0.03 }
@@ -269,33 +311,7 @@ function createEnvironmentBase(
     ENVIRONMENT_DEFAULTS.plinthTopY - ENVIRONMENT_DEFAULTS.plinthThickness * 0.5;
   plinthMesh.castShadow = false;
   plinthMesh.receiveShadow = false;
-  const showBackdropInitially =
-    preset === 'high' && config.environment?.backdropEnabled !== false;
-  plinthMesh.visible = showBackdropInitially;
-  root.add(plinthMesh);
-
-  return {
-    root,
-    config,
-    preset,
-    resolvedSurfaceSet,
-    mazeWidth,
-    mazeDepth,
-    lightingGroup,
-    lights: {
-      ambientLight,
-      hemiLight,
-      keyLight,
-      fillLight,
-      spiritLanternLight,
-    },
-    useFillLightInitial,
-    plinthMesh,
-    plinthMat,
-    showBackdropInitially,
-    maze,
-    shaftCutouts,
-  };
+  return { plinthMesh, plinthMat };
 }
 
 function finalizeEnvironment(base, backdropGroup = null) {
@@ -320,14 +336,17 @@ function finalizeEnvironment(base, backdropGroup = null) {
   }
 
   // -------------------------------------------------------------------------
-  // 4. Subtle Floating Subterranean Dust Motes (Preset-Gated, 0 on Performance)
+  // 4. Subtle Floating Subterranean Dust Motes (Preset-Gated, omitted on LOW)
   // -------------------------------------------------------------------------
-  const dustPoints = buildVaultDustPoints(
-    mazeWidth,
-    mazeDepth,
-    ENVIRONMENT_DEFAULTS.maxVaultDustPoints
-  );
-  root.add(dustPoints);
+  let dustPoints = null;
+  if (preset !== 'performance') {
+    dustPoints = buildVaultDustPoints(
+      mazeWidth,
+      mazeDepth,
+      ENVIRONMENT_DEFAULTS.maxVaultDustPoints
+    );
+    root.add(dustPoints);
+  }
 
   root.userData = {
     isEnvironmentRoot: true,
@@ -343,9 +362,12 @@ function finalizeEnvironment(base, backdropGroup = null) {
     plinthMat,
     backdropGroup,
     maze,
+    mazeWidth,
+    mazeDepth,
     shaftCutouts,
     dustPoints,
     activePreset: preset,
+    _lightingSteadyState: false,
   };
 
   return root;
@@ -544,6 +566,18 @@ export function applyEnvironmentConfig(envRoot, scene, renderConfig) {
     ud.backdropGroup.visible = showBackdrop;
   }
 
+  if (showBackdrop && !ud.plinthMesh && ud.maze) {
+    const builtPlinth = buildVaultPlinth(
+      ud.maze,
+      ud.mazeWidth || 13 * CELL_SIZE,
+      ud.mazeDepth || 13 * CELL_SIZE,
+      surfaceSet?.floor
+    );
+    ud.plinthMesh = builtPlinth.plinthMesh;
+    ud.plinthMat = builtPlinth.plinthMat;
+    envRoot.add(ud.plinthMesh);
+  }
+
   if (ud.plinthMesh) {
     ud.plinthMesh.visible = showBackdrop;
   }
@@ -553,13 +587,21 @@ export function applyEnvironmentConfig(envRoot, scene, renderConfig) {
     syncMaterialSurfaceBundle(ud.plinthMat, surfaceSet.floor, false, false, false);
   }
 
-  // Dust motes strictly gated by preset & particlesEnabled (0 on performance)
+  // Dust motes strictly gated by preset & particlesEnabled (omitted on performance)
+  const dustEnabled =
+    Boolean(config.environment?.particlesEnabled) &&
+    preset !== 'performance' &&
+    (config.environment?.maxParticles || 0) > 0;
+  if (dustEnabled && !ud.dustPoints) {
+    ud.dustPoints = buildVaultDustPoints(
+      ud.mazeWidth || 13 * CELL_SIZE,
+      ud.mazeDepth || 13 * CELL_SIZE,
+      ENVIRONMENT_DEFAULTS.maxVaultDustPoints
+    );
+    envRoot.add(ud.dustPoints);
+  }
   if (ud.dustPoints) {
-    const enabled =
-      Boolean(config.environment?.particlesEnabled) &&
-      preset !== 'performance' &&
-      (config.environment?.maxParticles || 0) > 0;
-    const activeCount = enabled
+    const activeCount = dustEnabled
       ? Math.min(
           ud.dustPoints.userData.maxPoints,
           Math.max(0, Math.floor(config.environment.maxParticles))
@@ -571,6 +613,7 @@ export function applyEnvironmentConfig(envRoot, scene, renderConfig) {
     ud.dustPoints.geometry.setDrawRange(0, activeCount);
   }
 
+  ud._lightingSteadyState = false;
   ud.activePreset = preset;
 }
 
@@ -785,8 +828,20 @@ export function stepSpiritLanternLighting(
     ? Math.max(0.03, Math.min(1.25, lightScale))
     : 1;
   const underHorror = Boolean(lightsUnderHorror || Math.abs(s - 1) > 1e-4);
-
   const devBrightnessActive = Boolean(ud.devBrightnessOverrideActive);
+
+  // Fast path: when lantern is off, no horror darkening, and base state was
+  // already applied, skip redundant intensity & fog writes.
+  // Always keep spiritLanternLight.visible === true (invariant enforced above).
+  if (
+    nextWeight === 0 &&
+    prevWeight === 0 &&
+    !underHorror &&
+    !devBrightnessActive &&
+    ud._lightingSteadyState === true
+  ) {
+    return 0;
+  }
 
   const baseLights = ud.baseLightIntensities;
   if (!devBrightnessActive && baseLights && ud.lights) {
@@ -836,6 +891,9 @@ export function stepSpiritLanternLighting(
       : ENVIRONMENT_DEFAULTS.fogDensity;
     scene.fog.density = baseDensity * (1 - 0.48 * nextWeight);
   }
+
+  ud._lightingSteadyState =
+    nextWeight === 0 && !underHorror && !devBrightnessActive;
 
   return nextWeight;
 }

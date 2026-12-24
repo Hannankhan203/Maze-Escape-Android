@@ -304,7 +304,10 @@ export class CollectibleManager {
       const worldPos = gridToWorld(item.row, item.col, activeMaze);
       if (!worldPos) continue;
 
-      const mesh = buildCollectibleItemMesh({ ...item, id });
+      const mesh = buildCollectibleItemMesh(
+        { ...item, id },
+        { qualityPreset: this._qualityPreset }
+      );
       const elevation = Number.isFinite(item.elevation) ? item.elevation : 0;
       if (elevation !== 0) {
         mesh.userData.baseY = (mesh.userData.baseY || 0.9) + elevation;
@@ -495,7 +498,10 @@ export class CollectibleManager {
       const worldPos = gridToWorld(keycard.row, keycard.col, activeMaze);
       if (!worldPos) continue;
 
-      const mesh = buildKeycardMesh({ ...keycard, id });
+      const mesh = buildKeycardMesh(
+        { ...keycard, id },
+        { qualityPreset: this._qualityPreset }
+      );
       const elevation = Number.isFinite(keycard.elevation) ? keycard.elevation : 0;
       if (elevation !== 0) {
         mesh.userData.baseY = (mesh.userData.baseY || 1.02) + elevation;

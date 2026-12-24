@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { COLLECTIBLE_TYPES } from '../mechanics/collectiblesConfig';
 import {
   applyMaterialTierToObject3D,
+  createTieredMaterial,
   disposeMaterialWithTierPeer,
   getMaterialForQualityTier,
   isSharedResource,
@@ -68,11 +69,25 @@ function getPooledGeometry(key, factory) {
   return geo;
 }
 
+let _activeCollectibleUseLambert = null;
+
+function createCollectibleMaterial(params) {
+  return createTieredMaterial(params, {
+    useLambert: Boolean(_activeCollectibleUseLambert),
+  });
+}
+
 function getPooledMaterial(key, factory) {
   let mat = collectibleMatPool.get(key);
   if (!mat) {
     mat = markSharedResource(factory());
     collectibleMatPool.set(key, mat);
+  }
+  if (
+    _activeCollectibleUseLambert !== null &&
+    (mat?.isMeshStandardMaterial || mat?.isMeshLambertMaterial)
+  ) {
+    return getMaterialForQualityTier(mat, _activeCollectibleUseLambert);
   }
   return mat;
 }
@@ -219,7 +234,7 @@ function buildHealthCapsuleParts(group, id, row, col) {
   const glassMat = getPooledMaterial(
     'item:health_capsule:glass',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: COLLECTIBLE_PALETTE.healthPrimary,
         emissive: COLLECTIBLE_PALETTE.healthGore,
         emissiveIntensity: 0.42,
@@ -252,7 +267,7 @@ function buildHealthCapsuleParts(group, id, row, col) {
   const capMat = getPooledMaterial(
     'item:health_capsule:cap',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: 0xdbeafe,
         emissive: 0x475569,
         emissiveIntensity: 0.22,
@@ -271,7 +286,7 @@ function buildHealthCapsuleParts(group, id, row, col) {
   const coreMat = getPooledMaterial(
     'item:health_capsule:core',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: 0xffe4e6,
         emissive: COLLECTIBLE_PALETTE.healthPrimary,
         emissiveIntensity: 0.92,
@@ -295,7 +310,7 @@ function buildHealthCapsuleParts(group, id, row, col) {
   const crossMat = getPooledMaterial(
     'item:health_capsule:cross',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: 0xffffff,
         emissive: 0xfda4af,
         emissiveIntensity: 0.65,
@@ -314,7 +329,7 @@ function buildHealthCapsuleParts(group, id, row, col) {
   const haloMat = getPooledMaterial(
     'item:health_capsule:halo',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: COLLECTIBLE_PALETTE.healthPrimary,
         emissive: COLLECTIBLE_PALETTE.healthPrimary,
         emissiveIntensity: 0.65,
@@ -369,7 +384,7 @@ function buildSoulShardParts(group, id, row, col) {
   const crystalMat = getPooledMaterial(
     'item:soul_shards:crystal',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: COLLECTIBLE_PALETTE.soulPrimary,
         emissive: 0x7e22ce,
         emissiveIntensity: 0.62,
@@ -391,7 +406,7 @@ function buildSoulShardParts(group, id, row, col) {
   const coreMat = getPooledMaterial(
     'item:soul_shards:core',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: COLLECTIBLE_PALETTE.soulCore,
         emissive: COLLECTIBLE_PALETTE.soulCore,
         emissiveIntensity: 0.95,
@@ -411,7 +426,7 @@ function buildSoulShardParts(group, id, row, col) {
   const haloMat = getPooledMaterial(
     'item:soul_shards:halo',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: COLLECTIBLE_PALETTE.soulCore,
         emissive: COLLECTIBLE_PALETTE.soulPrimary,
         emissiveIntensity: 0.72,
@@ -451,7 +466,7 @@ function buildEnergyCellParts(group, id, row, col) {
   const coreMat = getPooledMaterial(
     'item:energy_cell:core',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: 0xa7f3d0,
         emissive: COLLECTIBLE_PALETTE.energyPrimary,
         emissiveIntensity: 0.92,
@@ -466,7 +481,7 @@ function buildEnergyCellParts(group, id, row, col) {
   const casingMat = getPooledMaterial(
     'item:energy_cell:casing',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: 0x1e293b,
         emissive: 0x064e3b,
         emissiveIntensity: 0.25,
@@ -495,7 +510,7 @@ function buildEnergyCellParts(group, id, row, col) {
   const terminalMat = getPooledMaterial(
     'item:energy_cell:terminal',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: 0xfbbf24,
         emissive: 0xf59e0b,
         emissiveIntensity: 0.45,
@@ -515,7 +530,7 @@ function buildEnergyCellParts(group, id, row, col) {
   const haloMat = getPooledMaterial(
     'item:energy_cell:halo',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: COLLECTIBLE_PALETTE.energyPrimary,
         emissive: COLLECTIBLE_PALETTE.energyPrimary,
         emissiveIntensity: 0.68,
@@ -555,7 +570,7 @@ function buildEchoRevealParts(group, id, row, col) {
   const prismMat = getPooledMaterial(
     'item:echo_reveal:prism',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: COLLECTIBLE_PALETTE.echoPulsePrimary,
         emissive: 0x0284c7,
         emissiveIntensity: 0.52,
@@ -576,7 +591,7 @@ function buildEchoRevealParts(group, id, row, col) {
   const coreMat = getPooledMaterial(
     'item:echo_reveal:core',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: 0xe0f2fe,
         emissive: COLLECTIBLE_PALETTE.echoPulsePrimary,
         emissiveIntensity: 0.95,
@@ -595,7 +610,7 @@ function buildEchoRevealParts(group, id, row, col) {
   const haloMat = getPooledMaterial(
     'item:echo_reveal:halo',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: COLLECTIBLE_PALETTE.echoPulsePrimary,
         emissive: COLLECTIBLE_PALETTE.echoPulsePrimary,
         emissiveIntensity: 0.65,
@@ -638,7 +653,7 @@ function buildTimeFragmentParts(group, id, row, col) {
   const gearMat = getPooledMaterial(
     'item:time_fragment:gear',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: COLLECTIBLE_PALETTE.timePrimary,
         emissive: 0x9d174d,
         emissiveIntensity: 0.55,
@@ -662,7 +677,7 @@ function buildTimeFragmentParts(group, id, row, col) {
   const glassMat = getPooledMaterial(
     'item:time_fragment:glass',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: 0xfce7f3,
         emissive: COLLECTIBLE_PALETTE.timePrimary,
         emissiveIntensity: 0.45,
@@ -683,7 +698,7 @@ function buildTimeFragmentParts(group, id, row, col) {
   const coreMat = getPooledMaterial(
     'item:time_fragment:core',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: 0xffffff,
         emissive: COLLECTIBLE_PALETTE.timePrimary,
         emissiveIntensity: 0.95,
@@ -702,7 +717,7 @@ function buildTimeFragmentParts(group, id, row, col) {
   const haloMat = getPooledMaterial(
     'item:time_fragment:halo',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: COLLECTIBLE_PALETTE.timePrimary,
         emissive: COLLECTIBLE_PALETTE.timePrimary,
         emissiveIntensity: 0.65,
@@ -742,7 +757,7 @@ function buildWatchersEyeParts(group, id, row, col) {
   const eyeRimMat = getPooledMaterial(
     'item:watchers_eye:rim',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: COLLECTIBLE_PALETTE.watchersPrimary,
         emissive: 0x5b21b6,
         emissiveIntensity: 0.6,
@@ -762,7 +777,7 @@ function buildWatchersEyeParts(group, id, row, col) {
   const pupilMat = getPooledMaterial(
     'item:watchers_eye:core',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: 0xf3e8ff,
         emissive: COLLECTIBLE_PALETTE.watchersPrimary,
         emissiveIntensity: 0.98,
@@ -781,7 +796,7 @@ function buildWatchersEyeParts(group, id, row, col) {
   const haloMat = getPooledMaterial(
     'item:watchers_eye:halo',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: 0xc084fc,
         emissive: COLLECTIBLE_PALETTE.watchersPrimary,
         emissiveIntensity: 0.72,
@@ -824,7 +839,7 @@ function buildEchoPulseParts(group, id, row, col) {
   const sphereMat = getPooledMaterial(
     'item:echo_pulse:core',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: 0xe0f2fe,
         emissive: COLLECTIBLE_PALETTE.echoPulsePrimary,
         emissiveIntensity: 0.95,
@@ -847,7 +862,7 @@ function buildEchoPulseParts(group, id, row, col) {
   const ringMat = getPooledMaterial(
     'item:echo_pulse:ring',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: COLLECTIBLE_PALETTE.echoPulsePrimary,
         emissive: COLLECTIBLE_PALETTE.echoPulsePrimary,
         emissiveIntensity: 0.65,
@@ -886,7 +901,7 @@ function buildSpiritLanternParts(group, id, row, col) {
   const cageMat = getPooledMaterial(
     'item:spirit_lantern:cage',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: 0x78350f,
         emissive: 0x451a03,
         emissiveIntensity: 0.25,
@@ -930,7 +945,7 @@ function buildSpiritLanternParts(group, id, row, col) {
   const emberMat = getPooledMaterial(
     'item:spirit_lantern:core',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: 0xfef08a,
         emissive: COLLECTIBLE_PALETTE.spiritLanternPrimary,
         emissiveIntensity: 0.98,
@@ -950,7 +965,7 @@ function buildSpiritLanternParts(group, id, row, col) {
   const haloMat = getPooledMaterial(
     'item:spirit_lantern:halo',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: COLLECTIBLE_PALETTE.spiritLanternPrimary,
         emissive: COLLECTIBLE_PALETTE.spiritLanternPrimary,
         emissiveIntensity: 0.65,
@@ -990,7 +1005,7 @@ function buildFlareAmmoParts(group, id, row, col) {
   const steelMat = getPooledMaterial(
     'item:flare_ammo:steel',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: COLLECTIBLE_PALETTE.flareAmmoCase,
         roughness: 0.68,
         metalness: 0.72,
@@ -999,7 +1014,7 @@ function buildFlareAmmoParts(group, id, row, col) {
   const trimMat = getPooledMaterial(
     'item:flare_ammo:trim',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: COLLECTIBLE_PALETTE.flareAmmoTrim,
         roughness: 0.78,
         metalness: 0.56,
@@ -1008,7 +1023,7 @@ function buildFlareAmmoParts(group, id, row, col) {
   const casingMat = getPooledMaterial(
     'item:flare_ammo:casing',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: COLLECTIBLE_PALETTE.flareAmmoCasing,
         emissive: 0x451208,
         emissiveIntensity: 0.24,
@@ -1019,7 +1034,7 @@ function buildFlareAmmoParts(group, id, row, col) {
   const brassMat = getPooledMaterial(
     'item:flare_ammo:brass',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: COLLECTIBLE_PALETTE.flareAmmoBrass,
         emissive: 0x3b2a0c,
         emissiveIntensity: 0.18,
@@ -1030,7 +1045,7 @@ function buildFlareAmmoParts(group, id, row, col) {
   const phosphorMat = getPooledMaterial(
     'item:flare_ammo:core',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: COLLECTIBLE_PALETTE.flareAmmoEmber,
         emissive: 0xd9480f,
         emissiveIntensity: 0.58,
@@ -1138,7 +1153,7 @@ function buildFlareAmmoParts(group, id, row, col) {
   const haloMat = getPooledMaterial(
     'item:flare_ammo:halo',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: COLLECTIBLE_PALETTE.flareAmmoPrimary,
         emissive: 0x9a3412,
         emissiveIntensity: 0.42,
@@ -1177,7 +1192,20 @@ function buildFlareAmmoParts(group, id, row, col) {
 /**
  * Builds a multi-part procedural 3D collectible item mesh supporting all collectible archetypes.
  */
-export function buildCollectibleItemMesh(itemData = {}) {
+export function buildCollectibleItemMesh(itemData = {}, options = null) {
+  const qualityPreset = options?.qualityPreset ?? itemData?.qualityPreset ?? null;
+  const prevUseLambert = _activeCollectibleUseLambert;
+  if (qualityPreset !== null) {
+    _activeCollectibleUseLambert = normalizeQualityPreset(qualityPreset) === 'performance';
+  }
+  try {
+    return buildCollectibleItemMeshInternal(itemData);
+  } finally {
+    _activeCollectibleUseLambert = prevUseLambert;
+  }
+}
+
+function buildCollectibleItemMeshInternal(itemData = {}) {
   const type = itemData.type || COLLECTIBLE_TYPES.HEALTH_CAPSULE;
   const id = itemData.id || `item-${type}-${itemData.row ?? 0}-${itemData.col ?? 0}`;
   const group = new THREE.Group();
@@ -1238,7 +1266,7 @@ export function buildCollectibleItemMesh(itemData = {}) {
   const bodyMat = getPooledMaterial(
     `item:${type}:mat`,
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: primaryColor,
         emissive: primaryColor,
         emissiveIntensity: 0.45,
@@ -1257,7 +1285,7 @@ export function buildCollectibleItemMesh(itemData = {}) {
   const coreMat = getPooledMaterial(
     `item:${type}:core`,
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: coreColor,
         emissive: coreColor,
         emissiveIntensity: 0.85,
@@ -1276,7 +1304,7 @@ export function buildCollectibleItemMesh(itemData = {}) {
   const haloMat = getPooledMaterial(
     `item:${type}:halo`,
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: primaryColor,
         emissive: primaryColor,
         emissiveIntensity: 0.6,
@@ -1329,7 +1357,7 @@ export function buildEchoMarkerMesh(cell = {}, index = 0, total = 1) {
   const moteMat = getPooledMaterial(
     `echo:mote:${roleKey}`,
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color,
         emissive: color,
         emissiveIntensity: isGoal ? 0.95 : 0.75,
@@ -1378,7 +1406,20 @@ export function buildEchoMarkerMesh(cell = {}, index = 0, total = 1) {
 /**
  * Builds a multi-part procedural 3D Resonance Keycard / Node mesh.
  */
-export function buildKeycardMesh(keycardData = {}) {
+export function buildKeycardMesh(keycardData = {}, options = null) {
+  const qualityPreset = options?.qualityPreset ?? keycardData?.qualityPreset ?? null;
+  const prevUseLambert = _activeCollectibleUseLambert;
+  if (qualityPreset !== null) {
+    _activeCollectibleUseLambert = normalizeQualityPreset(qualityPreset) === 'performance';
+  }
+  try {
+    return buildKeycardMeshInternal(keycardData);
+  } finally {
+    _activeCollectibleUseLambert = prevUseLambert;
+  }
+}
+
+function buildKeycardMeshInternal(keycardData = {}) {
   const id =
     keycardData.id || `keycard-${keycardData.row ?? 0}-${keycardData.col ?? 0}`;
   const group = new THREE.Group();
@@ -1391,7 +1432,7 @@ export function buildKeycardMesh(keycardData = {}) {
   const bodyMat = getPooledMaterial(
     'keycard:body',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: COLLECTIBLE_PALETTE.keycardChassis,
         roughness: 0.42,
         metalness: 0.78,
@@ -1408,7 +1449,7 @@ export function buildKeycardMesh(keycardData = {}) {
   const frameMat = getPooledMaterial(
     'keycard:frame',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: COLLECTIBLE_PALETTE.keycardPrimary,
         emissive: COLLECTIBLE_PALETTE.keycardPrimary,
         emissiveIntensity: 0.52,
@@ -1427,7 +1468,7 @@ export function buildKeycardMesh(keycardData = {}) {
   const coreMat = getPooledMaterial(
     'keycard:core',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: 0xe0f2fe,
         emissive: COLLECTIBLE_PALETTE.keycardCore,
         emissiveIntensity: 0.95,
@@ -1448,7 +1489,7 @@ export function buildKeycardMesh(keycardData = {}) {
   const chipMat = getPooledMaterial(
     'keycard:chip',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: COLLECTIBLE_PALETTE.keycardChip,
         emissive: COLLECTIBLE_PALETTE.keycardChip,
         emissiveIntensity: 0.25,
@@ -1468,7 +1509,7 @@ export function buildKeycardMesh(keycardData = {}) {
   const haloMat = getPooledMaterial(
     'keycard:halo',
     () =>
-      new THREE.MeshStandardMaterial({
+      createCollectibleMaterial({
         color: COLLECTIBLE_PALETTE.keycardCore,
         emissive: COLLECTIBLE_PALETTE.keycardPrimary,
         emissiveIntensity: 0.75,

@@ -895,7 +895,10 @@ export function stepWaterTankDecoys(waterTankGroup, elapsedSec = 0, options = {}
   if (options?.paused) return false;
 
   const reducedMotion = Boolean(options?.reducedMotion);
-  if (reducedMotion) {
+  const isPerformance =
+    options?.qualityPreset === 'performance' ||
+    (options?.qualityPreset == null && ud?.qualityPreset === 'performance');
+  if (reducedMotion || isPerformance) {
     let dirty = false;
     if (decoyDripsInst.visible !== false) {
       decoyDripsInst.visible = false;
@@ -1053,32 +1056,38 @@ export function buildWaterTankDecoys(
   pushChunkedInstancedBatch(meshes, layout, 'water-tank-decoy-ceil-pipe', geos.supplyCeilingSteelGeo, mats['env:darkSteel'], 'env:darkSteel', ceilChunks, { castShadow: false, receiveShadow: true, isPerformance });
   pushChunkedInstancedBatch(meshes, layout, 'water-tank-decoy-ceil-trim', geos.supplyCeilingTrimGeo, mats['env:rustyMetal'], 'env:rustyMetal', ceilChunks, { castShadow: false, receiveShadow: true, isPerformance });
 
-  // Single instanced condensation drip pool (non-frustum-culled so drops remain smooth everywhere)
-  const decoyDripsInst = new THREE.InstancedMesh(
-    geos.dropGeo,
-    mats['decoy:waterLeak'],
-    decoys.length
-  );
-  decoyDripsInst.name = 'water-tank-decoy-condensation-drips';
-  decoyDripsInst.castShadow = false;
-  decoyDripsInst.receiveShadow = false;
-  decoyDripsInst.frustumCulled = false;
-  decoyDripsInst.userData = {
-    layerName: 'water-tank-decoy-condensation-drips',
-    decoyMatKey: 'decoy:waterLeak',
-    receiveShadowOnHigh: false,
-  };
+  // Single instanced condensation drip pool (skipped on LOW / performance preset)
+  let decoyDripsInst = null;
+  if (!isPerformance) {
+    decoyDripsInst = new THREE.InstancedMesh(
+      geos.dropGeo,
+      mats['decoy:waterLeak'],
+      decoys.length
+    );
+    decoyDripsInst.name = 'water-tank-decoy-condensation-drips';
+    decoyDripsInst.castShadow = false;
+    decoyDripsInst.receiveShadow = false;
+    decoyDripsInst.frustumCulled = false;
+    decoyDripsInst.userData = {
+      layerName: 'water-tank-decoy-condensation-drips',
+      decoyMatKey: 'decoy:waterLeak',
+      receiveShadowOnHigh: false,
+    };
+  }
 
   group.userData = {
     decoyLayer: 'waterTankDecoys',
+    qualityPreset: presetId,
     decoyCount: decoys.length,
     decoys,
     dripStates,
     decoyDripsInst,
   };
 
-  stepWaterTankDecoys(group, 0, { reducedMotion: false });
-  meshes.push(decoyDripsInst);
+  if (decoyDripsInst) {
+    stepWaterTankDecoys(group, 0, { reducedMotion: false, qualityPreset: presetId });
+    meshes.push(decoyDripsInst);
+  }
 
   for (let i = 0; i < meshes.length; i += 1) group.add(meshes[i]);
   return group;

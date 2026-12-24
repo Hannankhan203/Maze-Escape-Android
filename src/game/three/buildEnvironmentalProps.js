@@ -2371,7 +2371,7 @@ export function buildEnvironmentalProps(maze, options = {}) {
             ? `props-instanced-${bucket.primaryPartName}-chunk-${chunkMeta.cx}-${chunkMeta.cz}`
             : `props-instanced-${bucket.primaryPartName}`;
         instanced.castShadow = shadowsAllowed && Boolean(bucket.castShadow);
-        instanced.receiveShadow = true;
+        instanced.receiveShadow = shadowsAllowed;
         instanced.frustumCulled = true;
 
         for (let k = 0; k < count; k += 1) {
@@ -2468,6 +2468,7 @@ export function syncEnvironmentalPropsQuality(
         ? node.userData.baseCastShadow
         : false;
     node.castShadow = shadowsAllowed && baseCast;
+    node.receiveShadow = shadowsAllowed;
   });
 
   if (propsGroup.userData) {

@@ -125,7 +125,7 @@ export const STRUCTURAL_DETERIORATION_PALETTE = Object.freeze({
 });
 
 const QUALITY_DENSITY_SCALE = Object.freeze({
-  performance: 0.58,
+  performance: 0.34,
   balanced: 0.82,
   high: 1.0,
 });

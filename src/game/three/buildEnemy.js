@@ -167,11 +167,11 @@ function getPooledMaterial(key, factory) {
 function getPooledTieredMaterial(key, standardParams, { useLambert, lambertColorLift = 0.04 } = {}) {
   const canonical = getPooledMaterial(key, () =>
     createTieredMaterial(standardParams, {
-      useLambert: false,
+      useLambert: Boolean(useLambert),
       lambertColorLift,
     })
   );
-  return getMaterialForQualityTier(canonical, useLambert);
+  return getMaterialForQualityTier(canonical, Boolean(useLambert));
 }
 
 function getRevenantMoteTexture() {
