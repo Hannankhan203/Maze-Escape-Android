@@ -403,6 +403,12 @@ export function computeAdaptiveFov(baseFov, aspect) {
   return Math.min(CAMERA_DEFAULTS.maxAdaptiveFov, Math.max(clampedBase, adaptedDeg));
 }
 
+export const BOUNDED_FALLBACK_RENDER_SCALE_CAPS = Object.freeze({
+  performance: 0.5,
+  balanced: 0.625,
+  high: 0.675,
+});
+
 export function clampMobilePixelRatio(devicePixelRatio, pixelRatioCap) {
   const safeDpr = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
   const safeCap =
@@ -411,6 +417,40 @@ export function clampMobilePixelRatio(devicePixelRatio, pixelRatioCap) {
       : MOBILE_PIXEL_RATIO_LIMITS.performance;
 
   return Math.max(MOBILE_PIXEL_RATIO_LIMITS.min, Math.min(safeDpr, safeCap));
+}
+
+/**
+ * Resolves a conservative, bounded render scale for scaled-target fallback
+ * paths so HalfFloat/offscreen fallback never silently jumps back to an
+ * unscaled native-resolution factor on high-DPR mobile devices.
+ */
+export function resolveBoundedFallbackRenderScale({
+  presetId = DEFAULT_RENDER_QUALITY_PRESET,
+  devicePixelRatio = 1,
+  pixelRatioCap = null,
+} = {}) {
+  const normalizedPreset = normalizeQualityPreset(presetId);
+  const preset = RENDER_QUALITY_PRESETS[normalizedPreset];
+  const safeDpr =
+    Number.isFinite(devicePixelRatio) && devicePixelRatio > 0
+      ? devicePixelRatio
+      : 1;
+  const effectiveCap =
+    Number.isFinite(pixelRatioCap) && pixelRatioCap > 0
+      ? pixelRatioCap
+      : preset.pixelRatioCap;
+  const cappedPixelRatio = clampMobilePixelRatio(safeDpr, effectiveCap);
+  const rawScale =
+    safeDpr > 0
+      ? Math.min(1, Math.max(0.25, cappedPixelRatio / safeDpr))
+      : 1;
+  const scaleCap =
+    BOUNDED_FALLBACK_RENDER_SCALE_CAPS[normalizedPreset] ??
+    BOUNDED_FALLBACK_RENDER_SCALE_CAPS.performance;
+  if (safeDpr <= 1) {
+    return rawScale;
+  }
+  return Math.min(rawScale, scaleCap);
 }
 
 export function resolveTouchLookSensitivity(options = {}) {
@@ -457,6 +497,9 @@ export function resolveRenderConfig(options = {}) {
       : typeof options.renderer?.antialias === 'boolean'
         ? options.renderer.antialias
         : preset.antialias;
+  // LOW (performance) strictly enforces antialias=false & msaaSamples=0 even
+  // when persisted user settings from Balanced/High retain antialias=true.
+  const antialias = Boolean(preset.antialias && rawAntialias);
   const reducedMotion = Boolean(options.reducedMotion);
   const highContrast = Boolean(options.highContrast);
   const fogEnabled =
@@ -514,15 +557,19 @@ export function resolveRenderConfig(options = {}) {
   return Object.freeze({
     presetId,
     pixelRatioCap: preset.pixelRatioCap,
-    msaaSamples: rawAntialias ? preset.msaaSamples : 0,
+    msaaSamples: antialias ? preset.msaaSamples : 0,
+    fallbackRenderScaleCap:
+      BOUNDED_FALLBACK_RENDER_SCALE_CAPS[presetId] ??
+      BOUNDED_FALLBACK_RENDER_SCALE_CAPS.performance,
     reducedMotion,
     highContrast,
     scareIntensity,
     visualScaresEnabled,
     renderer: Object.freeze({
       ...RENDERER_DEFAULTS,
-      antialias: rawAntialias,
+      antialias,
       shadowsEnabled: Boolean(preset.shadows.enabled),
+      preferDirectPath: presetId === 'performance',
     }),
     camera: Object.freeze({
       ...CAMERA_DEFAULTS,

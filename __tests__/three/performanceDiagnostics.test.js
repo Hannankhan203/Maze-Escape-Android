@@ -1268,8 +1268,31 @@ describe('Prompt 1 — LOW Graphics Performance Instrumentation & Baseline Diagn
 
   test('11. existing glRendererAdapter and NativeSceneSession behavior remain unchanged when diagnostics are disabled', () => {
     global.__DEV__ = false;
+    const glLow = createMockGl();
+    const lowConfig = resolveRenderConfig({ qualityPreset: 'performance' });
+    const lowAdapter = createExpoWebGLRenderer({
+      gl: glLow,
+      renderConfig: lowConfig,
+      layoutWidth: 800,
+      layoutHeight: 360,
+    });
+    expect(lowAdapter.getMetrics().usesScaledRenderTarget).toBe(false);
+    lowAdapter.renderScene({}, {});
+    lowAdapter.presentFrame();
+    expect(glLow.endFrameEXP).toHaveBeenCalledTimes(1);
+    expect(mockPerfTestState.rendererInstance.render).toHaveBeenCalledTimes(1);
+    expect(lowAdapter.getLastRenderTimings()).toEqual({
+      sceneRenderMs: 0,
+      presentPassMs: 0,
+      totalRenderMs: 0,
+      presentFrameMs: 0,
+    });
+    lowAdapter.dispose();
+
+    mockPerfTestState.rendererInstance = null;
+    mockPerfTestState.createdRenderTargets = [];
     const gl = createMockGl();
-    const renderConfig = resolveRenderConfig({ qualityPreset: 'performance' });
+    const renderConfig = resolveRenderConfig({ qualityPreset: 'balanced' });
     const adapter = createExpoWebGLRenderer({
       gl,
       renderConfig,
@@ -1279,9 +1302,9 @@ describe('Prompt 1 — LOW Graphics Performance Instrumentation & Baseline Diagn
 
     const beforeMetrics = adapter.getMetrics();
     expect(beforeMetrics.usesScaledRenderTarget).toBe(true);
-    expect(beforeMetrics.renderScale).toBeCloseTo(0.5, 6);
-    expect(beforeMetrics.renderWidth).toBe(800);
-    expect(beforeMetrics.renderHeight).toBe(360);
+    expect(beforeMetrics.renderScale).toBeCloseTo(0.625, 6);
+    expect(beforeMetrics.renderWidth).toBe(1000);
+    expect(beforeMetrics.renderHeight).toBe(450);
 
     adapter.renderScene({}, {});
     adapter.presentFrame();
@@ -1299,7 +1322,7 @@ describe('Prompt 1 — LOW Graphics Performance Instrumentation & Baseline Diagn
 
   test('12. separate renderer.info attribution for scene vs presentScene pass and minimap terrain raster timings', () => {
     const gl = createMockGl();
-    const renderConfig = resolveRenderConfig({ qualityPreset: 'performance' });
+    const renderConfig = resolveRenderConfig({ qualityPreset: 'balanced' });
     let t = 500;
     const adapter = createExpoWebGLRenderer({
       gl,

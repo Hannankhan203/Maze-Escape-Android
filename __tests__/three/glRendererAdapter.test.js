@@ -159,6 +159,7 @@ jest.mock('three', () => {
     PCFShadowMap: 1,
     LinearFilter: 1006,
     RGBAFormat: 1023,
+    UnsignedByteType: 1009,
     HalfFloatType: 1016,
     DoubleSide: 2,
     NoBlending: 0,
@@ -362,9 +363,9 @@ describe('validateScaledFramebufferStatus', () => {
 describe('createExpoWebGLRenderer scaled render-target health detection', () => {
   beforeEach(resetMocks);
 
-  it('never calls gl.readPixels and keeps scaled rendering active across dark/black frames', () => {
+  it('never calls gl.readPixels and keeps scaled rendering active across dark/black frames on balanced', () => {
     const gl = createMockGl();
-    const renderConfig = resolveRenderConfig({ qualityPreset: 'performance' });
+    const renderConfig = resolveRenderConfig({ qualityPreset: 'balanced' });
     const adapter = createExpoWebGLRenderer({
       gl,
       renderConfig,
@@ -383,8 +384,8 @@ describe('createExpoWebGLRenderer scaled render-target health detection', () => 
 
     expect(gl.readPixels).not.toHaveBeenCalled();
     expect(adapter.getMetrics().usesScaledRenderTarget).toBe(true);
-    expect(adapter.getMetrics().renderWidth).toBe(800);
-    expect(adapter.getMetrics().renderHeight).toBe(360);
+    expect(adapter.getMetrics().renderWidth).toBe(1000);
+    expect(adapter.getMetrics().renderHeight).toBe(450);
     // checkFramebufferStatus must run once, not per frame.
     expect(gl.checkFramebufferStatus).toHaveBeenCalledTimes(1);
     // Each frame renders scene into scaled target + presents fullscreen triangle.
@@ -398,7 +399,7 @@ describe('createExpoWebGLRenderer scaled render-target health detection', () => 
         () => GL_CONSTANTS.FRAMEBUFFER_INCOMPLETE_ATTACHMENT
       ),
     });
-    const renderConfig = resolveRenderConfig({ qualityPreset: 'performance' });
+    const renderConfig = resolveRenderConfig({ qualityPreset: 'balanced' });
     const adapter = createExpoWebGLRenderer({
       gl,
       renderConfig,
@@ -420,9 +421,10 @@ describe('createExpoWebGLRenderer scaled render-target health detection', () => 
     expect(mockState.rendererInstance.render).toHaveBeenCalledTimes(1);
     expect(mockState.rendererInstance.render).toHaveBeenCalledWith(scene, camera);
 
+    const checksAfterFallback = gl.checkFramebufferStatus.mock.calls.length;
     // Subsequent frames remain on direct default-framebuffer fallback with no re-check.
     adapter.renderScene(scene, camera);
-    expect(gl.checkFramebufferStatus).toHaveBeenCalledTimes(1);
+    expect(gl.checkFramebufferStatus).toHaveBeenCalledTimes(checksAfterFallback);
     expect(mockState.rendererInstance.render).toHaveBeenCalledTimes(2);
     expect(adapter.getMetrics().usesScaledRenderTarget).toBe(false);
   });
@@ -456,11 +458,23 @@ describe('createExpoWebGLRenderer scaled render-target health detection', () => 
     glResizeFail.drawingBufferWidth = 2000;
     glResizeFail.drawingBufferHeight = 900;
     adapterResizeFail.syncSize(1000, 450, config.pixelRatioCap);
-    expect(adapterResizeFail.getMetrics().usesScaledRenderTarget).toBe(false);
-    expect(adapterResizeFail.getMetrics().renderScale).toBe(1);
-    expect(adapterResizeFail.getMetrics().renderWidth).toBe(2000);
-    expect(adapterResizeFail.getMetrics().renderHeight).toBe(900);
+    // HalfFloat resize failure promotes cleanly to bounded UnsignedByteType RT;
+    // if new RT allocation also fails, it drops to full-surface default framebuffer.
     expect(mockState.createdRenderTargets[0].disposed).toBe(true);
+    expect(adapterResizeFail.getDiagnosticsSnapshot().halfFloatTargetFailed).toBe(true);
+    expect(adapterResizeFail.getDiagnosticsSnapshot().usesHalfFloatType).toBe(false);
+    expect(adapterResizeFail.getMetrics().usesScaledRenderTarget).toBe(true);
+    expect(adapterResizeFail.getMetrics().renderScale).toBeCloseTo(0.625, 6);
+    expect(adapterResizeFail.getMetrics().renderWidth).toBe(1250);
+    expect(adapterResizeFail.getMetrics().renderHeight).toBe(563);
+
+    mockState.renderTargetShouldThrow = true;
+    glResizeFail.drawingBufferWidth = 2400;
+    glResizeFail.drawingBufferHeight = 1080;
+    adapterResizeFail.syncSize(1200, 540, config.pixelRatioCap);
+    expect(adapterResizeFail.getMetrics().usesScaledRenderTarget).toBe(false);
+    expect(adapterResizeFail.getMetrics().renderWidth).toBe(2400);
+    expect(adapterResizeFail.getMetrics().renderHeight).toBe(1080);
   });
 
   it('does not permanently disable scaled rendering on inconclusive checks and avoids repeated blocking calls', () => {
@@ -480,7 +494,7 @@ describe('createExpoWebGLRenderer scaled render-target health detection', () => 
       resetMocks();
       const adapter = createExpoWebGLRenderer({
         gl,
-        renderConfig: resolveRenderConfig({ qualityPreset: 'performance' }),
+        renderConfig: resolveRenderConfig({ qualityPreset: 'balanced' }),
         layoutWidth: 800,
         layoutHeight: 360,
       });
@@ -504,7 +518,7 @@ describe('createExpoWebGLRenderer scaled render-target health detection', () => 
     });
     const adapter = createExpoWebGLRenderer({
       gl,
-      renderConfig: resolveRenderConfig({ qualityPreset: 'performance' }),
+      renderConfig: resolveRenderConfig({ qualityPreset: 'balanced' }),
       layoutWidth: 800,
       layoutHeight: 360,
     });
@@ -554,11 +568,32 @@ describe('createExpoWebGLRenderer scaled render-target health detection', () => 
     expect(mockState.createdRenderTargets[0].disposed).toBe(true);
   });
 
-  it('preserves Performance, Balanced, and High preset caps, render-target sizing, and tone-mapping policy', () => {
+  it('preserves Performance direct path and Balanced/High scaled HalfFloat targets with tone-mapping policy', () => {
     const expected = [
-      { preset: 'performance', cap: RENDER_QUALITY_PRESETS.performance.pixelRatioCap, scale: 0.5, w: 800, h: 360 },
-      { preset: 'balanced', cap: RENDER_QUALITY_PRESETS.balanced.pixelRatioCap, scale: 0.625, w: 1000, h: 450 },
-      { preset: 'high', cap: RENDER_QUALITY_PRESETS.high.pixelRatioCap, scale: 0.675, w: 1080, h: 486 },
+      {
+        preset: 'performance',
+        cap: RENDER_QUALITY_PRESETS.performance.pixelRatioCap,
+        usesScaledRT: false,
+        scale: 1,
+        w: 1600,
+        h: 720,
+      },
+      {
+        preset: 'balanced',
+        cap: RENDER_QUALITY_PRESETS.balanced.pixelRatioCap,
+        usesScaledRT: true,
+        scale: 0.625,
+        w: 1000,
+        h: 450,
+      },
+      {
+        preset: 'high',
+        cap: RENDER_QUALITY_PRESETS.high.pixelRatioCap,
+        usesScaledRT: true,
+        scale: 0.675,
+        w: 1080,
+        h: 486,
+      },
     ];
 
     for (const item of expected) {
@@ -573,13 +608,16 @@ describe('createExpoWebGLRenderer scaled render-target health detection', () => 
       });
 
       const metrics = adapter.getMetrics();
+      const snap = adapter.getDiagnosticsSnapshot();
       expect(config.pixelRatioCap).toBe(item.cap);
-      expect(metrics.usesScaledRenderTarget).toBe(true);
+      expect(metrics.usesScaledRenderTarget).toBe(item.usesScaledRT);
       expect(metrics.renderScale).toBeCloseTo(item.scale, 6);
       expect(metrics.renderWidth).toBe(item.w);
       expect(metrics.renderHeight).toBe(item.h);
       expect(metrics.bufferWidth).toBe(1600);
       expect(metrics.bufferHeight).toBe(720);
+      expect(snap.usesHalfFloatType).toBe(item.usesScaledRT);
+      expect(snap.presentationPassActive).toBe(item.usesScaledRT);
       expect(mockState.rendererInstance.outputColorSpace).toBe(
         config.renderer.outputColorSpace
       );
@@ -588,5 +626,274 @@ describe('createExpoWebGLRenderer scaled render-target health detection', () => 
         config.renderer.toneMappingExposure
       );
     }
+  });
+});
+
+describe('Prompt 2 — LOW graphics preset clamping, direct path, and bounded fallback regressions', () => {
+  beforeEach(resetMocks);
+
+  it('1. LOW enforces antialias=false and msaaSamples=0 even when persisted options pass antialias=true', () => {
+    const lowFromPersisted = resolveRenderConfig({
+      qualityPreset: 'performance',
+      antialias: true,
+      particlesEnabled: true,
+      fogEnabled: true,
+      renderer: { antialias: true },
+    });
+
+    expect(lowFromPersisted.presetId).toBe('performance');
+    expect(lowFromPersisted.renderer.antialias).toBe(false);
+    expect(lowFromPersisted.msaaSamples).toBe(0);
+    expect(lowFromPersisted.renderer.shadowsEnabled).toBe(false);
+    expect(lowFromPersisted.environment.particlesEnabled).toBe(false);
+    expect(lowFromPersisted.environment.maxParticles).toBe(0);
+    expect(lowFromPersisted.environment.maxDynamicLights).toBe(0);
+    expect(lowFromPersisted.environment.backdropEnabled).toBe(false);
+    expect(lowFromPersisted.environment.enableFillLight).toBe(false);
+    expect(lowFromPersisted.environment.enableBumpMaps).toBe(false);
+    expect(lowFromPersisted.environment.enableRoughnessMaps).toBe(false);
+    expect(lowFromPersisted.textures.anisotropyCap).toBe(1);
+    expect(lowFromPersisted.playerMaterials.anisotropyCap).toBe(1);
+  });
+
+  it('2. BALANCED and HIGH preserve user antialias/particle toggles and preset caps unchanged', () => {
+    const balancedDefault = resolveRenderConfig({ qualityPreset: 'balanced' });
+    expect(balancedDefault.renderer.antialias).toBe(true);
+    expect(balancedDefault.msaaSamples).toBe(2);
+    expect(balancedDefault.pixelRatioCap).toBe(1.25);
+    expect(balancedDefault.environment.particlesEnabled).toBe(true);
+    expect(balancedDefault.renderer.shadowsEnabled).toBe(true);
+
+    const balancedNoAa = resolveRenderConfig({
+      qualityPreset: 'balanced',
+      antialias: false,
+      particlesEnabled: false,
+    });
+    expect(balancedNoAa.renderer.antialias).toBe(false);
+    expect(balancedNoAa.msaaSamples).toBe(0);
+    expect(balancedNoAa.environment.particlesEnabled).toBe(false);
+
+    const highDefault = resolveRenderConfig({ qualityPreset: 'high' });
+    expect(highDefault.renderer.antialias).toBe(true);
+    expect(highDefault.msaaSamples).toBe(4);
+    expect(highDefault.pixelRatioCap).toBe(1.35);
+    expect(highDefault.environment.backdropEnabled).toBe(true);
+    expect(highDefault.environment.maxDynamicLights).toBe(2);
+  });
+
+  it('3. LOW does not allocate a HalfFloat target or run presentScene when direct path is supported', () => {
+    const gl = createMockGl();
+    const lowConfig = resolveRenderConfig({
+      qualityPreset: 'performance',
+      antialias: true,
+    });
+    const adapter = createExpoWebGLRenderer({
+      gl,
+      renderConfig: lowConfig,
+      layoutWidth: 800,
+      layoutHeight: 360,
+      diagnostics: { enabled: true },
+    });
+
+    const scene = {};
+    const camera = {};
+    adapter.compileScene(scene, camera);
+    for (let i = 0; i < 4; i += 1) {
+      adapter.renderScene(scene, camera);
+    }
+
+    expect(mockState.createdRenderTargets).toHaveLength(0);
+    expect(gl.readPixels).not.toHaveBeenCalled();
+    expect(gl.checkFramebufferStatus).not.toHaveBeenCalled();
+    expect(mockState.rendererInstance.render).toHaveBeenCalledTimes(4);
+
+    const snap = adapter.getDiagnosticsSnapshot();
+    expect(snap.qualityPreset).toBe('performance');
+    expect(snap.antialias).toBe(false);
+    expect(snap.offscreenRenderTargetActive).toBe(false);
+    expect(snap.renderTargetType).toBeNull();
+    expect(snap.usesHalfFloatType).toBe(false);
+    expect(snap.presentationPassActive).toBe(false);
+    expect(snap.toneMapping).toBe('ACESFilmicToneMapping');
+    expect(snap.toneMappingExposure).toBe(1.05);
+    expect(snap.outputColorSpace).toBe('srgb');
+    expect(snap.lastRenderTiming.presentPassMs).toBe(0);
+    expect(snap.rendererInfo.presentPass.calls).toBe(0);
+  });
+
+  it('4. LOW falls back cleanly to scaled target when direct path is explicitly disallowed or mismatched', () => {
+    const gl = createMockGl();
+    const baseConfig = resolveRenderConfig({ qualityPreset: 'performance' });
+    const forcedRtConfig = {
+      ...baseConfig,
+      renderer: {
+        ...baseConfig.renderer,
+        preferDirectPath: false,
+      },
+    };
+    const adapter = createExpoWebGLRenderer({
+      gl,
+      renderConfig: forcedRtConfig,
+      layoutWidth: 800,
+      layoutHeight: 360,
+    });
+
+    expect(adapter.getMetrics().usesScaledRenderTarget).toBe(true);
+    expect(adapter.getMetrics().renderScale).toBeCloseTo(0.5, 6);
+    expect(mockState.createdRenderTargets).toHaveLength(1);
+    adapter.dispose();
+  });
+
+  it('5. Render-target HalfFloat unsupported/incomplete failure falls back to bounded UnsignedByte scale instead of native 1.0', () => {
+    mockState.webgl2Supported = false;
+    const gl = createMockGl();
+    const config = resolveRenderConfig({ qualityPreset: 'balanced' });
+    const adapter = createExpoWebGLRenderer({
+      gl,
+      renderConfig: config,
+      layoutWidth: 800,
+      layoutHeight: 360,
+    });
+
+    const metrics = adapter.getMetrics();
+    const snap = adapter.getDiagnosticsSnapshot();
+    expect(metrics.usesScaledRenderTarget).toBe(true);
+    expect(metrics.renderScale).toBeCloseTo(0.625, 6);
+    expect(metrics.renderWidth).toBe(1000);
+    expect(metrics.renderHeight).toBe(450);
+    expect(snap.usesHalfFloatType).toBe(false);
+    expect(snap.renderTargetType).toBe('UnsignedByteType');
+    expect(snap.fallbackReason).toBe('halffloat_unsupported');
+
+    // Verify HalfFloat FB incomplete status promotes to bounded UnsignedByteType RT when supported.
+    resetMocks();
+    const glIncompleteHalfFloat = createMockGl({
+      checkFramebufferStatus: jest.fn(() => {
+        const latestRt =
+          mockState.createdRenderTargets[mockState.createdRenderTargets.length - 1];
+        if (latestRt?.options?.type === 1016) {
+          return GL_CONSTANTS.FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
+        }
+        return GL_CONSTANTS.FRAMEBUFFER_COMPLETE;
+      }),
+    });
+    const highAdapter = createExpoWebGLRenderer({
+      gl: glIncompleteHalfFloat,
+      renderConfig: resolveRenderConfig({ qualityPreset: 'high' }),
+      layoutWidth: 800,
+      layoutHeight: 360,
+    });
+    highAdapter.renderScene({}, {});
+    expect(highAdapter.getMetrics().usesScaledRenderTarget).toBe(true);
+    expect(highAdapter.getMetrics().renderScale).toBeCloseTo(0.675, 6);
+    expect(highAdapter.getDiagnosticsSnapshot().usesHalfFloatType).toBe(false);
+    expect(highAdapter.getDiagnosticsSnapshot().renderTargetType).toBe('UnsignedByteType');
+  });
+
+  it('6. Live preset switching via updateRenderConfig disposes/recreates RT resources cleanly and updates snapshots', () => {
+    const gl = createMockGl();
+    const balancedConfig = resolveRenderConfig({ qualityPreset: 'balanced' });
+    const lowConfig = resolveRenderConfig({
+      qualityPreset: 'performance',
+      antialias: true,
+    });
+
+    const adapter = createExpoWebGLRenderer({
+      gl,
+      renderConfig: balancedConfig,
+      layoutWidth: 800,
+      layoutHeight: 360,
+    });
+
+    expect(adapter.getMetrics().usesScaledRenderTarget).toBe(true);
+    expect(adapter.getDiagnosticsSnapshot().qualityPreset).toBe('balanced');
+    const firstRt = mockState.createdRenderTargets[0];
+
+    adapter.updateRenderConfig(lowConfig);
+    expect(firstRt.disposed).toBe(true);
+    expect(adapter.getMetrics().usesScaledRenderTarget).toBe(false);
+    expect(adapter.getDiagnosticsSnapshot().qualityPreset).toBe('performance');
+    expect(adapter.getDiagnosticsSnapshot().antialias).toBe(false);
+    expect(adapter.getDiagnosticsSnapshot().usesHalfFloatType).toBe(false);
+    expect(adapter.getDiagnosticsSnapshot().presentationPassActive).toBe(false);
+
+    adapter.updateRenderConfig(balancedConfig);
+    expect(adapter.getMetrics().usesScaledRenderTarget).toBe(true);
+    expect(adapter.getDiagnosticsSnapshot().qualityPreset).toBe('balanced');
+    expect(adapter.getDiagnosticsSnapshot().usesHalfFloatType).toBe(true);
+    expect(adapter.getDiagnosticsSnapshot().presentationPassActive).toBe(true);
+    adapter.dispose();
+  });
+
+  it('7. High-DPR (DPR=3) HalfFloat failure stays bounded by resolveBoundedFallbackRenderScale and rejects blind bypass when output invariants mismatch', () => {
+    mockState.devicePixelRatio = 3;
+    mockState.webgl2Supported = false;
+    const glDpr3 = createMockGl({
+      drawingBufferWidth: 2400,
+      drawingBufferHeight: 1080,
+    });
+    const baseLow = resolveRenderConfig({ qualityPreset: 'performance' });
+    const forcedLow = {
+      ...baseLow,
+      renderer: { ...baseLow.renderer, preferDirectPath: false },
+    };
+    const lowAdapter = createExpoWebGLRenderer({
+      gl: glDpr3,
+      renderConfig: forcedLow,
+      layoutWidth: 800,
+      layoutHeight: 360,
+    });
+
+    expect(lowAdapter.getMetrics().usesScaledRenderTarget).toBe(true);
+    expect(lowAdapter.getMetrics().renderScale).toBeCloseTo(1 / 3, 6);
+    expect(lowAdapter.getMetrics().renderWidth).toBe(800);
+    expect(lowAdapter.getMetrics().renderHeight).toBe(360);
+    expect(lowAdapter.getDiagnosticsSnapshot().usesHalfFloatType).toBe(false);
+    lowAdapter.dispose();
+
+    // If renderer toneMapping fails to match ACESFilmicToneMapping on LOW, direct bypass refuses and uses safe RT.
+    resetMocks();
+    const glMismatch = createMockGl();
+    const mismatchAdapter = createExpoWebGLRenderer({
+      gl: glMismatch,
+      renderConfig: resolveRenderConfig({ qualityPreset: 'performance' }),
+      layoutWidth: 800,
+      layoutHeight: 360,
+    });
+    mockState.rendererInstance.toneMapping = 0; // NoToneMapping mismatch
+    mismatchAdapter.syncSize(800, 360, baseLow.pixelRatioCap);
+    expect(mismatchAdapter.getMetrics().usesScaledRenderTarget).toBe(true);
+    expect(mismatchAdapter.getMetrics().renderScale).toBeCloseTo(0.5, 6);
+    mismatchAdapter.dispose();
+  });
+
+  it('8. Web canvas path scales directly via pixelRatio on LOW without allocating HalfFloat targets', () => {
+    mockState.platformOS = 'web';
+    const webCanvas = {
+      width: 800,
+      height: 360,
+      clientWidth: 800,
+      clientHeight: 360,
+      style: {},
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+      getContext: jest.fn(),
+    };
+    const glWeb = createMockGl({ canvas: webCanvas });
+    const adapter = createExpoWebGLRenderer({
+      gl: glWeb,
+      renderConfig: resolveRenderConfig({ qualityPreset: 'performance', antialias: true }),
+      layoutWidth: 800,
+      layoutHeight: 360,
+    });
+
+    expect(mockState.createdRenderTargets).toHaveLength(0);
+    expect(adapter.getMetrics().usesScaledRenderTarget).toBe(false);
+    expect(adapter.getMetrics().renderScale).toBeCloseTo(0.5, 6);
+    expect(adapter.getMetrics().renderWidth).toBe(800);
+    expect(adapter.getMetrics().renderHeight).toBe(360);
+    expect(adapter.getDiagnosticsSnapshot().antialias).toBe(false);
+    expect(adapter.getDiagnosticsSnapshot().presentationPassActive).toBe(false);
+    adapter.dispose();
   });
 });

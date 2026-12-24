@@ -1,6 +1,10 @@
 import { PixelRatio, Platform } from 'react-native';
 import * as THREE from 'three';
-import { clampMobilePixelRatio } from './renderConfig';
+import {
+  clampMobilePixelRatio,
+  normalizeQualityPreset,
+  resolveBoundedFallbackRenderScale,
+} from './renderConfig';
 import { safePerfNow } from './session/performanceDiagnostics';
 
 function formatToneMappingLabel(toneMapping) {
@@ -535,12 +539,16 @@ export function createExpoWebGLRenderer({
   renderer.setRenderTarget(null);
   renderer.clear(true, true, false);
 
+  let activeRenderConfig = renderConfig;
   let activePixelRatioCap = renderConfig.pixelRatioCap;
   let scaledRenderTarget = null;
   let scaledTargetWidth = 0;
   let scaledTargetHeight = 0;
+  let scaledTargetType = null;
   let scaledTargetVerified = false;
   let scaledTargetFailed = false;
+  let halfFloatTargetFailed = false;
+  let fallbackReason = null;
   let useScaledTarget = false;
   let presentSceneCompiled = false;
 
@@ -645,7 +653,7 @@ export function createExpoWebGLRenderer({
         presentScene &&
         presentCamera
     );
-    let precision = renderConfig?.renderer?.precision || 'mediump';
+    let precision = activeRenderConfig?.renderer?.precision || 'highp';
     try {
       if (typeof renderer?.getContextAttributes === 'function') {
         // Prefer Three.js capability precision when exposed.
@@ -658,7 +666,7 @@ export function createExpoWebGLRenderer({
     }
 
     return {
-      qualityPreset: renderConfig?.presetId || null,
+      qualityPreset: activeRenderConfig?.presetId || null,
       devicePixelRatio: lastDevicePixelRatio,
       pixelRatioCap: activePixelRatioCap,
       logicalWidth: lastMetrics.logicalWidth,
@@ -672,6 +680,8 @@ export function createExpoWebGLRenderer({
       renderTargetType: formatTextureTypeLabel(rtType),
       usesHalfFloatType: targetIsHalfFloat,
       scaledTargetFailed: Boolean(scaledTargetFailed),
+      halfFloatTargetFailed: Boolean(halfFloatTargetFailed),
+      fallbackReason,
       presentationPassActive,
       precision,
       toneMapping: formatToneMappingLabel(renderer?.toneMapping),
@@ -679,7 +689,7 @@ export function createExpoWebGLRenderer({
         ? renderer.toneMappingExposure
         : null,
       outputColorSpace: renderer?.outputColorSpace ?? null,
-      antialias: Boolean(renderConfig?.renderer?.antialias),
+      antialias: Boolean(activeRenderConfig?.renderer?.antialias),
       shadowsEnabled: Boolean(renderer?.shadowMap?.enabled),
       isContextLost: isContextLost(),
       isDisposed,
@@ -764,7 +774,7 @@ export function createExpoWebGLRenderer({
     if (!presentScene) {
       presentScene = new THREE.Scene();
       presentScene.background = new THREE.Color(
-        renderConfig.renderer.backgroundColorHex
+        activeRenderConfig.renderer.backgroundColorHex
       );
       presentScene.fog = null;
       presentScene.matrixWorldAutoUpdate = false;
@@ -786,6 +796,7 @@ export function createExpoWebGLRenderer({
     }
     scaledTargetWidth = 0;
     scaledTargetHeight = 0;
+    scaledTargetType = null;
     scaledTargetVerified = false;
   }
 
@@ -816,30 +827,119 @@ export function createExpoWebGLRenderer({
     presentSceneCompiled = false;
   }
 
-  function createScaledRenderTarget(width, height) {
+  const UNSIGNED_BYTE_TYPE = THREE.UnsignedByteType ?? 1009;
+
+  function canUseDirectPerformancePath() {
+    const presetId = normalizeQualityPreset(activeRenderConfig?.presetId);
+    if (presetId !== 'performance') {
+      return false;
+    }
+    if (activeRenderConfig?.renderer?.preferDirectPath === false) {
+      return false;
+    }
+    // Verify renderer preserves ACESFilmicToneMapping + sRGB output natively
+    // on the default framebuffer before bypassing the RT + present pass.
+    const expectedToneMapping = activeRenderConfig?.renderer?.toneMapping;
+    const expectedColorSpace = activeRenderConfig?.renderer?.outputColorSpace;
+    if (
+      expectedToneMapping !== undefined &&
+      renderer.toneMapping !== expectedToneMapping
+    ) {
+      return false;
+    }
+    if (
+      expectedColorSpace !== undefined &&
+      renderer.outputColorSpace !== expectedColorSpace
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  function createScaledRenderTarget(width, height, targetType = THREE.HalfFloatType) {
     const target = new THREE.WebGLRenderTarget(width, height, {
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
       format: THREE.RGBAFormat,
-      type: THREE.HalfFloatType,
+      type: targetType,
       depthBuffer: true,
       stencilBuffer: false,
       generateMipmaps: false,
       samples: 0,
     });
-    target.texture.name = 'native-scaled-scene-color';
+    target.texture.name =
+      targetType === THREE.HalfFloatType
+        ? 'native-scaled-scene-color'
+        : 'native-scaled-scene-color-ldr';
+    if (target.texture.type === undefined) {
+      target.texture.type = targetType;
+    }
     return target;
   }
 
-  function disableScaledTargetFallback() {
+  function computeBoundedFallbackDimensions() {
+    const presetId = normalizeQualityPreset(activeRenderConfig?.presetId);
+    const boundedScale = resolveBoundedFallbackRenderScale({
+      presetId,
+      devicePixelRatio: lastDevicePixelRatio,
+      pixelRatioCap: activePixelRatioCap,
+    });
+    const bufferWidth = Math.max(1, lastMetrics.bufferWidth || 1);
+    const bufferHeight = Math.max(1, lastMetrics.bufferHeight || 1);
+    return {
+      boundedScale,
+      renderWidth: Math.max(1, Math.round(bufferWidth * boundedScale)),
+      renderHeight: Math.max(1, Math.round(bufferHeight * boundedScale)),
+    };
+  }
+
+  function disableScaledTargetFallback(reason = 'render_target_unavailable') {
     scaledTargetFailed = true;
     useScaledTarget = false;
+    fallbackReason = reason;
     try {
       renderer.setRenderTarget(null);
     } catch {
       // Ignore render-target reset errors on lost context.
     }
     disposeScaledTargetOnly();
+
+    if (hasWebCanvas && lastMetrics.logicalWidth > 0 && lastMetrics.logicalHeight > 0) {
+      const boundedScale = resolveBoundedFallbackRenderScale({
+        presetId: activeRenderConfig?.presetId,
+        devicePixelRatio: lastDevicePixelRatio,
+        pixelRatioCap: activePixelRatioCap,
+      });
+      const fallbackPixelRatio = clampMobilePixelRatio(
+        lastDevicePixelRatio * boundedScale,
+        activePixelRatioCap
+      );
+      renderer.setPixelRatio(fallbackPixelRatio);
+      renderer.setSize(lastMetrics.logicalWidth, lastMetrics.logicalHeight, false);
+      const bufferWidth = Math.max(
+        1,
+        Math.floor(lastMetrics.logicalWidth * fallbackPixelRatio)
+      );
+      const bufferHeight = Math.max(
+        1,
+        Math.floor(lastMetrics.logicalHeight * fallbackPixelRatio)
+      );
+      lastMetrics = {
+        ...lastMetrics,
+        bufferWidth,
+        bufferHeight,
+        renderWidth: bufferWidth,
+        renderHeight: bufferHeight,
+        renderScale: boundedScale,
+        pixelRatio: fallbackPixelRatio,
+        usesScaledRenderTarget: false,
+      };
+      return;
+    }
+
+    // Native GLView owns the physical EGL drawingBufferWidth x drawingBufferHeight;
+    // when all offscreen FBOs fail, viewport must span the full surface so the
+    // image is never cropped to a corner of the screen.
     lastMetrics = {
       ...lastMetrics,
       renderWidth: lastMetrics.bufferWidth,
@@ -853,22 +953,32 @@ export function createExpoWebGLRenderer({
     }
   }
 
-  function ensureScaledRenderTarget(width, height) {
-    if (hasWebCanvas || scaledTargetFailed || !supportsHalfFloatColorTarget()) {
+  function ensureScaledRenderTarget(width, height, targetType = THREE.HalfFloatType) {
+    if (hasWebCanvas || scaledTargetFailed) {
+      return null;
+    }
+    if (
+      targetType === THREE.HalfFloatType &&
+      (halfFloatTargetFailed || !supportsHalfFloatColorTarget())
+    ) {
       return null;
     }
     const safeWidth = Math.max(1, Math.floor(Number(width) || 1));
     const safeHeight = Math.max(1, Math.floor(Number(height) || 1));
 
+    if (scaledRenderTarget && scaledTargetType !== targetType) {
+      disposeScaledTargetOnly();
+    }
+
     if (!scaledRenderTarget) {
       try {
-        scaledRenderTarget = createScaledRenderTarget(safeWidth, safeHeight);
+        scaledRenderTarget = createScaledRenderTarget(safeWidth, safeHeight, targetType);
       } catch {
-        disableScaledTargetFallback();
         return null;
       }
       scaledTargetWidth = safeWidth;
       scaledTargetHeight = safeHeight;
+      scaledTargetType = targetType;
       scaledTargetVerified = false;
       ensurePresentResources(scaledRenderTarget.texture);
       return scaledRenderTarget;
@@ -878,7 +988,6 @@ export function createExpoWebGLRenderer({
       try {
         scaledRenderTarget.setSize(safeWidth, safeHeight);
       } catch {
-        disableScaledTargetFallback();
         return null;
       }
       scaledTargetWidth = safeWidth;
@@ -889,16 +998,64 @@ export function createExpoWebGLRenderer({
     return scaledRenderTarget;
   }
 
+  function promoteToUnsignedByteScaledFallback(reason) {
+    halfFloatTargetFailed = true;
+    fallbackReason = reason;
+    disposeScaledTargetOnly();
+
+    const { boundedScale, renderWidth, renderHeight } =
+      computeBoundedFallbackDimensions();
+    if (
+      renderWidth >= lastMetrics.bufferWidth &&
+      renderHeight >= lastMetrics.bufferHeight
+    ) {
+      disableScaledTargetFallback(reason);
+      return null;
+    }
+
+    const fallbackTarget = ensureScaledRenderTarget(
+      renderWidth,
+      renderHeight,
+      UNSIGNED_BYTE_TYPE
+    );
+    if (!fallbackTarget) {
+      disableScaledTargetFallback(reason);
+      return null;
+    }
+
+    useScaledTarget = true;
+    lastMetrics = {
+      ...lastMetrics,
+      renderWidth,
+      renderHeight,
+      renderScale: boundedScale,
+      usesScaledRenderTarget: true,
+    };
+    return fallbackTarget;
+  }
+
   function bindVerifiedScaledTarget() {
     if (!useScaledTarget || hasWebCanvas || scaledTargetFailed) {
       return null;
     }
-    const target = ensureScaledRenderTarget(
+
+    const preferredType =
+      !halfFloatTargetFailed && supportsHalfFloatColorTarget()
+        ? THREE.HalfFloatType
+        : UNSIGNED_BYTE_TYPE;
+
+    let target = ensureScaledRenderTarget(
       lastMetrics.renderWidth,
-      lastMetrics.renderHeight
+      lastMetrics.renderHeight,
+      preferredType
     );
+
+    if (!target && preferredType === THREE.HalfFloatType) {
+      target = promoteToUnsignedByteScaledFallback('halffloat_target_alloc_failed');
+    }
+
     if (!target) {
-      disableScaledTargetFallback();
+      disableScaledTargetFallback('render_target_alloc_failed');
       return null;
     }
 
@@ -908,14 +1065,50 @@ export function createExpoWebGLRenderer({
       if (isContextLost()) {
         return null;
       }
-      disableScaledTargetFallback();
-      return null;
+      if (scaledTargetType === THREE.HalfFloatType) {
+        target = promoteToUnsignedByteScaledFallback('halffloat_bind_failed');
+        if (!target) {
+          return null;
+        }
+        try {
+          renderer.setRenderTarget(target);
+        } catch {
+          if (isContextLost()) {
+            return null;
+          }
+          disableScaledTargetFallback('render_target_bind_failed');
+          return null;
+        }
+      } else {
+        disableScaledTargetFallback('render_target_bind_failed');
+        return null;
+      }
     }
 
     if (!scaledTargetVerified) {
-      const validation = validateScaledFramebufferStatus(gl);
+      let validation = validateScaledFramebufferStatus(gl);
+      if (
+        validation.state === 'incomplete' &&
+        scaledTargetType === THREE.HalfFloatType
+      ) {
+        target = promoteToUnsignedByteScaledFallback('halffloat_framebuffer_incomplete');
+        if (!target) {
+          return null;
+        }
+        try {
+          renderer.setRenderTarget(target);
+        } catch {
+          if (isContextLost()) {
+            return null;
+          }
+          disableScaledTargetFallback('render_target_bind_failed');
+          return null;
+        }
+        validation = validateScaledFramebufferStatus(gl);
+      }
+
       if (validation.state === 'incomplete') {
-        disableScaledTargetFallback();
+        disableScaledTargetFallback('framebuffer_incomplete');
         return null;
       }
       if (validation.reason === 'context_lost') {
@@ -954,11 +1147,23 @@ export function createExpoWebGLRenderer({
       // scales fill-rate cleanly while CSS fills the container.
       const logicalWidth = Math.max(1, dims.layoutWidth);
       const logicalHeight = Math.max(1, dims.layoutHeight);
-      renderer.setPixelRatio(cappedPixelRatio);
+      const rawScale =
+        safeDeviceDpr > 0 ? Math.min(1, cappedPixelRatio / safeDeviceDpr) : 1;
+      const effectiveScale = scaledTargetFailed
+        ? resolveBoundedFallbackRenderScale({
+            presetId: activeRenderConfig?.presetId,
+            devicePixelRatio: safeDeviceDpr,
+            pixelRatioCap: activePixelRatioCap,
+          })
+        : rawScale;
+      const effectivePixelRatio = scaledTargetFailed
+        ? clampMobilePixelRatio(safeDeviceDpr * effectiveScale, activePixelRatioCap)
+        : cappedPixelRatio;
+      renderer.setPixelRatio(effectivePixelRatio);
       renderer.setSize(logicalWidth, logicalHeight, false);
 
-      const bufferWidth = Math.max(1, Math.floor(logicalWidth * cappedPixelRatio));
-      const bufferHeight = Math.max(1, Math.floor(logicalHeight * cappedPixelRatio));
+      const bufferWidth = Math.max(1, Math.floor(logicalWidth * effectivePixelRatio));
+      const bufferHeight = Math.max(1, Math.floor(logicalHeight * effectivePixelRatio));
 
       useScaledTarget = false;
       lastMetrics = {
@@ -966,22 +1171,18 @@ export function createExpoWebGLRenderer({
         bufferHeight,
         renderWidth: bufferWidth,
         renderHeight: bufferHeight,
-        renderScale:
-          safeDeviceDpr > 0 ? Math.min(1, cappedPixelRatio / safeDeviceDpr) : 1,
+        renderScale: effectiveScale,
         usesScaledRenderTarget: false,
         logicalWidth,
         logicalHeight,
-        pixelRatio: cappedPixelRatio,
+        pixelRatio: effectivePixelRatio,
         aspect: logicalWidth / logicalHeight,
       };
       return lastMetrics;
     }
 
     // On native Android/iOS expo-gl, GLView owns the EGL/EXGL display surface
-    // at full physical drawingBufferWidth x drawingBufferHeight. Keep the
-    // default framebuffer viewport synchronized to the full physical surface so
-    // the upscaled present pass fills 100% of the GLView, while rendering the
-    // 3D scene into a reusable offscreen render target scaled by pixelRatioCap.
+    // at full physical drawingBufferWidth x drawingBufferHeight.
     const rawBufferWidth =
       Number.isFinite(gl?.drawingBufferWidth) && gl.drawingBufferWidth > 0
         ? Math.floor(gl.drawingBufferWidth)
@@ -1023,24 +1224,78 @@ export function createExpoWebGLRenderer({
       ? Math.max(1, nextLayoutHeight)
       : Math.max(1, targetBufferHeight / safeDeviceDpr);
 
+    // LOW (performance) bypasses offscreen HalfFloat targets and the
+    // fullscreen presentation pass whenever the renderer natively preserves
+    // ACESFilmicToneMapping + sRGB output on the default framebuffer.
+    if (canUseDirectPerformancePath()) {
+      disposePresentResources();
+      useScaledTarget = false;
+      lastMetrics = {
+        bufferWidth: targetBufferWidth,
+        bufferHeight: targetBufferHeight,
+        renderWidth: targetBufferWidth,
+        renderHeight: targetBufferHeight,
+        renderScale: 1,
+        usesScaledRenderTarget: false,
+        logicalWidth,
+        logicalHeight,
+        pixelRatio: cappedPixelRatio,
+        aspect: logicalWidth / logicalHeight,
+      };
+      return lastMetrics;
+    }
+
     const rawScale =
       safeDeviceDpr > 0 ? Math.min(1, Math.max(0.25, cappedPixelRatio / safeDeviceDpr)) : 1;
-    const candidateRenderWidth = Math.max(1, Math.round(targetBufferWidth * rawScale));
-    const candidateRenderHeight = Math.max(1, Math.round(targetBufferHeight * rawScale));
+    const halfFloatAvailable = !halfFloatTargetFailed && supportsHalfFloatColorTarget();
+    const desiredScale = halfFloatAvailable
+      ? rawScale
+      : resolveBoundedFallbackRenderScale({
+          presetId: activeRenderConfig?.presetId,
+          devicePixelRatio: safeDeviceDpr,
+          pixelRatioCap: activePixelRatioCap,
+        });
+    const desiredType = halfFloatAvailable ? THREE.HalfFloatType : UNSIGNED_BYTE_TYPE;
+
+    const candidateRenderWidth = Math.max(1, Math.round(targetBufferWidth * desiredScale));
+    const candidateRenderHeight = Math.max(1, Math.round(targetBufferHeight * desiredScale));
     const shouldScale =
       !scaledTargetFailed &&
-      supportsHalfFloatColorTarget() &&
       (candidateRenderWidth < targetBufferWidth ||
         candidateRenderHeight < targetBufferHeight);
 
     let activeScaled = shouldScale;
+    let activeScale = desiredScale;
     let renderWidth = shouldScale ? candidateRenderWidth : targetBufferWidth;
     let renderHeight = shouldScale ? candidateRenderHeight : targetBufferHeight;
 
     if (shouldScale) {
-      const target = ensureScaledRenderTarget(renderWidth, renderHeight);
+      let target = ensureScaledRenderTarget(renderWidth, renderHeight, desiredType);
+      if (!target && desiredType === THREE.HalfFloatType) {
+        halfFloatTargetFailed = true;
+        fallbackReason = fallbackReason || 'halffloat_target_alloc_failed';
+        const fallbackScale = resolveBoundedFallbackRenderScale({
+          presetId: activeRenderConfig?.presetId,
+          devicePixelRatio: safeDeviceDpr,
+          pixelRatioCap: activePixelRatioCap,
+        });
+        const fbWidth = Math.max(1, Math.round(targetBufferWidth * fallbackScale));
+        const fbHeight = Math.max(1, Math.round(targetBufferHeight * fallbackScale));
+        if (fbWidth < targetBufferWidth || fbHeight < targetBufferHeight) {
+          target = ensureScaledRenderTarget(fbWidth, fbHeight, UNSIGNED_BYTE_TYPE);
+          if (target) {
+            activeScale = fallbackScale;
+            renderWidth = fbWidth;
+            renderHeight = fbHeight;
+          }
+        }
+      }
       if (!target || scaledTargetFailed) {
+        scaledTargetFailed = true;
+        fallbackReason = fallbackReason || 'render_target_alloc_failed';
+        disposeScaledTargetOnly();
         activeScaled = false;
+        activeScale = 1;
         renderWidth = targetBufferWidth;
         renderHeight = targetBufferHeight;
       }
@@ -1048,13 +1303,16 @@ export function createExpoWebGLRenderer({
       disposeScaledTargetOnly();
     }
     useScaledTarget = activeScaled;
+    if (!halfFloatAvailable && activeScaled && !fallbackReason) {
+      fallbackReason = 'halffloat_unsupported';
+    }
 
     lastMetrics = {
       bufferWidth: targetBufferWidth,
       bufferHeight: targetBufferHeight,
       renderWidth,
       renderHeight,
-      renderScale: activeScaled ? rawScale : 1,
+      renderScale: activeScaled ? activeScale : 1,
       usesScaledRenderTarget: activeScaled,
       logicalWidth,
       logicalHeight,
@@ -1062,6 +1320,38 @@ export function createExpoWebGLRenderer({
       aspect: logicalWidth / logicalHeight,
     };
     return lastMetrics;
+  }
+
+  function updateRenderConfig(nextConfig) {
+    if (!nextConfig || typeof nextConfig !== 'object' || isDisposed) {
+      return lastMetrics;
+    }
+    activeRenderConfig = nextConfig;
+    if (nextConfig.renderer) {
+      if (renderer.shadowMap) {
+        renderer.shadowMap.enabled = Boolean(nextConfig.renderer.shadowsEnabled);
+      }
+      if (nextConfig.renderer.outputColorSpace !== undefined) {
+        renderer.outputColorSpace = nextConfig.renderer.outputColorSpace;
+      }
+      if (nextConfig.renderer.toneMapping !== undefined) {
+        renderer.toneMapping = nextConfig.renderer.toneMapping;
+      }
+      if (Number.isFinite(nextConfig.renderer.toneMappingExposure)) {
+        renderer.toneMappingExposure = nextConfig.renderer.toneMappingExposure;
+      }
+    }
+    if (presentScene?.background?.isColor && nextConfig.renderer?.backgroundColorHex !== undefined) {
+      presentScene.background.setHex(nextConfig.renderer.backgroundColorHex);
+    }
+    const nextCap = Number.isFinite(nextConfig.pixelRatioCap)
+      ? nextConfig.pixelRatioCap
+      : activePixelRatioCap;
+    return syncSize(
+      hasExplicitLayout ? lastMetrics.logicalWidth : 0,
+      hasExplicitLayout ? lastMetrics.logicalHeight : 0,
+      nextCap
+    );
   }
 
   function syncSurfaceIfChanged() {
@@ -1308,6 +1598,7 @@ export function createExpoWebGLRenderer({
     getMetrics: () => lastMetrics,
     initialMetrics,
     syncSize,
+    updateRenderConfig,
     syncSurfaceIfChanged,
     compileScene,
     preuploadTexture,

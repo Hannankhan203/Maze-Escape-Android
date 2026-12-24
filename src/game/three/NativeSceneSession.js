@@ -1381,6 +1381,26 @@ export class NativeSceneSession {
         : null;
     }
 
+    if (
+      this.rendererAdapter &&
+      (this._appliedPresetId !== appliedConfig.presetId ||
+        this._appliedPixelRatioCap !== appliedConfig.pixelRatioCap)
+    ) {
+      if (typeof this.rendererAdapter.updateRenderConfig === 'function') {
+        this.rendererAdapter.updateRenderConfig(appliedConfig);
+      } else if (
+        this._appliedPixelRatioCap !== null &&
+        this._appliedPixelRatioCap !== appliedConfig.pixelRatioCap
+      ) {
+        const currentMetrics = this.rendererAdapter.getMetrics?.();
+        this.rendererAdapter.syncSize?.(
+          currentMetrics?.logicalWidth,
+          currentMetrics?.logicalHeight,
+          appliedConfig.pixelRatioCap
+        );
+      }
+    }
+
     this._appliedVisualSignature = this._buildVisualConfigSignature(appliedConfig);
     this._appliedPresetId = appliedConfig.presetId;
     this._appliedPixelRatioCap = appliedConfig.pixelRatioCap;
@@ -11480,16 +11500,17 @@ export class NativeSceneSession {
       }
     }
 
-    if (
-      this.rendererAdapter &&
-      this._appliedPixelRatioCap !== nextConfig.pixelRatioCap
-    ) {
-      const currentMetrics = this.rendererAdapter.getMetrics();
-      this.rendererAdapter.syncSize(
-        currentMetrics?.logicalWidth,
-        currentMetrics?.logicalHeight,
-        nextConfig.pixelRatioCap
-      );
+    if (this.rendererAdapter) {
+      if (typeof this.rendererAdapter.updateRenderConfig === 'function') {
+        this.rendererAdapter.updateRenderConfig(nextConfig);
+      } else if (this._appliedPixelRatioCap !== nextConfig.pixelRatioCap) {
+        const currentMetrics = this.rendererAdapter.getMetrics();
+        this.rendererAdapter.syncSize(
+          currentMetrics?.logicalWidth,
+          currentMetrics?.logicalHeight,
+          nextConfig.pixelRatioCap
+        );
+      }
     }
 
     this._syncCameraFov(true);
