@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CELL_TYPES } from '../generation/mazeConfig';
 import { gridToWorld } from '../world/worldCoords';
 import { buildMazeMeshes, disposeMazeGroup } from './buildMazeMeshes';
+import { safePerfNow } from './session/performanceDiagnostics';
 import {
   applyEnvironmentConfig,
   buildEnvironment,
@@ -1915,6 +1916,10 @@ export function buildMazeScene(
   mazeSceneData = null,
   options = {}
 ) {
+  const onStageTiming =
+    typeof options?.onInitStageTiming === 'function'
+      ? options.onInitStageTiming
+      : null;
   const activeConfig = resolveRenderConfig(renderConfig || {});
   const maze = mazeSceneData?.maze ?? null;
   const activeQualityPreset =
@@ -1928,9 +1933,14 @@ export function buildMazeScene(
     ? resolvePlayerStartOrientation(maze, startCell)
     : null;
   const cameraPose = computeMazeCorridorCameraPose(maze, playerOrientation);
+  const texStartMs = onStageTiming ? safePerfNow() : 0;
   const surfaceSet = getMazeSurfaceTextureSet({
     qualityPreset: activeQualityPreset,
   });
+  if (onStageTiming) {
+    const texEndMs = safePerfNow();
+    onStageTiming('proceduralTexturesAndAssets', texStartMs, texEndMs);
+  }
   const chunkLayout = maze ? createMazeChunkLayout(maze) : null;
   const shaftCutouts = maze ? resolveElevatorShaftCutouts(maze) : [];
 
@@ -1956,6 +1966,7 @@ export function buildMazeScene(
 
   try {
     // 1. Underground Facility Environment, Vault Plinth, Backdrop, Fog & Global Lighting
+    const envStartMs = onStageTiming ? safePerfNow() : 0;
     parts.environmentGroup = buildEnvironment(maze, {
       renderConfig: activeConfig,
       shaftCutouts,
@@ -1964,9 +1975,13 @@ export function buildMazeScene(
     if (parts.environmentGroup) {
       root.add(parts.environmentGroup);
     }
+    if (onStageTiming) {
+      onStageTiming('environmentAndPropsConstruction', envStartMs, safePerfNow());
+    }
 
     // 2. Procedural Concrete Maze Floor, Walls, Coping Caps & Coffered Ceiling (with Shaft Cutouts)
     if (maze) {
+      const mazeStartMs = onStageTiming ? safePerfNow() : 0;
       parts.mazeGroup = buildMazeMeshes(maze, {
         qualityPreset: activeQualityPreset,
         shaftCutouts,
@@ -1974,6 +1989,9 @@ export function buildMazeScene(
       });
       if (parts.mazeGroup) {
         root.add(parts.mazeGroup);
+      }
+      if (onStageTiming) {
+        onStageTiming('mazeGeometryConstruction', mazeStartMs, safePerfNow());
       }
     }
 
@@ -1985,6 +2003,7 @@ export function buildMazeScene(
     );
     const elevatorShaftsEnabled = Boolean(maze && isElevatorShaftsEnabled(maze));
     if (maze) {
+      const elevStartMs = onStageTiming ? safePerfNow() : 0;
       const initialLocked = resolveInitialExitLocked(maze);
       if (anyElevatorPortalEnabled) {
         parts.elevatorSceneryGroup = buildElevatorScenery(maze, {
@@ -2012,20 +2031,28 @@ export function buildMazeScene(
           root.add(parts.elevatorShaftsGroup);
         }
       }
+      if (onStageTiming) {
+        onStageTiming('environmentAndPropsConstruction', elevStartMs, safePerfNow());
+      }
     }
 
     // 3b. Core Environmental Props (#1–12)
     if (maze) {
+      const propStartMs = onStageTiming ? safePerfNow() : 0;
       parts.environmentalPropsGroup = buildEnvironmentalProps(maze, {
         qualityPreset: activeQualityPreset,
       });
       if (parts.environmentalPropsGroup) {
         root.add(parts.environmentalPropsGroup);
       }
+      if (onStageTiming) {
+        onStageTiming('environmentAndPropsConstruction', propStartMs, safePerfNow());
+      }
     }
 
     // 4. Ceiling Ventilation Grilles & Overhead HVAC Ductwork (y >= 3.06m)
     if (maze && isEnvEnabled(maze, ENVIRONMENTAL_OBJECT_TYPES.CEILING_VENTS)) {
+      const ventStartMs = onStageTiming ? safePerfNow() : 0;
       parts.ceilingVentsGroup = buildCeilingVents(maze, {
         qualityPreset: activeQualityPreset,
         chunkLayout,
@@ -2035,10 +2062,14 @@ export function buildMazeScene(
       if (parts.ceilingVentsGroup) {
         root.add(parts.ceilingVentsGroup);
       }
+      if (onStageTiming) {
+        onStageTiming('environmentAndPropsConstruction', ventStartMs, safePerfNow());
+      }
     }
 
     // 4b. Non-Lethal Environmental Hazard Decoy Fixtures (Prop #16, 9 layers)
     if (maze && isEnvEnabled(maze, ENVIRONMENTAL_OBJECT_TYPES.HAZARD_DECOYS)) {
+      const decoyStartMs = onStageTiming ? safePerfNow() : 0;
       parts.hazardDecoysGroup = buildHazardDecoys(maze, {
         qualityPreset: activeQualityPreset,
         chunkLayout,
@@ -2046,10 +2077,14 @@ export function buildMazeScene(
       if (parts.hazardDecoysGroup) {
         root.add(parts.hazardDecoysGroup);
       }
+      if (onStageTiming) {
+        onStageTiming('environmentAndPropsConstruction', decoyStartMs, safePerfNow());
+      }
     }
 
     // 4c. Procedural Active Facility Hazard Geometry (P03) & Runtime Manager (P04)
     if (maze) {
+      const hazStartMs = onStageTiming ? safePerfNow() : 0;
       parts.hazardsGroup = buildHazards(maze, {
         qualityPreset: activeQualityPreset,
         particlesEnabled: activeConfig?.environment?.particlesEnabled !== false,
@@ -2067,10 +2102,14 @@ export function buildMazeScene(
         hazardsGroup: parts.hazardsGroup,
         qualityPreset: activeQualityPreset,
       });
+      if (onStageTiming) {
+        onStageTiming('actorsAndHazardsConstruction', hazStartMs, safePerfNow());
+      }
     }
 
     // 5. Industrial Ceiling Light Fixtures & Strictly Preset-Budgeted PointLight Pool
     if (maze && isEnvEnabled(maze, ENVIRONMENTAL_OBJECT_TYPES.CEILING_LIGHTS)) {
+      const lightStartMs = onStageTiming ? safePerfNow() : 0;
       parts.ceilingLightsGroup = buildCeilingLights(maze, {
         qualityPreset: activeQualityPreset,
         chunkLayout,
@@ -2082,10 +2121,14 @@ export function buildMazeScene(
       if (parts.ceilingLightsGroup) {
         root.add(parts.ceilingLightsGroup);
       }
+      if (onStageTiming) {
+        onStageTiming('environmentAndPropsConstruction', lightStartMs, safePerfNow());
+      }
     }
 
     // 5b. Overhead Electrical Conduits, Ladder Cable Trays & Junction Boxes (Prop #19, y >= 3.05m)
     if (maze && isEnvEnabled(maze, ENVIRONMENTAL_OBJECT_TYPES.CEILING_ELECTRICAL)) {
+      const elecStartMs = onStageTiming ? safePerfNow() : 0;
       parts.ceilingElectricalGroup = buildCeilingElectrical(maze, {
         qualityPreset: activeQualityPreset,
         chunkLayout,
@@ -2102,10 +2145,14 @@ export function buildMazeScene(
       if (parts.ceilingElectricalGroup) {
         root.add(parts.ceilingElectricalGroup);
       }
+      if (onStageTiming) {
+        onStageTiming('environmentAndPropsConstruction', elecStartMs, safePerfNow());
+      }
     }
 
     // 5c. Structural Concrete Deterioration (Prop #20 — 11 wall/ceiling/floor 3D layers)
     if (maze && isEnvEnabled(maze, ENVIRONMENTAL_OBJECT_TYPES.STRUCTURAL_DETERIORATION)) {
+      const detStartMs = onStageTiming ? safePerfNow() : 0;
       parts.structuralDeteriorationGroup = buildStructuralDeterioration(maze, {
         qualityPreset: activeQualityPreset,
         chunkLayout,
@@ -2119,10 +2166,14 @@ export function buildMazeScene(
       if (parts.structuralDeteriorationGroup) {
         root.add(parts.structuralDeteriorationGroup);
       }
+      if (onStageTiming) {
+        onStageTiming('environmentAndPropsConstruction', detStartMs, safePerfNow());
+      }
     }
 
     // 6. Collectible Items, Resonance Keycards, Echo Reveal Markers & Particle Bursts
     if (maze) {
+      const actorStartMs = onStageTiming ? safePerfNow() : 0;
       parts.collectibleManager = new CollectibleManager(null);
       parts.collectibleManager.setQualityPreset(activeQualityPreset);
       parts.collectibleManager.setHighContrastEnabled(activeConfig.highContrast);
@@ -2169,10 +2220,14 @@ export function buildMazeScene(
         level: Number(maze?.level ?? 1),
         enemyConfig: maze?.enemyConfig ?? null,
       });
+      if (onStageTiming) {
+        onStageTiming('actorsAndHazardsConstruction', actorStartMs, safePerfNow());
+      }
     }
 
     // 7. Stationary Procedural Third-Person Player Character at maze.start
     if (maze && startCell) {
+      const playerStartMs = onStageTiming ? safePerfNow() : 0;
       parts.playerGroup = buildPlayer({
         maze,
         spawnCell: startCell,
@@ -2182,8 +2237,12 @@ export function buildMazeScene(
       if (parts.playerGroup) {
         root.add(parts.playerGroup);
       }
+      if (onStageTiming) {
+        onStageTiming('actorsAndHazardsConstruction', playerStartMs, safePerfNow());
+      }
     }
 
+    const ctrlStartMs = onStageTiming ? safePerfNow() : 0;
     const controller = createMazeSceneController({
       scene,
       initialConfig: activeConfig,
@@ -2204,6 +2263,9 @@ export function buildMazeScene(
           ? options.onFlareImpact
           : null,
     });
+    if (onStageTiming) {
+      onStageTiming('sceneControllerCreate', ctrlStartMs, safePerfNow());
+    }
     return controller;
   } catch (error) {
     disposePartialSceneSubsystems(parts, scene);
@@ -2226,6 +2288,11 @@ export async function buildMazeSceneAsync(
     typeof options?.shouldCancel === 'function' && Boolean(options.shouldCancel());
 
   if (isCancelled()) return null;
+
+  const onStageTiming =
+    typeof options?.onInitStageTiming === 'function'
+      ? options.onInitStageTiming
+      : null;
 
   const activeConfig = resolveRenderConfig(renderConfig || {});
   const maze = mazeSceneData?.maze ?? null;
@@ -2284,6 +2351,7 @@ export async function buildMazeSceneAsync(
 
     // Warm concrete surface texture families in bounded row slices so
     // StartTransitionOverlay timers remain responsive on Hermes.
+    const concreteTexStartMs = onStageTiming ? safePerfNow() : 0;
     for (let i = 0; i < CONCRETE_SURFACE_PARTS.length; i += 1) {
       if (!(await checkpoint())) return null;
       const surfacePart = CONCRETE_SURFACE_PARTS[i];
@@ -2302,8 +2370,16 @@ export async function buildMazeSceneAsync(
     const surfaceSet = getMazeSurfaceTextureSet({
       qualityPreset: activeQualityPreset,
     });
+    if (onStageTiming) {
+      onStageTiming(
+        'proceduralTexturesAndAssets',
+        concreteTexStartMs,
+        safePerfNow()
+      );
+    }
 
     // 1. Underground Facility Environment, Vault Plinth, Backdrop, Fog & Global Lighting
+    const envAsyncStartMs = onStageTiming ? safePerfNow() : 0;
     parts.environmentGroup = await buildEnvironmentAsync(maze, {
       renderConfig: activeConfig,
       shaftCutouts,
@@ -2315,10 +2391,18 @@ export async function buildMazeSceneAsync(
       return null;
     }
     root.add(parts.environmentGroup);
+    if (onStageTiming) {
+      onStageTiming(
+        'environmentAndPropsConstruction',
+        envAsyncStartMs,
+        safePerfNow()
+      );
+    }
 
     // 2. Procedural Concrete Maze Floor, Walls, Coping Caps & Coffered Ceiling
     if (maze) {
       if (!(await checkpoint())) return null;
+      const mazeAsyncStartMs = onStageTiming ? safePerfNow() : 0;
       parts.mazeGroup = buildMazeMeshes(maze, {
         qualityPreset: activeQualityPreset,
         shaftCutouts,
@@ -2326,6 +2410,9 @@ export async function buildMazeSceneAsync(
       });
       if (parts.mazeGroup) {
         root.add(parts.mazeGroup);
+      }
+      if (onStageTiming) {
+        onStageTiming('mazeGeometryConstruction', mazeAsyncStartMs, safePerfNow());
       }
     }
 
@@ -2357,6 +2444,7 @@ export async function buildMazeSceneAsync(
       const initialLocked = resolveInitialExitLocked(maze);
       if (anyElevatorPortalEnabled) {
         if (!(await checkpoint())) return null;
+        const elevTexStartMs = onStageTiming ? safePerfNow() : 0;
         const elevWarmed = await warmElevatorTextureSetAsync(
           activeQualityPreset,
           {
@@ -2368,6 +2456,14 @@ export async function buildMazeSceneAsync(
           disposePartialSceneSubsystems(parts, scene);
           return null;
         }
+        if (onStageTiming) {
+          onStageTiming(
+            'proceduralTexturesAndAssets',
+            elevTexStartMs,
+            safePerfNow()
+          );
+        }
+        const elevBuildStartMs = onStageTiming ? safePerfNow() : 0;
         parts.elevatorSceneryGroup = buildElevatorScenery(maze, {
           qualityPreset: activeQualityPreset,
           shaftCutouts,
@@ -2382,11 +2478,24 @@ export async function buildMazeSceneAsync(
         if (parts.elevatorSceneryGroup) {
           root.add(parts.elevatorSceneryGroup);
         }
+        if (onStageTiming) {
+          onStageTiming(
+            'environmentAndPropsConstruction',
+            elevBuildStartMs,
+            safePerfNow()
+          );
+        }
       }
 
       if (elevatorShaftsEnabled) {
         if (!(await checkpoint())) return null;
+        const shaftTexStartMs = onStageTiming ? safePerfNow() : 0;
         warmElevatorShaftPools(activeQualityPreset);
+        if (onStageTiming) {
+          const shaftTexEndMs = safePerfNow();
+          onStageTiming('proceduralTexturesAndAssets', shaftTexStartMs, shaftTexEndMs);
+        }
+        const shaftBuildStartMs = onStageTiming ? safePerfNow() : 0;
         parts.elevatorShaftsGroup = buildElevatorShafts(maze, {
           qualityPreset: activeQualityPreset,
           shaftCutouts,
@@ -2396,6 +2505,13 @@ export async function buildMazeSceneAsync(
         });
         if (parts.elevatorShaftsGroup) {
           root.add(parts.elevatorShaftsGroup);
+        }
+        if (onStageTiming) {
+          onStageTiming(
+            'environmentAndPropsConstruction',
+            shaftBuildStartMs,
+            safePerfNow()
+          );
         }
       }
     }
@@ -2407,6 +2523,7 @@ export async function buildMazeSceneAsync(
         maze.environmentalProps.length > 0)
     ) {
       if (!(await checkpoint())) return null;
+      const propTexStartMs = onStageTiming ? safePerfNow() : 0;
       const propTexWarmed = await warmEnvironmentalPropTextureSetAsync(
         activeQualityPreset,
         {
@@ -2418,12 +2535,27 @@ export async function buildMazeSceneAsync(
         disposePartialSceneSubsystems(parts, scene);
         return null;
       }
+      if (onStageTiming) {
+        onStageTiming(
+          'proceduralTexturesAndAssets',
+          propTexStartMs,
+          safePerfNow()
+        );
+      }
       if (!(await checkpoint())) return null;
+      const propBuildStartMs = onStageTiming ? safePerfNow() : 0;
       parts.environmentalPropsGroup = buildEnvironmentalProps(maze, {
         qualityPreset: activeQualityPreset,
       });
       if (parts.environmentalPropsGroup) {
         root.add(parts.environmentalPropsGroup);
+      }
+      if (onStageTiming) {
+        onStageTiming(
+          'environmentAndPropsConstruction',
+          propBuildStartMs,
+          safePerfNow()
+        );
       }
     }
 
@@ -2437,6 +2569,7 @@ export async function buildMazeSceneAsync(
         elevatorShaftsEnabled)
     ) {
       if (!(await checkpoint())) return null;
+      const galvTexStartMs = onStageTiming ? safePerfNow() : 0;
       const ventWarmed = await warmGalvanizedMetalTextureSetAsync(
         activeQualityPreset,
         {
@@ -2448,7 +2581,15 @@ export async function buildMazeSceneAsync(
         disposePartialSceneSubsystems(parts, scene);
         return null;
       }
+      if (onStageTiming) {
+        onStageTiming(
+          'proceduralTexturesAndAssets',
+          galvTexStartMs,
+          safePerfNow()
+        );
+      }
       if (ventsEnabled) {
+        const ventBuildStartMs = onStageTiming ? safePerfNow() : 0;
         parts.ceilingVentsGroup = buildCeilingVents(maze, {
           qualityPreset: activeQualityPreset,
           chunkLayout,
@@ -2458,12 +2599,20 @@ export async function buildMazeSceneAsync(
         if (parts.ceilingVentsGroup) {
           root.add(parts.ceilingVentsGroup);
         }
+        if (onStageTiming) {
+          onStageTiming(
+            'environmentAndPropsConstruction',
+            ventBuildStartMs,
+            safePerfNow()
+          );
+        }
       }
     }
 
     // 4b. Non-Lethal Environmental Hazard Decoy Fixtures (Prop #16, 9 layers)
     if (maze && decoysEnabled) {
       if (!(await checkpoint())) return null;
+      const decoyStartMs = onStageTiming ? safePerfNow() : 0;
       parts.hazardDecoysGroup = buildHazardDecoys(maze, {
         qualityPreset: activeQualityPreset,
         chunkLayout,
@@ -2471,11 +2620,19 @@ export async function buildMazeSceneAsync(
       if (parts.hazardDecoysGroup) {
         root.add(parts.hazardDecoysGroup);
       }
+      if (onStageTiming) {
+        onStageTiming(
+          'environmentAndPropsConstruction',
+          decoyStartMs,
+          safePerfNow()
+        );
+      }
     }
 
     // 4c. Procedural Active Facility Hazard Geometry (P03) & Runtime Manager (P04)
     if (maze) {
       if (!(await checkpoint())) return null;
+      const hazStartMs = onStageTiming ? safePerfNow() : 0;
       parts.hazardsGroup = buildHazards(maze, {
         qualityPreset: activeQualityPreset,
         particlesEnabled: activeConfig?.environment?.particlesEnabled !== false,
@@ -2493,11 +2650,15 @@ export async function buildMazeSceneAsync(
         hazardsGroup: parts.hazardsGroup,
         qualityPreset: activeQualityPreset,
       });
+      if (onStageTiming) {
+        onStageTiming('actorsAndHazardsConstruction', hazStartMs, safePerfNow());
+      }
     }
 
     // 5. Industrial Ceiling Light Fixtures & Preset-Budgeted PointLight Pool
     if (maze && lightsEnabled) {
       if (!(await checkpoint())) return null;
+      const lightStartMs = onStageTiming ? safePerfNow() : 0;
       parts.ceilingLightsGroup = buildCeilingLights(maze, {
         qualityPreset: activeQualityPreset,
         chunkLayout,
@@ -2509,11 +2670,19 @@ export async function buildMazeSceneAsync(
       if (parts.ceilingLightsGroup) {
         root.add(parts.ceilingLightsGroup);
       }
+      if (onStageTiming) {
+        onStageTiming(
+          'environmentAndPropsConstruction',
+          lightStartMs,
+          safePerfNow()
+        );
+      }
     }
 
     // 5b. Overhead Electrical Conduits, Ladder Cable Trays & Junction Boxes (Prop #19, y >= 3.05m)
     if (maze && electricalEnabled) {
       if (!(await checkpoint())) return null;
+      const elecStartMs = onStageTiming ? safePerfNow() : 0;
       parts.ceilingElectricalGroup = buildCeilingElectrical(maze, {
         qualityPreset: activeQualityPreset,
         chunkLayout,
@@ -2530,11 +2699,19 @@ export async function buildMazeSceneAsync(
       if (parts.ceilingElectricalGroup) {
         root.add(parts.ceilingElectricalGroup);
       }
+      if (onStageTiming) {
+        onStageTiming(
+          'environmentAndPropsConstruction',
+          elecStartMs,
+          safePerfNow()
+        );
+      }
     }
 
     // 5c. Structural Concrete Deterioration (Prop #20 — 11 wall/ceiling/floor 3D layers)
     if (maze && deteriorationEnabled) {
       if (!(await checkpoint())) return null;
+      const detStartMs = onStageTiming ? safePerfNow() : 0;
       parts.structuralDeteriorationGroup = buildStructuralDeterioration(maze, {
         qualityPreset: activeQualityPreset,
         chunkLayout,
@@ -2548,11 +2725,19 @@ export async function buildMazeSceneAsync(
       if (parts.structuralDeteriorationGroup) {
         root.add(parts.structuralDeteriorationGroup);
       }
+      if (onStageTiming) {
+        onStageTiming(
+          'environmentAndPropsConstruction',
+          detStartMs,
+          safePerfNow()
+        );
+      }
     }
 
     // 6. Collectible Items, Resonance Keycards, Echo Reveal Markers & Particle Bursts
     if (maze) {
       if (!(await checkpoint())) return null;
+      const collectStartMs = onStageTiming ? safePerfNow() : 0;
       parts.collectibleManager = new CollectibleManager(null);
       parts.collectibleManager.setQualityPreset(activeQualityPreset);
       parts.collectibleManager.setHighContrastEnabled(activeConfig.highContrast);
@@ -2567,9 +2752,17 @@ export async function buildMazeSceneAsync(
         spawnBursts: false,
         isReset: true,
       });
+      if (onStageTiming) {
+        onStageTiming(
+          'actorsAndHazardsConstruction',
+          collectStartMs,
+          safePerfNow()
+        );
+      }
 
       // 6b. Hiding-Spot Manager & Archetype Meshes (P03–P06: metal_cupboard, elevated_platform, pipe_crawlspace, machinery_hiding, wall_alcove, heavy_industrial_curtains, floor_hatch, storage_shelves)
       if (!(await checkpoint())) return null;
+      const hidingTexStartMs = onStageTiming ? safePerfNow() : 0;
       const hidingTexReady = await warmHidingSpotTextureSetAsync(
         activeQualityPreset,
         {
@@ -2581,7 +2774,15 @@ export async function buildMazeSceneAsync(
         disposePartialSceneSubsystems(parts, scene);
         return null;
       }
+      if (onStageTiming) {
+        onStageTiming(
+          'proceduralTexturesAndAssets',
+          hidingTexStartMs,
+          safePerfNow()
+        );
+      }
       if (!(await checkpoint())) return null;
+      const hidingBuildStartMs = onStageTiming ? safePerfNow() : 0;
       parts.hidingSpotManager = new HidingSpotManager(null, {
         qualityPreset: activeQualityPreset,
         meshFactory: buildHidingSpotMesh,
@@ -2596,9 +2797,17 @@ export async function buildMazeSceneAsync(
         root.add(parts.hidingSpotManager.rootGroup);
       }
       parts.hidingSpotManager.setMaze(maze);
+      if (onStageTiming) {
+        onStageTiming(
+          'actorsAndHazardsConstruction',
+          hidingBuildStartMs,
+          safePerfNow()
+        );
+      }
 
       // 6c. Autonomous Enemy AI Manager & 3D Horror Rigs
       if (!(await checkpoint())) return null;
+      const enemyStartMs = onStageTiming ? safePerfNow() : 0;
       parts.enemyManager = new EnemyManager(null, {
         qualityPreset: activeQualityPreset,
         maxEnemyLights: activeConfig?.environment?.maxDynamicLights ?? 1,
@@ -2613,10 +2822,14 @@ export async function buildMazeSceneAsync(
         level: Number(maze?.level ?? 1),
         enemyConfig: maze?.enemyConfig ?? null,
       });
+      if (onStageTiming) {
+        onStageTiming('actorsAndHazardsConstruction', enemyStartMs, safePerfNow());
+      }
     }
 
     // 7. Warm player procedural texture families in bounded row slices, then build player geometry
     if (maze && startCell) {
+      const playerTexStartMs = onStageTiming ? safePerfNow() : 0;
       for (let i = 0; i < PLAYER_TEXTURE_KEYS.length; i += 1) {
         if (!(await checkpoint())) return null;
         const familyKey = PLAYER_TEXTURE_KEYS[i];
@@ -2630,8 +2843,16 @@ export async function buildMazeSceneAsync(
           return null;
         }
       }
+      if (onStageTiming) {
+        onStageTiming(
+          'proceduralTexturesAndAssets',
+          playerTexStartMs,
+          safePerfNow()
+        );
+      }
 
       if (!(await checkpoint())) return null;
+      const playerBuildStartMs = onStageTiming ? safePerfNow() : 0;
       parts.playerGroup = buildPlayer({
         maze,
         spawnCell: startCell,
@@ -2641,10 +2862,18 @@ export async function buildMazeSceneAsync(
       if (parts.playerGroup) {
         root.add(parts.playerGroup);
       }
+      if (onStageTiming) {
+        onStageTiming(
+          'actorsAndHazardsConstruction',
+          playerBuildStartMs,
+          safePerfNow()
+        );
+      }
     }
 
     if (!(await checkpoint())) return null;
 
+    const ctrlStartMs = onStageTiming ? safePerfNow() : 0;
     const controller = createMazeSceneController({
       scene,
       initialConfig: activeConfig,
@@ -2665,6 +2894,9 @@ export async function buildMazeSceneAsync(
           ? options.onFlareImpact
           : null,
     });
+    if (onStageTiming) {
+      onStageTiming('sceneControllerCreate', ctrlStartMs, safePerfNow());
+    }
     return controller;
   } catch (error) {
     disposePartialSceneSubsystems(parts, scene);

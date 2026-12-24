@@ -20,6 +20,10 @@ import { GLView } from 'expo-gl';
 import Button from '../common/Button';
 import { NativeSceneSession } from '../../game/three/NativeSceneSession';
 import {
+  isDevDiagnosticsRuntime,
+  safePerfNow,
+} from '../../game/three/session/performanceDiagnostics';
+import {
   CAMERA_RIG_DEFAULTS,
   DEFAULT_RENDER_QUALITY_PRESET,
   RENDERER_DEFAULTS,
@@ -187,6 +191,10 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
   const viewportErrorRef = useRef(viewportError);
   const isViewportFrameReadyRef = useRef(isViewportFrameReady);
   const glContextCreatedForSurfaceRef = useRef(-1);
+  const glMountTimestampRef = useRef(null);
+  if (glMountTimestampRef.current === null && isDevDiagnosticsRuntime()) {
+    glMountTimestampRef.current = safePerfNow();
+  }
   const initWatchdogTimerRef = useRef(null);
   const lastFailureTokenRef = useRef(-1);
   const highestRequestedRunIdRef = useRef(runId);
@@ -1015,6 +1023,14 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     return null;
   }, []);
 
+  const getPerformanceDiagnostics = useCallback(() => {
+    const activeSession = sessionRef.current;
+    if (activeSession && !activeSession.isDisposed) {
+      return activeSession.getPerformanceDiagnostics?.() ?? null;
+    }
+    return null;
+  }, []);
+
   const movementBridge = useMemo(
     () => ({
       setMovementInput,
@@ -1088,6 +1104,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       setDevBrightnessOverride,
       getDevBrightnessOverride,
       getDiagnosticsSource,
+      getPerformanceDiagnostics,
       movementInputRef: activeMovementInputRef,
     }),
     [
@@ -1161,6 +1178,7 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       setDevBrightnessOverride,
       getDevBrightnessOverride,
       getDiagnosticsSource,
+      getPerformanceDiagnostics,
       activeMovementInputRef,
     ]
   );
@@ -1735,6 +1753,9 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       isViewportFrameReadyRef.current = false;
       setViewportError(null);
       setIsViewportFrameReady(false);
+      if (isDevDiagnosticsRuntime()) {
+        glMountTimestampRef.current = safePerfNow();
+      }
       setSurfaceKey((prev) => prev + 1);
       return;
     }
@@ -1752,6 +1773,12 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
       if (!isMountedRef.current) {
         return;
       }
+
+      const devDiagnosticsActive = isDevDiagnosticsRuntime();
+      const glContextCreatedMs = devDiagnosticsActive ? safePerfNow() : undefined;
+      const glMountStartMs = devDiagnosticsActive
+        ? glMountTimestampRef.current
+        : undefined;
 
       // Prevent duplicate renderers or render loops if Expo supplies a new GL context,
       // while preserving player/camera/weapon state if replacing a live session.
@@ -1778,6 +1805,8 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
           runId: initialRunId,
           mazeSceneData: initialSceneData,
           deferSceneBuild: true,
+          perfGlMountStartMs: glMountStartMs,
+          perfGlContextCreatedMs: glContextCreatedMs,
           initialPaused: effectivePausedRef.current,
           isGameOver: isGameOverRef.current,
           hasWon: hasWonRef.current,
@@ -2274,6 +2303,9 @@ const NativeGameplayViewport = forwardRef(function NativeGameplayViewport(
     isViewportFrameReadyRef.current = false;
     setIsViewportFrameReady(false);
     setViewportError(null);
+    if (isDevDiagnosticsRuntime()) {
+      glMountTimestampRef.current = safePerfNow();
+    }
     setSurfaceKey((prev) => prev + 1);
   }, [disposeActiveSession]);
 

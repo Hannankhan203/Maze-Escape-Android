@@ -12,6 +12,7 @@ import {
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useKeyboardMetrics } from '../../hooks/useKeyboardMetrics';
+import { recordDevOverlayEvent } from '../../game/three/session/performanceDiagnostics';
 import {
   COLORS,
   FONT_FAMILIES,
@@ -139,6 +140,8 @@ function StartTransitionOverlay({
   const phaseOpacity = useRef(new Animated.Value(1)).current;
 
   const isReadyRef = useRef(resolvedReady);
+  const isOpenRef = useRef(resolvedOpen);
+  isOpenRef.current = resolvedOpen;
   const isMinElapsedRef = useRef(false);
   const beginExitIfReadyRef = useRef(null);
   const isMountedRef = useRef(true);
@@ -150,6 +153,9 @@ function StartTransitionOverlay({
 
   useEffect(() => {
     isReadyRef.current = resolvedReady;
+    if (resolvedReady && isOpenRef.current) {
+      recordDevOverlayEvent('ready');
+    }
     if (resolvedReady && isMinElapsedRef.current) {
       beginExitIfReadyRef.current?.();
     }
@@ -227,6 +233,10 @@ function StartTransitionOverlay({
     completionStartedRef.current = false;
     completionEmittedRef.current = false;
     setPhaseIndex(0);
+    recordDevOverlayEvent('open', { reducedMotion });
+    if (isReadyRef.current) {
+      recordDevOverlayEvent('ready');
+    }
 
     const resolvedMinMs = resolveMinDurationMs(minDurationMs, reducedMotion);
     const phaseIntervalMs = reducedMotion
@@ -292,6 +302,10 @@ function StartTransitionOverlay({
       completionEmittedRef.current = true;
       clearAllTimers();
       stopAllVisualAnimations();
+      recordDevOverlayEvent('complete', {
+        timedOut: Boolean(timedOut),
+        reducedMotion: Boolean(reducedMotion),
+      });
 
       const payload = {
         timedOut: Boolean(timedOut),

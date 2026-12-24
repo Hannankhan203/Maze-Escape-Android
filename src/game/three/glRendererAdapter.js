@@ -1,6 +1,41 @@
 import { PixelRatio, Platform } from 'react-native';
 import * as THREE from 'three';
 import { clampMobilePixelRatio } from './renderConfig';
+import { safePerfNow } from './session/performanceDiagnostics';
+
+function formatToneMappingLabel(toneMapping) {
+  switch (toneMapping) {
+    case THREE.NoToneMapping:
+      return 'NoToneMapping';
+    case THREE.LinearToneMapping:
+      return 'LinearToneMapping';
+    case THREE.ReinhardToneMapping:
+      return 'ReinhardToneMapping';
+    case THREE.CineonToneMapping:
+      return 'CineonToneMapping';
+    case THREE.ACESFilmicToneMapping:
+      return 'ACESFilmicToneMapping';
+    case THREE.AgXToneMapping:
+      return 'AgXToneMapping';
+    case THREE.NeutralToneMapping:
+      return 'NeutralToneMapping';
+    default:
+      return toneMapping !== undefined && toneMapping !== null
+        ? `ToneMapping(${String(toneMapping)})`
+        : 'unknown';
+  }
+}
+
+function formatTextureTypeLabel(textureType) {
+  if (textureType === THREE.HalfFloatType) return 'HalfFloatType';
+  if (textureType === THREE.UnsignedByteType) return 'UnsignedByteType';
+  if (textureType === THREE.FloatType) return 'FloatType';
+  if (textureType === THREE.UnsignedShort4444Type) return 'UnsignedShort4444Type';
+  if (textureType === THREE.UnsignedShort5551Type) return 'UnsignedShort5551Type';
+  return textureType !== undefined && textureType !== null
+    ? String(textureType)
+    : null;
+}
 
 /**
  * Creates a lightweight Three.js-compatible canvas facade for native expo-gl
@@ -451,6 +486,7 @@ export function createExpoWebGLRenderer({
   renderConfig,
   layoutWidth = 0,
   layoutHeight = 0,
+  diagnostics = null,
 }) {
 
   const hasWebCanvas = Platform.OS === 'web' && isWebCanvasElement(gl?.canvas);
@@ -527,6 +563,136 @@ export function createExpoWebGLRenderer({
     pixelRatio: 1,
     aspect: 16 / 9,
   };
+
+  let diagnosticsEnabled = Boolean(diagnostics?.enabled);
+  const nowFn =
+    typeof diagnostics?.perfNow === 'function' ? diagnostics.perfNow : safePerfNow;
+  let lastDevicePixelRatio =
+    Number.isFinite(initialDpr) && initialDpr > 0 ? initialDpr : 1;
+  let isDisposed = false;
+  const lastRenderTiming = {
+    sceneRenderMs: 0,
+    presentPassMs: 0,
+    totalRenderMs: 0,
+    presentFrameMs: 0,
+  };
+  const lastRendererInfo = {
+    scene: { calls: 0, triangles: 0, points: 0, lines: 0 },
+    presentPass: { calls: 0, triangles: 0 },
+    combinedFrame: { calls: 0, triangles: 0 },
+    memory: { geometries: 0, textures: 0 },
+    programsCount: 0,
+  };
+
+  function captureRendererRenderCounts(targetObj) {
+    try {
+      const renderInfo = renderer?.info?.render;
+      targetObj.calls = Number.isFinite(renderInfo?.calls) ? renderInfo.calls : 0;
+      targetObj.triangles = Number.isFinite(renderInfo?.triangles)
+        ? renderInfo.triangles
+        : 0;
+      if ('points' in targetObj) {
+        targetObj.points = Number.isFinite(renderInfo?.points)
+          ? renderInfo.points
+          : 0;
+      }
+      if ('lines' in targetObj) {
+        targetObj.lines = Number.isFinite(renderInfo?.lines)
+          ? renderInfo.lines
+          : 0;
+      }
+    } catch {
+      targetObj.calls = 0;
+      targetObj.triangles = 0;
+      if ('points' in targetObj) targetObj.points = 0;
+      if ('lines' in targetObj) targetObj.lines = 0;
+    }
+  }
+
+  function captureRendererMemoryAndPrograms() {
+    try {
+      const mem = renderer?.info?.memory;
+      lastRendererInfo.memory.geometries = Number.isFinite(mem?.geometries)
+        ? mem.geometries
+        : 0;
+      lastRendererInfo.memory.textures = Number.isFinite(mem?.textures)
+        ? mem.textures
+        : 0;
+      const programs = renderer?.info?.programs;
+      lastRendererInfo.programsCount = Array.isArray(programs)
+        ? programs.length
+        : 0;
+    } catch {
+      lastRendererInfo.memory.geometries = 0;
+      lastRendererInfo.memory.textures = 0;
+      lastRendererInfo.programsCount = 0;
+    }
+  }
+
+  function getDiagnosticsSnapshot() {
+    const rtType =
+      useScaledTarget && scaledRenderTarget?.texture
+        ? scaledRenderTarget.texture.type
+        : null;
+    const targetIsHalfFloat = Boolean(
+      useScaledTarget && rtType === THREE.HalfFloatType
+    );
+    const presentationPassActive = Boolean(
+      !hasWebCanvas &&
+        useScaledTarget &&
+        scaledRenderTarget &&
+        !scaledTargetFailed &&
+        presentScene &&
+        presentCamera
+    );
+    let precision = renderConfig?.renderer?.precision || 'mediump';
+    try {
+      if (typeof renderer?.getContextAttributes === 'function') {
+        // Prefer Three.js capability precision when exposed.
+      }
+      if (renderer?.capabilities?.precision) {
+        precision = renderer.capabilities.precision;
+      }
+    } catch {
+      // Keep config fallback cleanly.
+    }
+
+    return {
+      qualityPreset: renderConfig?.presetId || null,
+      devicePixelRatio: lastDevicePixelRatio,
+      pixelRatioCap: activePixelRatioCap,
+      logicalWidth: lastMetrics.logicalWidth,
+      logicalHeight: lastMetrics.logicalHeight,
+      bufferWidth: lastMetrics.bufferWidth,
+      bufferHeight: lastMetrics.bufferHeight,
+      renderWidth: lastMetrics.renderWidth,
+      renderHeight: lastMetrics.renderHeight,
+      renderScale: lastMetrics.renderScale,
+      offscreenRenderTargetActive: Boolean(lastMetrics.usesScaledRenderTarget),
+      renderTargetType: formatTextureTypeLabel(rtType),
+      usesHalfFloatType: targetIsHalfFloat,
+      scaledTargetFailed: Boolean(scaledTargetFailed),
+      presentationPassActive,
+      precision,
+      toneMapping: formatToneMappingLabel(renderer?.toneMapping),
+      toneMappingExposure: Number.isFinite(renderer?.toneMappingExposure)
+        ? renderer.toneMappingExposure
+        : null,
+      outputColorSpace: renderer?.outputColorSpace ?? null,
+      antialias: Boolean(renderConfig?.renderer?.antialias),
+      shadowsEnabled: Boolean(renderer?.shadowMap?.enabled),
+      isContextLost: isContextLost(),
+      isDisposed,
+      rendererInfo: {
+        scene: { ...lastRendererInfo.scene },
+        presentPass: { ...lastRendererInfo.presentPass },
+        combinedFrame: { ...lastRendererInfo.combinedFrame },
+        memory: { ...lastRendererInfo.memory },
+        programsCount: lastRendererInfo.programsCount,
+      },
+      lastRenderTiming: { ...lastRenderTiming },
+    };
+  }
 
   function supportsHalfFloatColorTarget() {
     if (scaledTargetFailed) return false;
@@ -774,6 +940,7 @@ export function createExpoWebGLRenderer({
     const cappedPixelRatio = clampMobilePixelRatio(deviceDpr, activePixelRatioCap);
     const safeDeviceDpr =
       Number.isFinite(deviceDpr) && deviceDpr > 0 ? deviceDpr : 1;
+    lastDevicePixelRatio = safeDeviceDpr;
 
     const dims = readSurfaceDimensions({
       gl,
@@ -978,7 +1145,22 @@ export function createExpoWebGLRenderer({
         renderer.setViewport(0, 0, lastMetrics.bufferWidth, lastMetrics.bufferHeight);
         renderer.setScissorTest(false);
       }
+      if (!diagnosticsEnabled) {
+        renderer.render(scene, camera);
+        return;
+      }
+      const sceneStartMs = nowFn();
       renderer.render(scene, camera);
+      const sceneMs = Math.max(0, nowFn() - sceneStartMs);
+      lastRenderTiming.sceneRenderMs = sceneMs;
+      lastRenderTiming.presentPassMs = 0;
+      lastRenderTiming.totalRenderMs = sceneMs;
+      captureRendererRenderCounts(lastRendererInfo.scene);
+      lastRendererInfo.presentPass.calls = 0;
+      lastRendererInfo.presentPass.triangles = 0;
+      lastRendererInfo.combinedFrame.calls = lastRendererInfo.scene.calls;
+      lastRendererInfo.combinedFrame.triangles = lastRendererInfo.scene.triangles;
+      captureRendererMemoryAndPrograms();
       return;
     }
 
@@ -989,20 +1171,58 @@ export function createExpoWebGLRenderer({
       ? renderer.shadowMap.autoUpdate
       : true;
     try {
-      renderer.render(scene, camera);
-      renderer.setRenderTarget(null);
-      if (lastMetrics.bufferWidth > 0 && lastMetrics.bufferHeight > 0) {
-        renderer.setViewport(0, 0, lastMetrics.bufferWidth, lastMetrics.bufferHeight);
-        renderer.setScissorTest(false);
-      }
-      if (!skipPresent && presentScene && presentCamera) {
-        renderer.autoClear = true;
-        renderer.autoClearColor = true;
-        renderer.autoClearDepth = true;
-        if (renderer.shadowMap) {
-          renderer.shadowMap.autoUpdate = false;
+      if (!diagnosticsEnabled) {
+        renderer.render(scene, camera);
+        renderer.setRenderTarget(null);
+        if (lastMetrics.bufferWidth > 0 && lastMetrics.bufferHeight > 0) {
+          renderer.setViewport(0, 0, lastMetrics.bufferWidth, lastMetrics.bufferHeight);
+          renderer.setScissorTest(false);
         }
-        renderer.render(presentScene, presentCamera);
+        if (!skipPresent && presentScene && presentCamera) {
+          renderer.autoClear = true;
+          renderer.autoClearColor = true;
+          renderer.autoClearDepth = true;
+          if (renderer.shadowMap) {
+            renderer.shadowMap.autoUpdate = false;
+          }
+          renderer.render(presentScene, presentCamera);
+        }
+      } else {
+        const sceneStartMs = nowFn();
+        renderer.render(scene, camera);
+        const sceneMs = Math.max(0, nowFn() - sceneStartMs);
+        // Capture scene draw calls/triangles BEFORE presentScene overwrites
+        // Three.js renderer.info.render (autoReset defaults to true).
+        captureRendererRenderCounts(lastRendererInfo.scene);
+
+        renderer.setRenderTarget(null);
+        if (lastMetrics.bufferWidth > 0 && lastMetrics.bufferHeight > 0) {
+          renderer.setViewport(0, 0, lastMetrics.bufferWidth, lastMetrics.bufferHeight);
+          renderer.setScissorTest(false);
+        }
+        let presentMs = 0;
+        lastRendererInfo.presentPass.calls = 0;
+        lastRendererInfo.presentPass.triangles = 0;
+        if (!skipPresent && presentScene && presentCamera) {
+          renderer.autoClear = true;
+          renderer.autoClearColor = true;
+          renderer.autoClearDepth = true;
+          if (renderer.shadowMap) {
+            renderer.shadowMap.autoUpdate = false;
+          }
+          const presentStartMs = nowFn();
+          renderer.render(presentScene, presentCamera);
+          presentMs = Math.max(0, nowFn() - presentStartMs);
+          captureRendererRenderCounts(lastRendererInfo.presentPass);
+        }
+        lastRenderTiming.sceneRenderMs = sceneMs;
+        lastRenderTiming.presentPassMs = presentMs;
+        lastRenderTiming.totalRenderMs = sceneMs + presentMs;
+        lastRendererInfo.combinedFrame.calls =
+          lastRendererInfo.scene.calls + lastRendererInfo.presentPass.calls;
+        lastRendererInfo.combinedFrame.triangles =
+          lastRendererInfo.scene.triangles + lastRendererInfo.presentPass.triangles;
+        captureRendererMemoryAndPrograms();
       }
     } finally {
       renderer.setRenderTarget(null);
@@ -1017,7 +1237,15 @@ export function createExpoWebGLRenderer({
 
   function presentFrame() {
     if (typeof gl.endFrameEXP === 'function') {
-      gl.endFrameEXP();
+      if (!diagnosticsEnabled) {
+        gl.endFrameEXP();
+      } else {
+        const startMs = nowFn();
+        gl.endFrameEXP();
+        lastRenderTiming.presentFrameMs = Math.max(0, nowFn() - startMs);
+      }
+    } else if (diagnosticsEnabled) {
+      lastRenderTiming.presentFrameMs = 0;
     }
   }
 
@@ -1044,6 +1272,7 @@ export function createExpoWebGLRenderer({
   }
 
   function dispose() {
+    isDisposed = true;
     try {
       renderer.setRenderTarget(null);
     } catch {
@@ -1086,6 +1315,11 @@ export function createExpoWebGLRenderer({
     presentFrame,
     isContextLost,
     dispatchContextLost,
+    setDiagnosticsEnabled: (nextEnabled) => {
+      diagnosticsEnabled = Boolean(nextEnabled);
+    },
+    getLastRenderTimings: () => lastRenderTiming,
+    getDiagnosticsSnapshot,
     dispose,
   };
 }

@@ -69,6 +69,10 @@ import {
   createAndroidRestorationAdapters,
 } from '../game/engine/androidCloudSaveAdapters';
 import {
+  isDevDiagnosticsRuntime,
+  recordDevUiHudEvent,
+} from '../game/three/session/performanceDiagnostics';
+import {
   ELEVATOR_READINESS_TIMEOUT_ACTIONS,
   ELEVATOR_TRANSITION_PHASES,
   advanceElevatorTransitionToOpening,
@@ -2826,6 +2830,9 @@ export default function GameplayScreen({
     if (!nextStaminaSnapshot || typeof nextStaminaSnapshot !== 'object') {
       return;
     }
+    if (isDevDiagnosticsRuntime()) {
+      recordDevUiHudEvent('stamina');
+    }
     staminaHudRef.current = nextStaminaSnapshot;
     topRightVitalsRef.current?.setStamina(nextStaminaSnapshot);
   }, []);
@@ -2837,6 +2844,9 @@ export default function GameplayScreen({
         typeof nextFlashlightSnapshot !== 'object'
       ) {
         return;
+      }
+      if (isDevDiagnosticsRuntime()) {
+        recordDevUiHudEvent('flashlight');
       }
       const nextActive = Boolean(nextFlashlightSnapshot.active);
       const prevActive = prevFlashlightActiveRef.current;
@@ -2869,6 +2879,9 @@ export default function GameplayScreen({
     if (!nextWeaponSnapshot || typeof nextWeaponSnapshot !== 'object') {
       return;
     }
+    if (isDevDiagnosticsRuntime()) {
+      recordDevUiHudEvent('weapon');
+    }
     setWeaponHud(nextWeaponSnapshot);
 
     const prev = lastSyncedWeaponAmmoRef.current;
@@ -2892,6 +2905,9 @@ export default function GameplayScreen({
   }, []);
 
   const handleSpecialCameraStateChange = useCallback((nextSpecialState) => {
+    if (isDevDiagnosticsRuntime()) {
+      recordDevUiHudEvent('specialCamera');
+    }
     setSpecialCameraState(
       nextSpecialState && typeof nextSpecialState === 'object'
         ? nextSpecialState
@@ -2911,6 +2927,9 @@ export default function GameplayScreen({
   }, []);
 
   const handleMinimapFrame = useCallback((frameData) => {
+    if (isDevDiagnosticsRuntime()) {
+      recordDevUiHudEvent('minimapFrame');
+    }
     minimapRef.current?.syncFrame?.(frameData);
   }, []);
 

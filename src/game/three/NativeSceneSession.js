@@ -120,6 +120,10 @@ import {
   scheduleAnimationFrameHandle,
 } from './session/frameScheduler';
 import {
+  createPerformanceDiagnostics,
+  safePerfNow,
+} from './session/performanceDiagnostics';
+import {
   acquireSharedPools,
   releaseSharedPools,
   yieldToEventLoop,
@@ -456,6 +460,58 @@ export class NativeSceneSession {
     };
     this._renderConfig = resolveRenderConfig(this._renderConfigInput);
     this._baseFov = this._renderConfig.camera.fov;
+
+    this._frameTimingScratch = {
+      isLoopFrame: false,
+      frameStartMs: 0,
+      frameTotalMs: 0,
+      simulationTotalMs: 0,
+      playerAndPhysicsMs: 0,
+      mazeControllerMs: 0,
+      hazardControllerMs: 0,
+      enemyManagerMs: 0,
+      minimapHudPublishMs: 0,
+      renderTotalMs: 0,
+      sceneRenderMs: 0,
+      presentPassMs: 0,
+      presentFrameMs: 0,
+    };
+    this._activeFrameTimingScratch = null;
+    this._perfDiagnostics = createPerformanceDiagnostics({
+      enabled: options.enablePerformanceDiagnostics,
+      runId: this._activeSceneRunId,
+      presetId: this._renderConfig.presetId,
+      pixelRatioCap: this._renderConfig.pixelRatioCap,
+    });
+    this._perfInitToken = 0;
+    this._perfInitCycleStartMs = Number.isFinite(options.perfGlMountStartMs)
+      ? options.perfGlMountStartMs
+      : safePerfNow();
+    this._perfAwaitingFirstValidFrame = false;
+    if (this._perfDiagnostics.enabled) {
+      this._perfDiagnostics.attachAsActive();
+      this._perfInitToken = this._perfDiagnostics.beginInitCycle('cold_start', {
+        runId: this._activeSceneRunId,
+        presetId: this._renderConfig.presetId,
+        pixelRatioCap: this._renderConfig.pixelRatioCap,
+      });
+      this._perfAwaitingFirstValidFrame = true;
+      if (
+        Number.isFinite(options.perfGlMountStartMs) &&
+        Number.isFinite(options.perfGlContextCreatedMs)
+      ) {
+        this._perfDiagnostics.recordGlMountToContext(
+          options.perfGlMountStartMs,
+          options.perfGlContextCreatedMs
+        );
+      } else {
+        this._perfDiagnostics.markInitStageSpan('glMountToContext', null, null, {
+          token: this._perfInitToken,
+          status: 'skipped',
+          detail: 'no mount timestamp provided',
+        });
+      }
+    }
 
     // Monotonic preset/visual reconfiguration coalescing & deferral state
     this._configGeneration = 0;
@@ -1047,6 +1103,11 @@ export class NativeSceneSession {
     };
 
     try {
+      const perf = this._perfDiagnostics;
+      const perfEnabled = Boolean(perf && perf.enabled);
+      if (perfEnabled) {
+        perf.beginInitStage('rendererAndTargetInit', this._perfInitToken);
+      }
       const initialRendererConfig =
         this._deferSceneBuild && this._renderConfig.presetId === 'high'
           ? this._resolveStagedHighFirstFrameConfig(this._renderConfig)
@@ -1056,6 +1117,7 @@ export class NativeSceneSession {
         renderConfig: initialRendererConfig,
         layoutWidth: options.layoutWidth || 0,
         layoutHeight: options.layoutHeight || 0,
+        diagnostics: perfEnabled ? { enabled: true, perfNow: safePerfNow } : null,
       });
       this.renderer = this.rendererAdapter.renderer;
       const metrics = this.rendererAdapter.getMetrics();
@@ -1079,15 +1141,36 @@ export class NativeSceneSession {
       this.camera.rotation.order = 'YXZ';
       // Scene must own camera so camera-parented FP weapon rig & FP flashlight render cleanly
       this.scene.add(this.camera);
+      if (perfEnabled) {
+        perf.endInitStage('rendererAndTargetInit', this._perfInitToken);
+        perf.recordRendererStats(this.rendererAdapter?.getDiagnosticsSnapshot?.());
+      }
 
       if (!this._deferSceneBuild) {
         const builtConfig = this._renderConfig;
+        const initToken = this._perfInitToken;
+        if (perfEnabled) {
+          perf.markInitStageSpan('texturePreupload', null, null, {
+            token: initToken,
+            status: 'skipped',
+            detail: 'sync build',
+          });
+        }
         const controller = buildMazeScene(
           this.scene,
           builtConfig,
           this.mazeSceneData,
           {
             renderer: this.renderer,
+            onInitStageTiming: perfEnabled
+              ? (stageKey, startMs, endMs) =>
+                  this._recordBuildMazeInitStageTiming(
+                    stageKey,
+                    startMs,
+                    endMs,
+                    initToken
+                  )
+              : undefined,
             onFurnitureCue: (cuePayload) => this._emitFurnitureCue(cuePayload),
             onHidingAudioEvent: (audioPayload) =>
               this._dispatchSpotManagerAudioEvent(audioPayload),
@@ -1132,12 +1215,33 @@ export class NativeSceneSession {
     );
   }
 
+  _recordBuildMazeInitStageTiming(stageKey, startMs, endMs, token = null) {
+    const perf = this._perfDiagnostics;
+    if (!perf || !perf.enabled) return;
+    if (stageKey === 'sceneControllerCreate') {
+      perf.recordInitStageSlice(
+        'sceneAndControllerSetup',
+        startMs,
+        endMs,
+        token
+      );
+      return;
+    }
+    perf.recordInitStageSlice(stageKey, startMs, endMs, token);
+  }
+
   _completeSceneSetup(
     controller,
     builtConfig = null,
     { stagedHighActivation = false } = {}
   ) {
     if (this.isDisposed || !controller) return false;
+
+    const perf = this._perfDiagnostics;
+    const perfToken = this._perfInitToken;
+    if (perf?.enabled) {
+      perf.beginInitStage('sceneAndControllerSetup', perfToken);
+    }
 
     const appliedConfig = builtConfig || this._renderConfig;
     const isStagedHigh = Boolean(
@@ -1242,6 +1346,13 @@ export class NativeSceneSession {
     this._syncCameraFov(true);
 
     if (isStagedHigh) {
+      if (perf?.enabled) {
+        perf.markInitStageSpan('shaderAndMaterialPrewarm', null, null, {
+          token: perfToken,
+          status: 'deferred_staged_high',
+          detail: 'high cold-start staged at balanced',
+        });
+      }
       // High cold-start defers blocking full-scene compileScene() and hidden-rig
       // shader prewarm so frame 1 renders only immediately visible materials.
       this._syncFlashlightRig();
@@ -1250,9 +1361,21 @@ export class NativeSceneSession {
       this._updateFlashlightShadowCache();
       this._lastCompiledShaderSignature = null;
     } else {
+      const prewarmStartMs = perf?.enabled ? safePerfNow() : 0;
       const compiled = this._prewarmFlashlightResources({
         skipRender: this._paused || this._deferSceneBuild,
       });
+      if (perf?.enabled) {
+        perf.markInitStageSpan(
+          'shaderAndMaterialPrewarm',
+          prewarmStartMs,
+          safePerfNow(),
+          {
+            token: perfToken,
+            status: compiled ? 'completed' : 'skipped',
+          }
+        );
+      }
       this._lastCompiledShaderSignature = compiled
         ? this._buildShaderCompileSignature(appliedConfig)
         : null;
@@ -1344,6 +1467,15 @@ export class NativeSceneSession {
     this._publishWeaponHud(true);
     this._publishSpecialCameraState(true);
     this._publishMinimapFrame(true);
+    if (perf?.enabled) {
+      perf.endInitStage('sceneAndControllerSetup', perfToken);
+      perf.setSessionMeta({
+        runId: this._activeSceneRunId,
+        presetId: appliedConfig.presetId,
+        pixelRatioCap: appliedConfig.pixelRatioCap,
+      });
+      perf.recordRendererStats(this.rendererAdapter?.getDiagnosticsSnapshot?.());
+    }
     return true;
   }
 
@@ -1381,6 +1513,7 @@ export class NativeSceneSession {
 
     this._initializing = true;
     try {
+      let initAttempt = 0;
       while (!checkCancelled()) {
         if (this._pendingSceneReplacement) {
           const replacement = this._pendingSceneReplacement;
@@ -1411,6 +1544,36 @@ export class NativeSceneSession {
         const builtConfig = stageHighActivation
           ? this._resolveStagedHighFirstFrameConfig(targetConfig)
           : targetConfig;
+        const perf = this._perfDiagnostics;
+        if (perf?.enabled) {
+          if (initAttempt > 0) {
+            this._perfInitToken = perf.beginInitCycle('cold_start', {
+              runId: this._activeSceneRunId,
+              presetId: builtConfig.presetId,
+              pixelRatioCap: builtConfig.pixelRatioCap,
+            });
+            this._perfInitCycleStartMs = safePerfNow();
+            this._perfAwaitingFirstValidFrame = true;
+            perf.markInitStageSpan('glMountToContext', null, null, {
+              token: this._perfInitToken,
+              status: 'skipped',
+              detail: 'reused gl session during pending replacement',
+            });
+            perf.markInitStageSpan('rendererAndTargetInit', null, null, {
+              token: this._perfInitToken,
+              status: 'skipped',
+              detail: 'reused gl session during pending replacement',
+            });
+          } else {
+            perf.setSessionMeta({
+              runId: this._activeSceneRunId,
+              presetId: builtConfig.presetId,
+              pixelRatioCap: builtConfig.pixelRatioCap,
+            });
+          }
+        }
+        initAttempt += 1;
+        const cyclePerfToken = this._perfInitToken;
         const initialShadowDeferral = Boolean(
           stageHighActivation &&
             !(
@@ -1427,6 +1590,15 @@ export class NativeSceneSession {
           {
             renderer: this.renderer,
             deferInactiveShadowCast: initialShadowDeferral,
+            onInitStageTiming: perf?.enabled
+              ? (stageKey, startMs, endMs) =>
+                  this._recordBuildMazeInitStageTiming(
+                    stageKey,
+                    startMs,
+                    endMs,
+                    cyclePerfToken
+                  )
+              : undefined,
             onFurnitureCue: (cuePayload) => this._emitFurnitureCue(cuePayload),
             onHidingAudioEvent: (audioPayload) =>
               this._dispatchSpotManagerAudioEvent(audioPayload),
@@ -1469,6 +1641,9 @@ export class NativeSceneSession {
             ? controller.collectPresetTextures(builtConfig.presetId)
             : null;
 
+        if (perf?.enabled) {
+          perf.beginInitStage('texturePreupload', cyclePerfToken);
+        }
         const uploadResult = await this._preuploadTexturesInSlicesAsync(
           presetTextures,
           {
@@ -1479,6 +1654,11 @@ export class NativeSceneSession {
             sliceMs: 6,
           }
         );
+        if (perf?.enabled && uploadResult?.completed) {
+          perf.endInitStage('texturePreupload', cyclePerfToken, {
+            status: uploadResult.uploadedAny ? 'completed' : 'skipped',
+          });
+        }
 
         if (checkCancelled()) {
           if (typeof controller.dispose === 'function') {
@@ -1907,6 +2087,24 @@ export class NativeSceneSession {
     return false;
   }
 
+  getPerformanceDiagnostics() {
+    if (!this._perfDiagnostics || !this._perfDiagnostics.enabled) {
+      return null;
+    }
+    const snapshot = !this.isDisposed
+      ? this.rendererAdapter?.getDiagnosticsSnapshot?.() || null
+      : null;
+    return this._perfDiagnostics.getReport(snapshot);
+  }
+
+  resetPerformanceDiagnostics() {
+    if (!this._perfDiagnostics || !this._perfDiagnostics.enabled) {
+      return false;
+    }
+    this._perfDiagnostics.reset();
+    return true;
+  }
+
   getDiagnosticsSource() {
     if (this.isDisposed) {
       return {
@@ -1924,6 +2122,7 @@ export class NativeSceneSession {
         hasEnvironmentalPropsGroup: false,
         hasHazardDecoysGroup: false,
         devBrightnessOverride: false,
+        performance: null,
       };
     }
 
@@ -1960,6 +2159,9 @@ export class NativeSceneSession {
       ),
       hasHazardDecoysGroup: Boolean(this.mazeController?.hazardDecoysGroup),
       devBrightnessOverride: Boolean(this._devBrightnessOverride),
+      performance: this._perfDiagnostics?.enabled
+        ? this.getPerformanceDiagnostics()
+        : null,
     };
   }
 
@@ -3648,6 +3850,7 @@ export class NativeSceneSession {
 
     if (!changed) return;
     this._lastPublishedSpecialState = { ...next, _stealthKey: stealthKey };
+    this._perfDiagnostics?.recordSessionHudPublish('specialCamera');
     try {
       this._onSpecialCameraStateChange(next);
     } catch {
@@ -6017,6 +6220,7 @@ export class NativeSceneSession {
 
     const next = this.getWeaponState();
     this._lastPublishedWeapon = next;
+    this._perfDiagnostics?.recordSessionHudPublish('weapon');
     try {
       this._onWeaponStateChange(next);
     } catch {
@@ -7396,6 +7600,7 @@ export class NativeSceneSession {
       const copy = { ...snap };
       this._lastPublishedStamina = copy;
       this._lastStaminaPublishMs = nowMs;
+      this._perfDiagnostics?.recordSessionHudPublish('stamina');
       try {
         this._onStaminaChange(copy);
       } catch {
@@ -8473,6 +8678,7 @@ export class NativeSceneSession {
       const copy = { ...snap };
       this._lastPublishedFlashlight = copy;
       this._lastFlashlightPublishMs = nowMs;
+      this._perfDiagnostics?.recordSessionHudPublish('flashlight');
       try {
     this._onFlashlightChange(copy);
       } catch {
@@ -9018,6 +9224,7 @@ export class NativeSceneSession {
       hazardManager: liveHazardManager,
     });
 
+    this._perfDiagnostics?.recordSessionMinimapPublish();
     try {
       this._onMinimapFrame(scratch);
     } catch {
@@ -9070,10 +9277,41 @@ export class NativeSceneSession {
     this._lastFrameTimeMs = nextLastFrameTimeMs;
     this._elapsedSec += dt;
 
+    const perf = this._perfDiagnostics;
+    const perfEnabled = Boolean(perf && perf.enabled);
+    const loopFrameStartMs = perfEnabled ? safePerfNow() : 0;
+    if (perfEnabled) {
+      const fScratch = this._frameTimingScratch;
+      fScratch.isLoopFrame = true;
+      fScratch.frameStartMs = loopFrameStartMs;
+      fScratch.frameTotalMs = 0;
+      fScratch.simulationTotalMs = 0;
+      fScratch.playerAndPhysicsMs = 0;
+      fScratch.mazeControllerMs = 0;
+      fScratch.hazardControllerMs = 0;
+      fScratch.enemyManagerMs = 0;
+      fScratch.minimapHudPublishMs = 0;
+      fScratch.renderTotalMs = 0;
+      fScratch.sceneRenderMs = 0;
+      fScratch.presentPassMs = 0;
+      fScratch.presentFrameMs = 0;
+      this._activeFrameTimingScratch = fScratch;
+    }
+
     try {
+      const simStartMs = perfEnabled ? safePerfNow() : 0;
       this._stepSimulation(dt);
+      if (perfEnabled) {
+        this._frameTimingScratch.simulationTotalMs = safePerfNow() - simStartMs;
+      }
       this._renderFrame(this._loopRenderOptionsScratch);
+      if (perfEnabled) {
+        this._frameTimingScratch.frameTotalMs = safePerfNow() - loopFrameStartMs;
+        this._activeFrameTimingScratch = null;
+        perf.recordFrameSample(this._frameTimingScratch);
+      }
     } catch (error) {
+      this._activeFrameTimingScratch = null;
       this.pause();
       if (this._onError) {
         this._onError(error instanceof Error ? error : new Error(String(error)));
@@ -9086,6 +9324,9 @@ export class NativeSceneSession {
 
   _stepSimulation(dt) {
     if (!this._initialized) return;
+
+    const fScratch = this._activeFrameTimingScratch;
+    const playerSectionStartMs = fScratch ? safePerfNow() : 0;
 
     // 0. Flush any queued camera perspective toggle once transitions/locks finish
     this._flushQueuedCameraMode();
@@ -9605,8 +9846,12 @@ export class NativeSceneSession {
 
     // 4. Update FOV for ADS zoom without mutating base FOV
     this._syncCameraFov(false, flags);
+    if (fScratch) {
+      fScratch.playerAndPhysicsMs = safePerfNow() - playerSectionStartMs;
+    }
 
     // 5. Step horror director, environment, Spirit Lantern lighting, flare projectiles, enemy AI & swept collectibles
+    const mazeSectionStartMs = fScratch ? safePerfNow() : 0;
     const sequenceProtected = this.isSequenceProtected();
     let horrorLightScale = 1;
     let lightsUnderHorror = false;
@@ -9677,7 +9922,11 @@ export class NativeSceneSession {
       spawnActive || extractionActive || this._levelTransitionState.active
     );
     this.mazeController.update(dt, this._elapsedSec, mazeUpdateOpts);
+    if (fScratch) {
+      fScratch.mazeControllerMs = safePerfNow() - mazeSectionStartMs;
+    }
 
+    const hazardSectionStartMs = fScratch ? safePerfNow() : 0;
     const hazardManager = this.hazardManager;
     const enemyManager = this.enemyManager;
     const mazeForAudio = this.mazeSceneData?.maze ?? null;
@@ -9858,7 +10107,11 @@ export class NativeSceneSession {
         hazardManager.nearbyInteractable = null;
       }
     }
+    if (fScratch) {
+      fScratch.hazardControllerMs = safePerfNow() - hazardSectionStartMs;
+    }
 
+    const enemySectionStartMs = fScratch ? safePerfNow() : 0;
     let enemyResult = null;
     if (
       enemyManager &&
@@ -10073,13 +10326,20 @@ export class NativeSceneSession {
     }
 
     this._evaluateCollectiblesAndExit(dt, moveResult);
+    if (fScratch) {
+      fScratch.enemyManagerMs = safePerfNow() - enemySectionStartMs;
+    }
 
     // 6. Publish throttled HUD, special camera state, and ~18 Hz minimap telemetry
+    const publishSectionStartMs = fScratch ? safePerfNow() : 0;
     this._publishStaminaHud(false);
     this._publishFlashlightHud(false);
     this._publishWeaponHud(false);
     this._publishSpecialCameraState(false);
     this._publishMinimapFrame(false);
+    if (fScratch) {
+      fScratch.minimapHudPublishMs = safePerfNow() - publishSectionStartMs;
+    }
 
     // 7. Emit extraction victory/advance completion once after frame telemetry
     if (extractionCompletedNow && !this._extractionCompleteEmitted) {
@@ -10110,6 +10370,10 @@ export class NativeSceneSession {
     if (this.isDisposed || !this.renderer || !this.scene || !this.camera) {
       return;
     }
+    const perf = this._perfDiagnostics;
+    const perfEnabled = Boolean(perf && perf.enabled);
+    const renderStartMs = perfEnabled ? safePerfNow() : 0;
+
     const syncedMetrics = this.rendererAdapter?.syncSurfaceIfChanged?.();
     if (
       syncedMetrics &&
@@ -10136,6 +10400,42 @@ export class NativeSceneSession {
       this.renderer.render(this.scene, this.camera);
     }
     this.rendererAdapter?.presentFrame?.();
+
+    if (perfEnabled) {
+      const renderEndMs = safePerfNow();
+      const adapterTimings = this.rendererAdapter?.getLastRenderTimings?.();
+      const activeScratch = this._activeFrameTimingScratch;
+      if (activeScratch) {
+        activeScratch.renderTotalMs = Math.max(0, renderEndMs - renderStartMs);
+        if (adapterTimings) {
+          activeScratch.sceneRenderMs = adapterTimings.sceneRenderMs;
+          activeScratch.presentPassMs = adapterTimings.presentPassMs;
+          activeScratch.presentFrameMs = adapterTimings.presentFrameMs;
+        }
+      }
+      perf.recordRendererStats(this.rendererAdapter?.getDiagnosticsSnapshot?.());
+      if (this._perfAwaitingFirstValidFrame) {
+        this._perfAwaitingFirstValidFrame = false;
+        perf.markInitStageSpan(
+          'firstValidRenderedFrame',
+          renderStartMs,
+          renderEndMs,
+          {
+            token: this._perfInitToken,
+            status: 'completed',
+          }
+        );
+        perf.markInitStageSpan(
+          'totalViewportInit',
+          this._perfInitCycleStartMs,
+          renderEndMs,
+          {
+            token: this._perfInitToken,
+            status: 'completed',
+          }
+        );
+      }
+    }
 
     if (!this._firstFrameReported) {
       this._firstFrameReported = true;
@@ -10170,6 +10470,7 @@ export class NativeSceneSession {
   start() {
     if (this.isDisposed || !this._initialized) return false;
     this._paused = false;
+    this._perfDiagnostics?.resetFrameIntervalBaseline?.();
     this._publishMinimapFrame(true);
     if (!this._firstFrameReported) {
       if (!this.renderSingleFrame()) {
@@ -10191,6 +10492,7 @@ export class NativeSceneSession {
 
   pause() {
     if (this.isDisposed) return;
+    this._perfDiagnostics?.resetFrameIntervalBaseline?.();
     this._clearLiveConfigDebounce();
     this._cancelInFlightFlashlightShadowPrewarm();
     // Cancel any in-flight async config preparation immediately while keeping
@@ -10289,6 +10591,19 @@ export class NativeSceneSession {
    * Reuses the existing GL context, Three.js renderer, scene, camera, cameraRig,
    * and shared texture pool ownership without unmounting GLView.
    */
+  _createPendingMazeSwapPerfCollector() {
+    if (!this._perfDiagnostics || !this._perfDiagnostics.enabled) {
+      return null;
+    }
+    return {
+      cycleStartedAtMs: safePerfNow(),
+      slices: [],
+      texturePreuploadStatus: 'skipped',
+      texturePreuploadStartMs: null,
+      texturePreuploadEndMs: null,
+    };
+  }
+
   setMaze(nextMazeSceneData, options = {}) {
     if (!this._isValidMazeSceneData(nextMazeSceneData)) {
       return false;
@@ -10310,6 +10625,7 @@ export class NativeSceneSession {
         builtConfig,
         deferSwapInactiveShadow,
       } = this._prepareMazeSwapConfig(options);
+      const swapPerf = this._createPendingMazeSwapPerfCollector();
       const maze = nextMazeSceneData.maze;
       let nextController = null;
       let nextPlayerController = null;
@@ -10321,6 +10637,10 @@ export class NativeSceneSession {
           {
             renderer: this.renderer,
             deferInactiveShadowCast: deferSwapInactiveShadow,
+            onInitStageTiming: swapPerf
+              ? (stageKey, startMs, endMs) =>
+                  swapPerf.slices.push(stageKey, startMs, endMs)
+              : undefined,
             onFurnitureCue: (cuePayload) => this._emitFurnitureCue(cuePayload),
             onHidingAudioEvent: (audioPayload) =>
               this._dispatchSpotManagerAudioEvent(audioPayload),
@@ -10354,7 +10674,8 @@ export class NativeSceneSession {
         stageHighOnSwap,
         targetConfig,
         nextController,
-        nextPlayerController
+        nextPlayerController,
+        swapPerf
       );
     } finally {
       this._isSwappingMaze = false;
@@ -10397,6 +10718,7 @@ export class NativeSceneSession {
       builtConfig,
       deferSwapInactiveShadow,
     } = this._prepareMazeSwapConfig(options);
+    const swapPerf = this._createPendingMazeSwapPerfCollector();
     const maze = nextMazeSceneData.maze;
     let nextController = null;
     let nextPlayerController = null;
@@ -10409,6 +10731,10 @@ export class NativeSceneSession {
         {
           renderer: this.renderer,
           deferInactiveShadowCast: deferSwapInactiveShadow,
+          onInitStageTiming: swapPerf
+            ? (stageKey, startMs, endMs) =>
+                swapPerf.slices.push(stageKey, startMs, endMs)
+            : undefined,
           onFurnitureCue: (cuePayload) => this._emitFurnitureCue(cuePayload),
           onHidingAudioEvent: (audioPayload) =>
             this._dispatchSpotManagerAudioEvent(audioPayload),
@@ -10434,6 +10760,9 @@ export class NativeSceneSession {
           typeof nextController.collectPresetTextures === 'function'
             ? nextController.collectPresetTextures(builtConfig.presetId)
             : null;
+        if (swapPerf) {
+          swapPerf.texturePreuploadStartMs = safePerfNow();
+        }
         const uploadResult = await this._preuploadTexturesInSlicesAsync(
           presetTextures,
           {
@@ -10441,6 +10770,12 @@ export class NativeSceneSession {
             sliceMs: 6,
           }
         );
+        if (swapPerf) {
+          swapPerf.texturePreuploadEndMs = safePerfNow();
+          swapPerf.texturePreuploadStatus = uploadResult?.uploadedAny
+            ? 'completed'
+            : 'skipped';
+        }
         if (!uploadResult?.completed || isSuperseded()) {
           this._rollbackFailedMazeSwap(nextController, null);
           return { ok: false, status: 'cancelled' };
@@ -10487,7 +10822,8 @@ export class NativeSceneSession {
         stageHighOnSwap,
         targetConfig,
         nextController,
-        nextPlayerController
+        nextPlayerController,
+        swapPerf
       );
       return committed
         ? { ok: true, status: 'swapped' }
@@ -10504,8 +10840,64 @@ export class NativeSceneSession {
     stageHighOnSwap,
     targetConfig,
     nextController,
-    nextPlayerController
+    nextPlayerController,
+    swapPerf = null
   ) {
+    const perf = this._perfDiagnostics;
+    let swapPerfToken = this._perfInitToken;
+    if (perf?.enabled) {
+      swapPerfToken = perf.beginInitCycle('maze_swap', {
+        runId: options?.runId ?? this._activeSceneRunId,
+        presetId: builtConfig.presetId,
+        pixelRatioCap: builtConfig.pixelRatioCap,
+      });
+      this._perfInitToken = swapPerfToken;
+      this._perfInitCycleStartMs = Number.isFinite(swapPerf?.cycleStartedAtMs)
+        ? swapPerf.cycleStartedAtMs
+        : safePerfNow();
+      this._perfAwaitingFirstValidFrame = true;
+      perf.markInitStageSpan('glMountToContext', null, null, {
+        token: swapPerfToken,
+        status: 'skipped',
+        detail: 'persistent gl session',
+      });
+      perf.markInitStageSpan('rendererAndTargetInit', null, null, {
+        token: swapPerfToken,
+        status: 'skipped',
+        detail: 'persistent gl session',
+      });
+      if (swapPerf && Array.isArray(swapPerf.slices)) {
+        for (let i = 0; i < swapPerf.slices.length; i += 3) {
+          this._recordBuildMazeInitStageTiming(
+            swapPerf.slices[i],
+            swapPerf.slices[i + 1],
+            swapPerf.slices[i + 2],
+            swapPerfToken
+          );
+        }
+      }
+      if (
+        Number.isFinite(swapPerf?.texturePreuploadStartMs) &&
+        Number.isFinite(swapPerf?.texturePreuploadEndMs)
+      ) {
+        perf.markInitStageSpan(
+          'texturePreupload',
+          swapPerf.texturePreuploadStartMs,
+          swapPerf.texturePreuploadEndMs,
+          {
+            token: swapPerfToken,
+            status: swapPerf.texturePreuploadStatus || 'skipped',
+          }
+        );
+      } else {
+        perf.markInitStageSpan('texturePreupload', null, null, {
+          token: swapPerfToken,
+          status: 'skipped',
+          detail: 'sync maze swap',
+        });
+      }
+      perf.beginInitStage('sceneAndControllerSetup', swapPerfToken);
+    }
     const maze = nextMazeSceneData.maze;
     // Phase B: Candidate build succeeded; cleanly tear down the old maze
     // inside the persistent GL/renderer/scene/cameraRig session.
@@ -10871,6 +11263,13 @@ export class NativeSceneSession {
         this._applySpotlightLightState(this._elapsedSec);
         this._syncCameraFov(true);
         if (targetConfig?.presetId === 'high') {
+          if (perf?.enabled) {
+            perf.markInitStageSpan('shaderAndMaterialPrewarm', null, null, {
+              token: swapPerfToken,
+              status: 'deferred_staged_high',
+              detail: 'high swap staged at balanced',
+            });
+          }
           this._syncFlashlightRig();
           this._applySpotlightLightState(this._elapsedSec);
           this.scene.updateMatrixWorld?.(true);
@@ -10879,9 +11278,21 @@ export class NativeSceneSession {
           // never mark the replacement scene's shader signature as compiled.
           this._lastCompiledShaderSignature = null;
         } else {
+          const swapPrewarmStartMs = perf?.enabled ? safePerfNow() : 0;
           const compiled = this._prewarmFlashlightResources({
             skipRender: this._paused,
           });
+          if (perf?.enabled) {
+            perf.markInitStageSpan(
+              'shaderAndMaterialPrewarm',
+              swapPrewarmStartMs,
+              safePerfNow(),
+              {
+                token: swapPerfToken,
+                status: compiled ? 'completed' : 'skipped',
+              }
+            );
+          }
           this._lastCompiledShaderSignature = compiled
             ? this._buildShaderCompileSignature(builtConfig)
             : null;
@@ -10950,6 +11361,15 @@ export class NativeSceneSession {
         this._publishWeaponHud(true);
         this._publishSpecialCameraState(true);
         this._publishMinimapFrame(true);
+        if (perf?.enabled) {
+          perf.endInitStage('sceneAndControllerSetup', swapPerfToken);
+          perf.setSessionMeta({
+            runId: this._activeSceneRunId,
+            presetId: builtConfig.presetId,
+            pixelRatioCap: builtConfig.pixelRatioCap,
+          });
+          perf.recordRendererStats(this.rendererAdapter?.getDiagnosticsSnapshot?.());
+        }
 
         if (this._paused) {
           this.renderSingleFrame();
@@ -10980,6 +11400,7 @@ export class NativeSceneSession {
       return;
     }
     this._paused = false;
+    this._perfDiagnostics?.resetFrameIntervalBaseline?.();
     this.horrorDirector?.setPaused?.(false);
     this._publishMinimapFrame(true);
     if (!this._firstFrameReported) {
@@ -11012,6 +11433,11 @@ export class NativeSceneSession {
       this._aspect = metrics.aspect;
       this.camera.aspect = this._aspect;
       this._syncCameraFov(true);
+    }
+    if (this._perfDiagnostics?.enabled) {
+      this._perfDiagnostics.recordRendererStats(
+        this.rendererAdapter?.getDiagnosticsSnapshot?.()
+      );
     }
     if (
       this._paused &&
@@ -11112,6 +11538,15 @@ export class NativeSceneSession {
     }
     if (!this._paused) {
       this._scheduleFlashlightShadowPrewarm(nextConfig);
+    }
+    if (this._perfDiagnostics?.enabled) {
+      this._perfDiagnostics.setSessionMeta({
+        presetId: nextConfig.presetId,
+        pixelRatioCap: nextConfig.pixelRatioCap,
+      });
+      this._perfDiagnostics.recordRendererStats(
+        this.rendererAdapter?.getDiagnosticsSnapshot?.()
+      );
     }
     return true;
   }
@@ -11497,6 +11932,9 @@ export class NativeSceneSession {
     }
     this.scene = null;
     this.camera = null;
+
+    this._activeFrameTimingScratch = null;
+    this._perfDiagnostics?.detachIfActive?.();
 
     try {
       this.rendererAdapter?.dispose?.();

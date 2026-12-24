@@ -40,6 +40,10 @@ import {
   createTerrainRasterScratch,
 } from '../../game/mechanics/minimapTerrainRaster';
 import {
+  isDevDiagnosticsRuntime,
+  recordDevMinimapEvent,
+} from '../../game/three/session/performanceDiagnostics';
+import {
   DEFAULT_MAX_WAYFINDER_HINTS,
   WAYFINDER_HINT_DURATION_MS,
   computeWayfinderHint,
@@ -1329,6 +1333,7 @@ const Minimap3D = forwardRef(function Minimap3D(
     raster: null,
   });
   const terrainRasterScratchRef = useRef(null);
+  const terrainDiagScratchRef = useRef({ rasterMs: 0, base64Ms: 0 });
   const visibleRef = useRef(Boolean(visible));
   visibleRef.current = Boolean(visible);
   const pendingSyncOnVisibleRef = useRef(false);
@@ -1972,11 +1977,23 @@ const Minimap3D = forwardRef(function Minimap3D(
         terrainCache.runKey = data.runKey;
         terrainCache.mazeRef = data.maze;
         terrainCache.discoveredCount = exploration.discoveredCount;
+        const trackTerrainDiag = isDevDiagnosticsRuntime();
+        const terrainDiag = trackTerrainDiag
+          ? terrainDiagScratchRef.current
+          : null;
+        if (terrainDiag) {
+          terrainDiag.rasterMs = 0;
+          terrainDiag.base64Ms = 0;
+        }
         terrainCache.raster = buildMinimapTerrainRaster(
           data.maze,
           exploration,
-          terrainRasterScratchRef.current
+          terrainRasterScratchRef.current,
+          terrainDiag
         );
+        if (trackTerrainDiag && terrainCache.raster) {
+          recordDevMinimapEvent('terrainRasterRebuild', terrainDiag);
+        }
       }
       const terrainRaster = terrainCache.raster;
 
@@ -2152,6 +2169,9 @@ const Minimap3D = forwardRef(function Minimap3D(
         layerCache.enemiesCol = enemyCol;
         layerCache.enemiesEye = enemyEye;
         if (hasEnemies) {
+          if (isDevDiagnosticsRuntime()) {
+            recordDevMinimapEvent('enemyMarkerRefresh');
+          }
           const nextEnemies = resolveVisibleMinimapEnemies({
             maze: data.maze,
             exploration,
@@ -2194,6 +2214,9 @@ const Minimap3D = forwardRef(function Minimap3D(
           : null;
       }
 
+      if (isDevDiagnosticsRuntime()) {
+        recordDevMinimapEvent('snapshotPublish');
+      }
       setSceneSnapshot({
         projection: stableProjection,
         terrainRaster,
@@ -2413,6 +2436,9 @@ const Minimap3D = forwardRef(function Minimap3D(
     () => ({
       syncFrame(frameData) {
         if (!frameData) return;
+        if (isDevDiagnosticsRuntime()) {
+          recordDevMinimapEvent('syncCall');
+        }
         const data = latestDataRef.current;
         if (frameData.maze && data.maze && frameData.maze !== data.maze) {
           return;
