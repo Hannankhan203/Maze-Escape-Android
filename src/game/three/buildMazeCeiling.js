@@ -28,6 +28,7 @@ import {
 import { createTieredMaterial } from './sharedResources';
 import { subtractCutoutRectsFromBoxes } from './buildElevatorScenery';
 import { buildCeilingImperfectionMesh } from './buildSurfaceImperfections';
+import { MAZE_CEILING_CONFIG } from './mazeCeilingConfig';
 import {
   ENVIRONMENTAL_OBJECT_TYPES,
   SANDBOX_CATEGORY_IDS,
@@ -43,21 +44,7 @@ import {
  * (no optional vents, lighting fixtures, electrical runs, decals, or shaft cutouts).
  */
 
-export const MAZE_CEILING_CONFIG = Object.freeze({
-  soffitY: 3.6,
-  slabThickness: 0.82,
-  parapetHeight: 0.24,
-  eaveOverhang: 1.15,
-  spandrelBottomY: 2.94,
-  beamBottomY: 3.04,
-  beamWidth: 0.78,
-  ribBottomY: 3.38,
-  ribWidth: 0.42,
-  pilasterPlinthHeight: 0.22,
-  pilasterShaftTopY: 2.79,
-  pilasterCapitalTopY: 3.05,
-  pilasterProtrusion: 0.04,
-});
+export { MAZE_CEILING_CONFIG };
 
 export const MAZE_CEILING_PALETTE = Object.freeze({
   deck: 0x26354b, // Heavy cast concrete ceiling soffit

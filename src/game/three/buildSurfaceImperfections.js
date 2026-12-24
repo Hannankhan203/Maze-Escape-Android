@@ -10,7 +10,7 @@ import {
   normalizeWeatherSeed,
 } from './mazeSurfaceTextures';
 import { ELEVATOR_OUTER_BOUND } from './buildElevatorScenery';
-import { MAZE_CEILING_CONFIG } from './buildMazeCeiling';
+import { MAZE_CEILING_CONFIG } from './mazeCeilingConfig';
 import {
   buildChunkedLayerNode,
   createMazeChunkLayout,
