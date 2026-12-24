@@ -8,6 +8,7 @@ import { StatusBar } from 'expo-status-bar';
 import AppProviders from './src/app/AppProviders';
 import StartLaunchCoordinator from './src/app/StartLaunchCoordinator';
 import { APP_FONT_ASSETS } from './src/app/appConfig';
+import ErrorBoundary from './src/components/common/ErrorBoundary';
 import { COLORS } from './src/theme/tokens';
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -44,10 +45,12 @@ export default function App({
 
   return (
     <AppProviders>
-      <StartLaunchCoordinator
-        reducedMotion={reducedMotion}
-        onGameLaunchComplete={onGameLaunchComplete}
-      />
+      <ErrorBoundary>
+        <StartLaunchCoordinator
+          reducedMotion={reducedMotion}
+          onGameLaunchComplete={onGameLaunchComplete}
+        />
+      </ErrorBoundary>
     </AppProviders>
   );
 }
